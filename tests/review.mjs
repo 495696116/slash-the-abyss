@@ -1,0 +1,413 @@
+import { chromium } from 'playwright'
+import assert from 'node:assert/strict'
+import { mkdir, readFile, writeFile, access } from 'node:fs/promises'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+import sharp from 'sharp'
+import { verifyMechanics } from './mechanics.mjs'
+
+const url = process.env.PREVIEW_URL || 'http://127.0.0.1:4399'
+const destination =
+  process.env.REVIEW_DIR ||
+  '/Users/qiaoran/Workspace/Personal/魔搭AI造游戏大赛/03-提交物料/v1-review-640w'
+const fixtures = fileURLToPath(new URL('./fixtures/', import.meta.url))
+const channel =
+  process.env.CHROME_CHANNEL ||
+  (await access('/Applications/Google Chrome.app').then(
+    () => 'chrome',
+    () => undefined
+  ))
+const browser = await chromium.launch({ channel, headless: true })
+const errors = [],
+  outside = [],
+  photos = [],
+  oracles = []
+await mkdir(destination, { recursive: true })
+await mkdir(fixtures, { recursive: true })
+const context = await browser.newContext({
+  viewport: { width: 1280, height: 720 },
+  deviceScaleFactor: 1
+})
+const page = await context.newPage()
+function track(p) {
+  p.on('console', (m) => {
+    if (m.type() === 'error') errors.push(m.text())
+  })
+  p.on('pageerror', (e) => errors.push(e.message))
+  p.on('request', (req) => {
+    if (/^https?:/.test(req.url()) && new URL(req.url()).origin !== new URL(url).origin)
+      outside.push(req.url())
+  })
+  p.on('response', (r) => {
+    if (/\/api\/(master-judge|forge-soul)$/.test(r.url()) && r.request().method() === 'POST')
+      oracles.push(r.status())
+  })
+}
+track(page)
+const paused = () => page.evaluate(() => window.__ZHANYUAN_DEBUG__.step(0))
+const get = () => page.evaluate(() => window.__ZHANYUAN_DEBUG__.getState())
+const grid = () => page.evaluate(() => window.__ZHANYUAN_DEBUG__.scanWalkableGrid())
+const positionDistance = (a, b) => Math.hypot(a.x - b.x, a.z - b.z)
+async function shot(name, camera, hud = true) {
+  await page.evaluate(
+    ([id, visible]) => {
+      const d = window.__ZHANYUAN_DEBUG__
+      d.setReviewHUD(visible)
+      d.setCameraPreset(id)
+      d.renderFrame()
+    },
+    [camera, hud]
+  )
+  await page.evaluate(
+    () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+  )
+  const raw = await page.screenshot({ type: 'png' }),
+    preview = await sharp(raw).resize({ width: 640 }).jpeg({ quality: 88, mozjpeg: true }).toBuffer()
+  const meta = await sharp(preview).metadata()
+  assert.equal(meta.width, 640)
+  const stats = await sharp(preview).stats()
+  assert.ok(stats.entropy > 4.0, 'image has visible structure: ' + name)
+  await writeFile(path.join(destination, name + '.jpg'), preview)
+  photos.push({ name, camera, bytes: preview.length, entropy: +stats.entropy.toFixed(2) })
+  await page.evaluate(() => {
+    const d = window.__ZHANYUAN_DEBUG__
+    d.setReviewHUD(true)
+    d.setCameraPreset('auto')
+  })
+}
+async function fight(stage, until = 'clear') {
+  const result = await page.evaluate(
+    ({ stage, until }) => {
+      const d = window.__ZHANYUAN_DEBUG__
+      let s = d.getState()
+      for (let f = 0; f < 6500 && s.phase === 'battle' && s.stage === stage; f++) {
+        const p = s.player,
+          targets = s.enemies.filter((e) => e.hp > 0),
+          distance = (e) => Math.hypot(e.x - p.x, e.z - p.z)
+        const marked = targets.find((e) => e.parryWindow > 0),
+          token = targets.find((e) => e.id === s.token),
+          enemy = marked || token || targets.sort((a, b) => distance(a) - distance(b))[0]
+        if (!enemy) break
+        const dx = enemy.x - p.x,
+          dz = enemy.z - p.z,
+          n = Math.hypot(dx, dz) || 1
+        let i = {}
+        if (stage === 1 && s.stageTick < 355) {
+          if (s.stageTick % 32 === 0) i = { dodge: true, x: s.stageTick % 64 === 0 ? -1 : 1 }
+          else if (n > 1.75) i = { x: Math.sign(dx) * 0.3, z: Math.sign(dz) * 0.65 }
+        } else if (marked) i = { light: true }
+        else if (
+          ((enemy.mode === 'windup' && enemy.age >= enemy.duration - 6) ||
+            (enemy.mode === 'strike' && enemy.age < 15)) &&
+          n < 3.8
+        )
+          i = { guard: true }
+        else if (enemy.mode === 'windup' && n < 3.1) i = {}
+        else if (
+          stage > 1 &&
+          (stage === 3 || s.stageTick > 88) &&
+          s.souls.length &&
+          s.soulCooldowns[0] === 0 &&
+          p.mode === 'idle' &&
+          n < 4.3
+        )
+          i = { q: true }
+        else if (stage === 3 && s.souls.length > 1 && s.soulCooldowns[1] === 0 && n < 4.3)
+          i = { e: true }
+        else if (n > 1.92)
+          i = {
+            x: Math.sign(dx) * Math.min(1, Math.abs(dx)),
+            z: Math.sign(dz) * Math.min(1, Math.abs(dz))
+          }
+        else if (enemy.kind === 'shield_guard' && enemy.mode !== 'stun')
+          i = { x: Math.round((dz / n) * 10) / 10, z: -Math.round((dx / n) * 10) / 10 }
+        else if (['idle', 'guard'].includes(p.mode) && p.stop <= 0)
+          i =
+            (s.stats.lightAttackCount + s.stats.heavyAttackCount) % 4 === 2 ||
+            enemy.kind === 'storm_brute'
+              ? { heavy: true }
+              : { light: true }
+        s = d.step(1, i)
+        if (
+          until === 'slash' &&
+          s.effects.some((e) => ['slash', 'heavySlash', 'execute'].includes(e.type) && e.age <= 4)
+        )
+          return { phase: s.phase, mark: true, tick: s.stageTick }
+        if (
+          until === 'soul' &&
+          s.effects.some((e) => e.type === 'wave_triple' && e.age >= 10 && e.age < 16)
+        )
+          return { phase: s.phase, mark: true, tick: s.stageTick }
+      }
+      return {
+        stage: s.stage,
+        phase: s.phase,
+        hp: s.player.hp,
+        stats: s.stats,
+        enemy: s.enemies.map((e) => [e.kind, e.hp, e.mode]),
+        tick: s.stageTick
+      }
+    },
+    { stage, until }
+  )
+  assert.notEqual(result.phase, 'defeat', 'input-only fighter fell: ' + JSON.stringify(result))
+  if (until !== 'clear') assert.ok(result.mark, 'missed ' + until + ': ' + JSON.stringify(result))
+  else
+    assert.ok(
+      ['interlude', 'ending'].includes(result.phase),
+      'stage did not clear: ' + JSON.stringify(result)
+    )
+  return result
+}
+function simulationOnly(s) {
+  const { fps, frameTime, assets, renderer, aiState, assetDetails, ...world } = s
+  return world
+}
+try {
+  await page.goto(url)
+  await page.waitForFunction(() => window.__ZHANYUAN_DEBUG__?.getState().renderer)
+  assert.equal((await get()).renderer, 'WebGL2')
+  const ids = await fetch(url + '/api/assets').then((r) => r.json())
+  if (ids.length)
+    await page.waitForFunction(
+      (ids) => ids.every((id) => window.__ZHANYUAN_DEBUG__.getState().assets[id] === 'glb'),
+      ids,
+      { timeout: 30000 }
+    )
+  const gpu = await page.evaluate(() => {
+    const gl = document.getElementById('world').getContext('webgl2'),
+      ext = gl.getExtension('WEBGL_debug_renderer_info')
+    return ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER)
+  })
+  const startup = await page.evaluate(() =>
+    Object.fromEntries(
+      performance
+        .getEntriesByType('mark')
+        .filter((e) => e.name.startsWith('zhanyuan:'))
+        .map((e) => [e.name, Math.round(e.startTime)])
+    )
+  )
+  await page.getByRole('button', { name: '查阅招式谱' }).click()
+  assert.equal(await page.locator('dialog').isVisible(), true)
+  await page.getByRole('button', { name: '返回关内' }).click()
+  await page.getByRole('button', { name: '拔刀入关' }).click()
+  await page.waitForFunction(() => window.__ZHANYUAN_DEBUG__.getState().phase === 'battle')
+  await page.keyboard.press('F3')
+  assert.equal(await page.locator('.probe').isVisible(), true)
+  await page.keyboard.press('F3')
+  const initialPlayer = (await get()).player
+  await page.keyboard.down('KeyW')
+  await page.waitForTimeout(260)
+  await page.keyboard.up('KeyW')
+  assert.ok(positionDistance((await get()).player, initialPlayer) > 0.15, 'W moves the real player')
+  await page.mouse.move(640, 405)
+  await page.mouse.down({ button: 'left' })
+  await page.waitForTimeout(360)
+  await page.mouse.up({ button: 'left' })
+  await page.waitForFunction(() => window.__ZHANYUAN_DEBUG__.getState().stats.heavyAttackCount > 0)
+  await page.keyboard.press('Space')
+  await page.waitForFunction(() => window.__ZHANYUAN_DEBUG__.getState().stats.dodgeCount > 0)
+  await page.mouse.down({ button: 'right' })
+  await page.waitForFunction(() => window.__ZHANYUAN_DEBUG__.getState().stats.parryAttemptCount > 0)
+  await page.mouse.up({ button: 'right' })
+  await page.waitForTimeout(2500)
+  const timing = (await get()).frameTime
+  const rigs = (await get()).assetDetails
+  if (ids.includes('C02-run')) {
+    assert.equal(rigs.master.joints, 24)
+    assert.equal(rigs.master.weapon, 'W02')
+    assert.equal(rigs.master.hand, 'RightHand')
+    assert.ok(rigs.master.trimmedTriangles > 100)
+    assert.deepEqual(rigs.master.clips.sort(), ['idle', 'run', 'walk'])
+    assert.equal(rigs.student.joints, 24)
+    assert.equal(rigs.student.weapon, 'W01')
+  }
+  const canvas = await page.locator('#world').screenshot(),
+    { data, info } = await sharp(canvas).raw().removeAlpha().toBuffer({ resolveWithObject: true })
+  let dark = 0,
+    white = 0,
+    mean = 0
+  for (let i = 0; i < data.length; i += 3) {
+    const lum = 0.2126 * data[i] + 0.7152 * data[i + 1] + 0.0722 * data[i + 2]
+    mean += lum
+    if (lum < 8) dark++
+    if (lum > 246) white++
+  }
+  const pixels = info.width * info.height
+  assert.ok(mean / pixels > 18 && mean / pixels < 205)
+  assert.ok(dark / pixels < 0.65 && white / pixels < 0.05)
+  const mechanics = await verifyMechanics(page)
+  await page.evaluate(() =>
+    window.__ZHANYUAN_DEBUG__.reset({
+      seed: 38971,
+      stage: 1,
+      initialState: { phase: 'title', enemies: [], frame: 0 }
+    })
+  )
+  await page.getByRole('button', { name: '拔刀入关' }).click()
+  await paused()
+  const scans = [await grid()]
+  assert.equal(scans[0].stuckPoints, 0)
+  await shot('01-苍蓝暴雨断界台', 'overview', false)
+  await fight(1, 'slash')
+  await shot('02-试锋出刀', 'student', false)
+  const first = await fight(1)
+  await page.waitForFunction(() => !!window.__ZHANYUAN_DEBUG__.getState().lastVerdict)
+  await page.getByRole('button', { name: '绯红三叠浪' }).click()
+  await page.waitForFunction(
+    () => window.__ZHANYUAN_DEBUG__.getState().pendingSoul?.shape === 'wave_triple'
+  )
+  await shot('03-师父评刀与铸魂', 'master')
+  await page.getByRole('button', { name: '携魂入雷池' }).click()
+  assert.equal((await get()).stage, 2)
+  await fight(2, 'soul')
+  await shot('04-紫电雷池与觉醒', 'combat')
+  scans.push(await grid())
+  assert.equal(scans.at(-1).stuckPoints, 0)
+  const second = await fight(2)
+  await page.waitForFunction(() => !!window.__ZHANYUAN_DEBUG__.getState().lastVerdict)
+  await page.getByLabel('将你的破邪执念写入刀中').fill('弹反时让周围邪祟被紫雷依次贯穿')
+  await page.getByRole('button', { name: '铸造', exact: true }).click()
+  await page.waitForFunction(() => !!window.__ZHANYUAN_DEBUG__.getState().pendingSoul)
+  await page.getByRole('button', { name: '赴断刃之约' }).click()
+  assert.equal((await get()).phase, 'draw')
+  await page.evaluate(() => window.__ZHANYUAN_DEBUG__.step(112))
+  await shot('05-拔拐出刃', 'duel')
+  if (ids.includes('W03')) assert.equal((await get()).assetDetails.master.weapon, 'W03')
+  await page.evaluate(() => window.__ZHANYUAN_DEBUG__.step(30))
+  assert.equal((await get()).phase, 'battle')
+  const third = await fight(3)
+  await page.evaluate(() => window.__ZHANYUAN_DEBUG__.step(202))
+  await page.waitForFunction(
+    () =>
+      window.__ZHANYUAN_DEBUG__.getState().phase === 'victory' &&
+      !!window.__ZHANYUAN_DEBUG__.getState().lastVerdict
+  )
+  await shot('06-镇渊门开与出关诏书', 'gate')
+  const final = await get(),
+    bundle = await page.evaluate(() => window.__ZHANYUAN_DEBUG__.exportReplayBundle())
+  assert.equal(final.history.length, 3)
+  assert.equal(final.souls.length, 2)
+  assert.equal(final.ai.mind.memory.length, 3)
+  assert.equal(final.gateOpen, 1)
+  assert.equal(final.master.hp, 0)
+  assert.match(final.ai.title, /^[\u3400-\u9fff]{4}$/u)
+  const replayFile = path.join(fixtures, 'sample-replay.json')
+  await writeFile(replayFile, JSON.stringify(bundle) + '\n')
+  const restored = await page.evaluate(
+    (b) => window.__ZHANYUAN_DEBUG__.loadReplayBundle(b),
+    JSON.parse(await readFile(replayFile, 'utf8'))
+  )
+  assert.deepEqual(simulationOnly(restored), simulationOnly(final), 'entire deterministic final world')
+  assert.equal(oracles.filter((s) => s === 200).length, 5)
+  await page.getByRole('button', { name: '自由试炼' }).click()
+  assert.equal((await get()).freeTrial, true)
+  await page.evaluate((b) => window.__ZHANYUAN_DEBUG__.loadReplayBundle(b), bundle)
+  await page.getByRole('button', { name: '重走三劫' }).click()
+  assert.equal((await get()).stage, 1)
+  const fallback = await context.newPage()
+  track(fallback)
+  await fallback.route('**/api/assets', (route) => route.fulfill({ json: [] }))
+  await fallback.goto(url)
+  await fallback.waitForFunction(() => window.__ZHANYUAN_DEBUG__?.getState().renderer)
+  assert.ok(
+    Object.values(await fallback.evaluate(() => window.__ZHANYUAN_DEBUG__.getState().assets)).every(
+      (v) => v === 'procedural'
+    )
+  )
+  await fallback.getByRole('button', { name: '拔刀入关' }).click()
+  assert.equal(await fallback.evaluate(() => window.__ZHANYUAN_DEBUG__.getState().renderer), 'WebGL2')
+  await fallback.close()
+  const staticPage = await context.newPage()
+  track(staticPage)
+  await staticPage.setViewportSize({ width: 390, height: 844 })
+  let staticApiRequests = 0
+  await staticPage.route('**/api/**', (r) => {
+    staticApiRequests++
+    return r.abort()
+  })
+  await staticPage.route(url + '/', async (route) => {
+    const response = await route.fetch()
+    await route.fulfill({
+      response,
+      body: (await response.text()).replace('content="fullstack"', 'content="static"')
+    })
+  })
+  await staticPage.goto(url)
+  await staticPage.getByRole('button', { name: '拔刀入关' }).click()
+  await staticPage.evaluate(() =>
+    window.__ZHANYUAN_DEBUG__.reset({ seed: 44, initialState: { phase: 'interlude' } })
+  )
+  await staticPage.getByRole('button', { name: '黑洞重劈' }).click()
+  await staticPage.waitForFunction(
+    () => window.__ZHANYUAN_DEBUG__.getState().pendingSoul?.shape === 'vortex_pull'
+  )
+  assert.equal(
+    await staticPage.evaluate(() => window.__ZHANYUAN_DEBUG__.getState().lastVerdict.source),
+    'local'
+  )
+  await staticPage.getByRole('button', { name: '携魂入雷池' }).click()
+  assert.equal(await staticPage.evaluate(() => window.__ZHANYUAN_DEBUG__.getState().stage), 2)
+  assert.equal(staticApiRequests, 0)
+  await staticPage.close()
+  const software = await chromium.launch({
+    channel,
+    headless: true,
+    args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader']
+  })
+  let softwareGpu
+  try {
+    const smoke = await software.newPage({ viewport: { width: 640, height: 360 } })
+    track(smoke)
+    await smoke.goto(url)
+    await smoke.waitForFunction(() => window.__ZHANYUAN_DEBUG__?.getState().renderer)
+    softwareGpu = await smoke.evaluate(() => {
+      const d = window.__ZHANYUAN_DEBUG__
+      d.reset({ stage: 1 })
+      d.step(12, { light: true })
+      d.renderFrame()
+      const gl = document.getElementById('world').getContext('webgl2'),
+        ext = gl.getExtension('WEBGL_debug_renderer_info')
+      return ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER)
+    })
+    assert.ok((await sharp(await smoke.locator('#world').screenshot()).stats()).entropy > 4)
+  } finally {
+    await software.close()
+  }
+  assert.deepEqual(errors, [], 'browser console and page errors')
+  assert.deepEqual(outside, [], 'external page requests')
+  console.log(
+    JSON.stringify(
+      {
+        gpu,
+        softwareGpu,
+        startup,
+        assets: ids.length,
+        timing,
+        rigs,
+        mechanics,
+        pixels: {
+          mean: +(mean / pixels).toFixed(2),
+          blackPct: +((dark / pixels) * 100).toFixed(3),
+          whitePct: +((white / pixels) * 100).toFixed(3)
+        },
+        scans,
+        stages: [first, second, third],
+        title: final.ai.title,
+        souls: final.souls.map((s) => s.name),
+        oracleSources: bundle.actions
+          .filter((a) => a.input.verdict || a.input.soul)
+          .map((a) => (a.input.verdict || a.input.soul).source),
+        frames: final.frame,
+        segments: bundle.actions.length,
+        photos,
+        consoleErrors: errors.length,
+        externalRequests: outside.length
+      },
+      null,
+      2
+    )
+  )
+} finally {
+  await browser.close()
+}
