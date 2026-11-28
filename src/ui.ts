@@ -171,7 +171,7 @@ export class UI {
   private title() {
     return `<div class="title-veil"></div><header class="mast"><span class="stamp">断<br>刃</span><span>斩渊录<small>守关纪事</small></span></header>
     <section class="title-copy"><div class="chapter"><i></i> 序章 <span></span> 下山前传</div><h1>斩渊</h1><div class="subtitle"><b></b>断刃关<b></b></div>
-    <p class="prologue">「三道杀劫都闯不过，<br>出了这道门，你活不过三息。」</p><button class="primary enter" data-act="start">拔刀入关 ${icon('blade')}</button>
+    <p class="prologue">「三道杀劫都闯不过，<br>出了这道门，你活不过三息。」</p><button class="primary enter" data-act="start">踏入断界 ${icon('blade')}</button>
     <button class="plain" data-act="help">查阅招式谱 ${icon('help')}</button></section>
     <footer class="title-foot"><span>黑曜石断界台</span><i></i><span>三劫试炼</span></footer>`
   }
@@ -270,16 +270,23 @@ export class UI {
         .map(([n, v]) => `<button data-hold="${v}">${n}</button>`)
         .join('')}</div></div>`
     }
+    const special: Record<string, string> = {
+      awaken: '半血觉醒　·　赤金焚脉',
+      rushAim: '三连瞬步　·　侧闪或迎锋',
+      waveAim: '破势剑波　·　越过锋线'
+    }
     const warn =
-      foe?.mode === 'windup'
-        ? '敌将出招　·　架刀迎击'
-        : s.stageTick < 250
-          ? 'WASD 接近战影　·　J 连斩，K 架刀'
-          : s.stage === 2 && s.stageTick < 460
-            ? s.ai.law.arenaShrinkLightning
-              ? '紫电收界　·　弹反破盾'
-              : '三刀反震　·　重刀破势'
-            : ''
+      foe && special[foe.mode]
+        ? special[foe.mode]
+        : foe?.mode === 'windup'
+          ? '敌将出招　·　架刀迎击'
+          : s.stageTick < 250
+            ? 'WASD 接近战影　·　J 连斩，K 架刀'
+            : s.stage === 2 && s.stageTick < 460
+              ? s.ai.law.arenaShrinkLightning
+                ? '紫电收界　·　弹反破盾'
+                : '三刀反震　·　重刀破势'
+              : ''
     const msg = s.noticeTime > 0 ? s.notice : warn
     const signature = [
       s.stage,
@@ -305,7 +312,9 @@ export class UI {
     txt(
       'remaining',
       s.stage === 3
-        ? '独腿守关宗师'
+        ? s.bossPhase === 2
+          ? '断刃二式　·　赤金焚脉'
+          : '断刃一式　·　独腿宗师'
         : '第' + numbers[s.wave] + '阵　邪祟 ' + live.length + ' / ' + s.enemies.length
     )
     txt('hpnum', Math.ceil(p.hp) + ' / ' + p.maxHp)

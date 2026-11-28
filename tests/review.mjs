@@ -4,12 +4,13 @@ import { mkdir, readFile, writeFile, access } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import sharp from 'sharp'
+import { duelist } from './duelist.mjs'
 import { verifyMechanics } from './mechanics.mjs'
 
 const url = process.env.PREVIEW_URL || 'http://127.0.0.1:4399'
 const destination =
   process.env.REVIEW_DIR ||
-  '/Users/qiaoran/Workspace/Personal/魔搭AI造游戏大赛/03-提交物料/v1-review-640w'
+  '/Users/qiaoran/Workspace/Personal/魔搭AI造游戏大赛/03-提交物料/v1.1-review-640w'
 const fixtures = fileURLToPath(new URL('./fixtures/', import.meta.url))
 const channel =
   process.env.CHROME_CHANNEL ||
@@ -44,6 +45,7 @@ function track(p) {
   })
 }
 track(page)
+await page.addInitScript({ content: 'window.reviewDuelist=' + duelist.toString() })
 const paused = () => page.evaluate(() => window.__ZHANYUAN_DEBUG__.step(0))
 const get = () => page.evaluate(() => window.__ZHANYUAN_DEBUG__.getState())
 const grid = () => page.evaluate(() => window.__ZHANYUAN_DEBUG__.scanWalkableGrid())
@@ -81,61 +83,27 @@ async function fight(stage, until = 'clear') {
       const d = window.__ZHANYUAN_DEBUG__
       let s = d.getState()
       for (let f = 0; f < 6500 && s.phase === 'battle' && s.stage === stage; f++) {
-        const p = s.player,
-          targets = s.enemies.filter((e) => e.hp > 0),
-          distance = (e) => Math.hypot(e.x - p.x, e.z - p.z)
-        const marked = targets.find((e) => e.parryWindow > 0),
-          token = targets.find((e) => e.id === s.token),
-          enemy = marked || token || targets.sort((a, b) => distance(a) - distance(b))[0]
-        if (!enemy) break
-        const dx = enemy.x - p.x,
-          dz = enemy.z - p.z,
-          n = Math.hypot(dx, dz) || 1
-        let i = {}
-        if (stage === 1 && s.stageTick < 355) {
-          if (s.stageTick % 32 === 0) i = { dodge: true, x: s.stageTick % 64 === 0 ? -1 : 1 }
-          else if (n > 1.75) i = { x: Math.sign(dx) * 0.3, z: Math.sign(dz) * 0.65 }
-        } else if (marked) i = { light: true }
-        else if (
-          ((enemy.mode === 'windup' && enemy.age >= enemy.duration - 6) ||
-            (enemy.mode === 'strike' && enemy.age < 15)) &&
-          n < 3.8
-        )
-          i = { guard: true }
-        else if (enemy.mode === 'windup' && n < 3.1) i = {}
-        else if (
-          stage > 1 &&
-          (stage === 3 || s.stageTick > 88) &&
-          s.souls.length &&
-          s.soulCooldowns[0] === 0 &&
-          p.mode === 'idle' &&
-          n < 4.3
-        )
-          i = { q: true }
-        else if (stage === 3 && s.souls.length > 1 && s.soulCooldowns[1] === 0 && n < 4.3)
-          i = { e: true }
-        else if (n > 1.92)
-          i = {
-            x: Math.sign(dx) * Math.min(1, Math.abs(dx)),
-            z: Math.sign(dz) * Math.min(1, Math.abs(dz))
-          }
-        else if (enemy.kind === 'shield_guard' && enemy.mode !== 'stun')
-          i = { x: Math.round((dz / n) * 10) / 10, z: -Math.round((dx / n) * 10) / 10 }
-        else if (['idle', 'guard'].includes(p.mode) && p.stop <= 0)
-          i =
-            (s.stats.lightAttackCount + s.stats.heavyAttackCount) % 4 === 2 ||
-            enemy.kind === 'storm_brute'
-              ? { heavy: true }
-              : { light: true }
+        let i
+        if (s.stageTick % 7 === 0) {
+          i = window.reviewDuelist(s)
+          window.reviewHeld = { x: i.x, z: i.z, guard: i.guard }
+        } else i = window.reviewHeld || {}
         s = d.step(1, i)
-        if (
-          until === 'slash' &&
-          s.effects.some((e) => ['slash', 'heavySlash', 'execute'].includes(e.type) && e.age <= 4)
-        )
+        if (until === 'field' && s.stageTick >= 93)
           return { phase: s.phase, mark: true, tick: s.stageTick }
         if (
+          until === 'slash' &&
+          ((s.player.mode === 'heavy' && s.player.age >= 31 && s.player.age < 34) ||
+            (s.player.mode === 'execute' && s.player.age >= 19 && s.player.age < 21))
+        )
+          return { phase: s.phase, mark: true, tick: s.stageTick }
+        if (until === 'awaken' && s.bossPhase === 2 && s.master.mode === 'awaken')
+          return { phase: s.phase, mark: true, tick: s.stageTick, hp: s.master.hp, max: s.master.maxHp }
+        if (until === 'wave' && s.swordWaves.some((w) => w.age >= 3))
+          return { phase: s.phase, mark: true, tick: s.stageTick, rushes: s.bossRush }
+        if (
           until === 'soul' &&
-          s.effects.some((e) => e.type === 'wave_triple' && e.age >= 10 && e.age < 16)
+          s.effects.some((e) => e.type === 'wave_triple' && e.age >= 18 && e.age < 22)
         )
           return { phase: s.phase, mark: true, tick: s.stageTick }
       }
@@ -187,10 +155,12 @@ try {
         .map((e) => [e.name, Math.round(e.startTime)])
     )
   )
+  await shot('00-开场首页', 'auto')
+  assert.equal((await get()).assetDetails.student.socket, 'Spine')
   await page.getByRole('button', { name: '查阅招式谱' }).click()
   assert.equal(await page.locator('dialog').isVisible(), true)
   await page.getByRole('button', { name: '返回关内' }).click()
-  await page.getByRole('button', { name: '拔刀入关' }).click()
+  await page.getByRole('button', { name: '踏入断界' }).click()
   await page.waitForFunction(() => window.__ZHANYUAN_DEBUG__.getState().phase === 'battle')
   await page.keyboard.press('F3')
   assert.equal(await page.locator('.probe').isVisible(), true)
@@ -212,6 +182,9 @@ try {
   await page.mouse.up({ button: 'right' })
   await page.waitForTimeout(2500)
   const timing = (await get()).frameTime
+  if (!/swiftshader/i.test(gpu)) {
+    assert.ok(timing.fps >= 57 && timing.medianMs < 17.7 && timing.p95Ms < 22, JSON.stringify(timing))
+  }
   const rigs = (await get()).assetDetails
   if (ids.includes('C02-run')) {
     assert.equal(rigs.master.joints, 24)
@@ -221,6 +194,15 @@ try {
     assert.deepEqual(rigs.master.clips.sort(), ['idle', 'run', 'walk'])
     assert.equal(rigs.student.joints, 24)
     assert.equal(rigs.student.weapon, 'W01')
+    assert.ok(
+      Object.entries(rigs).some(
+        ([id, r]) =>
+          id.startsWith('shade-') &&
+          r.articulation.elbows.every((n) => n >= 55) &&
+          r.articulation.knees.some((n) => n > 25)
+      ),
+      'a prowling skinned enemy bends both elbows and its knees'
+    )
   }
   const canvas = await page.locator('#world').screenshot(),
     { data, info } = await sharp(canvas).raw().removeAlpha().toBuffer({ resolveWithObject: true })
@@ -244,13 +226,19 @@ try {
       initialState: { phase: 'title', enemies: [], frame: 0 }
     })
   )
-  await page.getByRole('button', { name: '拔刀入关' }).click()
+  await page.getByRole('button', { name: '踏入断界' }).click()
   await paused()
   const scans = [await grid()]
   assert.equal(scans[0].stuckPoints, 0)
-  await shot('01-苍蓝暴雨断界台', 'overview', false)
+  await fight(1, 'field')
+  await shot('01-苍蓝暴雨断界台', 'auto', false)
   await fight(1, 'slash')
   await shot('02-试锋出刀', 'student', false)
+  const cutPose = (await get()).assetDetails.student
+  if (ids.includes('C01')) {
+    assert.equal(cutPose.articulation.spine.filter((n) => n > 0).length, 3)
+    assert.ok(cutPose.articulation.knees.some((n) => n > 20))
+  }
   const first = await fight(1)
   await page.waitForFunction(() => !!window.__ZHANYUAN_DEBUG__.getState().lastVerdict)
   await page.getByRole('button', { name: '绯红三叠浪' }).click()
@@ -271,12 +259,27 @@ try {
   await page.waitForFunction(() => !!window.__ZHANYUAN_DEBUG__.getState().pendingSoul)
   await page.getByRole('button', { name: '赴断刃之约' }).click()
   assert.equal((await get()).phase, 'draw')
-  await page.evaluate(() => window.__ZHANYUAN_DEBUG__.step(112))
+  await page.evaluate(() => window.__ZHANYUAN_DEBUG__.step(103))
   await shot('05-拔拐出刃', 'duel')
   if (ids.includes('W03')) assert.equal((await get()).assetDetails.master.weapon, 'W03')
-  await page.evaluate(() => window.__ZHANYUAN_DEBUG__.step(30))
+  await page.evaluate(() => window.__ZHANYUAN_DEBUG__.step(37))
   assert.equal((await get()).phase, 'battle')
+  const awakening = await fight(3, 'awaken')
+  assert.equal(awakening.hp, awakening.max / 2)
+  const triplet = await fight(3, 'wave')
+  assert.equal(triplet.rushes, 3)
+  scans.push(await grid())
+  assert.equal(scans.at(-1).stuckPoints, 0)
   const third = await fight(3)
+  for (const [result, low, high] of [
+    [first, 35, 45],
+    [second, 45, 55],
+    [third, 50, 70]
+  ])
+    assert.ok(
+      result.stats.clearTimeSec >= low && result.stats.clearTimeSec <= high,
+      JSON.stringify(result)
+    )
   await page.evaluate(() => window.__ZHANYUAN_DEBUG__.step(202))
   await page.waitForFunction(
     () =>
@@ -315,7 +318,7 @@ try {
       (v) => v === 'procedural'
     )
   )
-  await fallback.getByRole('button', { name: '拔刀入关' }).click()
+  await fallback.getByRole('button', { name: '踏入断界' }).click()
   assert.equal(await fallback.evaluate(() => window.__ZHANYUAN_DEBUG__.getState().renderer), 'WebGL2')
   await fallback.close()
   const staticPage = await context.newPage()
@@ -334,7 +337,7 @@ try {
     })
   })
   await staticPage.goto(url)
-  await staticPage.getByRole('button', { name: '拔刀入关' }).click()
+  await staticPage.getByRole('button', { name: '踏入断界' }).click()
   await staticPage.evaluate(() =>
     window.__ZHANYUAN_DEBUG__.reset({ seed: 44, initialState: { phase: 'interlude' } })
   )
@@ -393,6 +396,9 @@ try {
         },
         scans,
         stages: [first, second, third],
+        awakening,
+        triplet,
+        cutPose,
         title: final.ai.title,
         souls: final.souls.map((s) => s.name),
         oracleSources: bundle.actions

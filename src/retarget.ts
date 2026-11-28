@@ -6,7 +6,7 @@ const fittedGeometry = new WeakMap<T.BufferGeometry, T.BufferGeometry>()
 export function driveRig(f: Figure, asset: T.Group) {
   const joints = new Map<string, T.Bone>()
   asset.traverse((o) => {
-    if (o instanceof T.Bone) joints.set(o.name.toLowerCase().replace(/mixamorig|[^a-z]/g, ''), o)
+    if (o instanceof T.Bone) joints.set(o.name.toLowerCase().replace(/mixamorig|[^a-z0-9]/g, ''), o)
   })
   const chains: { joint: T.Bone; rest: T.Quaternion; restAxis: T.Vector3; source: T.Bone }[] = []
   const add = (names: string[], endNames: string[], source: T.Bone) => {
@@ -40,13 +40,15 @@ export function driveRig(f: Figure, asset: T.Group) {
     inv = new T.Quaternion(),
     swing = new T.Quaternion(),
     body = new T.Quaternion()
-  const arms = f.arms.map((arm, i) => {
+  const limbs = [...f.arms, ...f.legs].map((arm, index) => {
+    const i = index % 2,
+      leg = index >= 2
     const side = i === 0 ? 'right' : 'left',
       upper = chains.find((c) => c.source === arm.upper),
       lower = chains.find((c) => c.source === arm.lower),
-      hand = joints.get(side + 'hand')
+      hand = joints.get(side + (leg ? 'foot' : 'hand'))
     if (!upper || !lower || !hand) return null
-    return { arm, upper, lower, hand }
+    return { arm, upper, lower, hand, leg }
   })
   const pivot = v(),
     middle = v(),
@@ -61,15 +63,65 @@ export function driveRig(f: Figure, asset: T.Group) {
     desired.copy(worldDirection).normalize().applyQuaternion(inv)
     c.joint.quaternion.copy(swing.setFromUnitVectors(c.restAxis, desired)).multiply(c.rest)
   }
+  const hips = joints.get('hips'),
+    hipRest = hips?.position.clone()
+  const spine = ['spine02', 'spine01', 'spine'].map((name, i) => {
+    const bone = joints.get(name)
+    return bone ? { bone, rest: bone.quaternion.clone(), weight: [0.31, 0.39, 0.3][i] } : null
+  })
+  f.measureRig = () => {
+    const angle = (a: T.Vector3, b: T.Vector3, c: T.Vector3) =>
+      180 - T.MathUtils.radToDeg(a.sub(b).angleTo(c.sub(b)))
+    const flex = limbs.map((l) =>
+      l
+        ? Math.round(
+            angle(
+              l.upper.joint.getWorldPosition(v()),
+              l.lower.joint.getWorldPosition(v()),
+              l.hand.getWorldPosition(v())
+            )
+          )
+        : 0
+    )
+    return {
+      spine: spine.map((c) =>
+        c ? Math.round(T.MathUtils.radToDeg(c.bone.quaternion.angleTo(c.rest))) : 0
+      ),
+      elbows: flex.slice(0, 2),
+      knees: flex.slice(2)
+    }
+  }
+  const delta = new T.Quaternion(),
+    basis = new T.Quaternion(),
+    bend = new T.Euler()
   return (authoredLegs: boolean) => {
     f.root.getWorldQuaternion(body)
-    for (const c of chains) {
-      if (arms.some((a) => a && (c === a.upper || c === a.lower))) continue
-      if (authoredLegs && /leg|thigh|shin/i.test(c.joint.name)) continue
-      orient(c, desired.copy(up).applyQuaternion(c.source.quaternion).applyQuaternion(body))
+    const nativeGait = authoredLegs && f.kind === 'student'
+    if (hips && hipRest) {
+      const parent = hips.parent!
+      const anchor = parent.worldToLocal(f.root.getWorldPosition(origin))
+      const offset = parent.worldToLocal(
+        f.root.localToWorld(
+          desired.set(f.stance.shift, -f.stance.drop * (nativeGait ? 0.48 : 1), f.stance.shift * 0.34)
+        )
+      )
+      hips.position.copy(hipRest).add(offset.sub(anchor))
     }
-    for (const [i, a] of arms.entries()) {
-      if (!a) continue
+    for (const c of spine) {
+      if (!c) continue
+      basis.copy(c.bone.parent!.getWorldQuaternion(inv)).invert().multiply(body)
+      delta.setFromEuler(
+        bend.set(
+          f.stance.pitch * c.weight,
+          f.stance.twist * c.weight,
+          -f.stance.shift * 0.4 * c.weight,
+          'YXZ'
+        )
+      )
+      c.bone.quaternion.copy(basis).multiply(delta).multiply(inv.copy(basis).invert()).multiply(c.rest)
+    }
+    for (const [i, a] of limbs.entries()) {
+      if (!a || (nativeGait && a.leg)) continue
       a.upper.joint.getWorldPosition(pivot)
       a.lower.joint.getWorldPosition(middle)
       a.hand.getWorldPosition(wrist)
@@ -78,12 +130,40 @@ export function driveRig(f: Figure, asset: T.Group) {
       if (l1 < 0.001 || l2 < 0.001) continue
       a.arm.end.getWorldPosition(goal)
       a.arm.lower.getWorldPosition(pole)
+      if (a.leg) {
+        goal.y += 0.047 * f.root.scale.y
+        pole.copy(f.root.localToWorld(desired.set(i % 2 === 0 ? -0.25 : 0.25, 0.47, 1.12)))
+      }
       if (i === 0 && f.currentWeapon === 'W02') {
         const gripDrop = a.hand.localToWorld(desired.copy(f.palmLocal)).y - wrist.y
         goal.y = f.root.getWorldPosition(origin).y + 1.08 - gripDrop
       }
+      let reach = l1 + l2 - 0.0001
+      if (!a.leg && f.prowling) {
+        const side = i === 0 ? -1 : 1,
+          scale = f.root.scale.y
+        goal
+          .copy(
+            desired
+              .set(-side * 0.105, -0.195 + (i === 0 ? 0.028 : 0), i === 0 ? 0.31 : 0.245)
+              .multiplyScalar(scale)
+              .applyQuaternion(body)
+          )
+          .add(pivot)
+        pole
+          .copy(
+            desired
+              .set(side * 0.245, -0.43, -0.045)
+              .multiplyScalar(scale)
+              .applyQuaternion(body)
+          )
+          .add(pivot)
+        reach = (l1 + l2) * (i === 0 ? 0.78 : 0.73)
+      } else if (!a.leg && f.guarding) {
+        reach = (l1 + l2) * (i === 0 ? 0.88 : 0.78)
+      }
       axis.subVectors(goal, pivot)
-      const d = T.MathUtils.clamp(axis.length(), Math.abs(l1 - l2) + 0.0001, l1 + l2 - 0.0001)
+      const d = T.MathUtils.clamp(axis.length(), Math.abs(l1 - l2) + 0.0001, reach)
       axis.normalize()
       pole.sub(pivot)
       pole.addScaledVector(axis, -pole.dot(axis)).normalize()

@@ -18,7 +18,7 @@ npm start
 
 WASD 移动。J 或点击左键连斩，U 或长按左键重劈。K 或右键架刀，起手 0.24 秒内接招可完美弹反。敌人脚下出现金环后，0.85 秒内轻击可瞬步处决。空格或 Shift 闪避，Q、E 释放两道铭刻刀魂。Esc 查看招式谱并暂停，M 静音，F3 显示状态与输入探针。触屏可以使用画面中的方向和招式按钮。
 
-第一劫后，宗师根据轻重击、贪刀、闪避、弹反、背刺、用时与余血调整第二劫。第二劫后，前两阵的记录决定宗师的佯攻、拦截方向和压迫节奏。带有弹反、连招或闪避条件的刀魂也会随对应动作触发。落败后可重试当劫。
+第一劫后，宗师根据轻重击、贪刀、闪避、弹反、背刺、用时与余血调整第二劫。第二劫后，前两阵的记录决定宗师的佯攻、拦截方向和压迫节奏。带有弹反、连招或闪避条件的刀魂也会随对应动作触发。第三劫师父半血时点燃断刃，连续三次瞬步突刺后放出环形剑气。可以侧闪、迎刃弹反，或穿过剑波保住架势。落败后可重试当劫。
 
 ## 宗师与铸魂
 
@@ -33,7 +33,7 @@ WASD 移动。J 或点击左键连斩，U 或长按左键重劈。K 或右键架
 
 ## 人物与武器
 
-三名 Meshy 角色保留项目交付的 24 关节骨架、PBR 材质及独立行走、跑步动作。三把武器各有独立握把原点。游戏以世界矩阵同步手骨挂点，消除厘米骨架的缩放影响。角色上身使用双段 IK 叠加，宗师左膝下的三角形按骨骼权重裁切。
+三名 Meshy 角色保留项目交付的 24 关节骨架、PBR 材质及独立行走、跑步动作。三把武器各有独立握把原点。游戏以世界矩阵同步手骨挂点，消除厘米骨架的缩放影响。主角在首页将长刀斜背于 Spine，入关后移至右手。上身扭转分配给三节脊骨，双臂和站定的双腿使用双段 IK，宗师左膝下的三角形按骨骼权重裁切。
 
 ```sh
 npm run sync-models
@@ -48,9 +48,10 @@ npm run sync-models -- /path/to/meshy-delivery/v1
 npm test
 # 保持 npm start 运行，在另一个终端执行
 npm run test:review
+npm run test:pace
 ```
 
-验收脚本在 macOS 上优先使用已安装的 Chrome，其他环境可先运行 `npx playwright install chromium`。`PREVIEW_URL` 和 `REVIEW_DIR` 可指定服务与六张 640 像素审图的保存位置。真实输入回放保存在 [tests/fixtures/sample-replay.json](tests/fixtures/sample-replay.json)。
+验收脚本在 macOS 上优先使用已安装的 Chrome，其他环境可先运行 `npx playwright install chromium`。`PREVIEW_URL` 和 `REVIEW_DIR` 可指定服务与七张 640 像素审图的保存位置。实时节奏验收通过键盘正常通关，同时记录墙钟、局内时长和帧耗。三劫的目标时长分别为 35–45、45–55、50–70 秒。固定步进验收采用同一组按键决策。真实输入回放保存在 [tests/fixtures/sample-replay.json](tests/fixtures/sample-replay.json)。
 
 `window.__ZHANYUAN_DEBUG__` 使用与实时游戏相同的 60 Hz 固定步长。
 
@@ -69,4 +70,4 @@ d.setCameraPreset('auto')
 d.resume()
 ```
 
-`reset` 接受可选的 `initialState`。手动推进支持移动轴 `x/z`、世界瞄点 `aimX/aimZ` 和 `light/heavy/guard/dodge/q/e`。移动和格挡持续整个步进段，攻击、闪避和命令仅在第一帧按下。回放保存初始世界、种子、输入段和 AI 的实际结果，离线重放可还原最终战局。机位支持 1–6 或 `overview/student/master/gate/combat/duel`。帧耗统计来自浏览器真实动画帧，八方向扫描使用实际胶囊半径、边界、掩体和当前雷池半径。
+`reset` 接受可选的 `initialState`。手动推进支持移动轴 `x/z`、世界瞄点 `aimX/aimZ` 和 `light/heavy/guard/dodge/q/e`。移动和格挡持续整个步进段，攻击、闪避和命令仅在第一帧按下。回放保存初始世界、种子、输入段和 AI 的实际结果，离线重放可还原最终战局。V1.0 回放继续按原战斗数值运行。机位支持 1–6 或 `overview/student/master/gate/combat/duel`。帧耗统计来自浏览器真实动画帧，八方向扫描使用实际胶囊半径、边界、掩体和当前雷池半径。

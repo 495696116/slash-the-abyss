@@ -10,6 +10,11 @@ export type Mode =
   | 'guard'
   | 'dodge'
   | 'execute'
+  | 'awaken'
+  | 'rushAim'
+  | 'rush'
+  | 'waveAim'
+  | 'wave'
   | 'windup'
   | 'strike'
   | 'recover'
@@ -66,6 +71,7 @@ export interface Orb extends Point {
   owner: string
 }
 export interface World {
+  ruleset: '1.0' | '1.1'
   seed: number
   rng: number
   frame: number
@@ -75,6 +81,10 @@ export interface World {
   sceneTick: number
   wave: number
   waveCount: number
+  bossPhase: 1 | 2
+  bossRush: number
+  bossCycle: number
+  swordWaves: { x: number; z: number; age: number; hit: boolean }[]
   player: Actor
   enemies: Actor[]
   master: Actor

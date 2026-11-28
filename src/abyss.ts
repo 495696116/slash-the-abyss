@@ -31,21 +31,6 @@ void main(){
   gl_FragColor=vec4(min(color*(.86+act*.065),vec3(2.2)),1.);
 }`
 }
-export function lavaLake(noise: string) {
-  return `
-varying vec3 w;uniform float t;${noise}
-void main(){
-  vec2 p=w.xz;
-  float ridges=fb(p*.143+vec2(t*.006,0.)),grit=fb(p*.71+vec2(ridges*2.));
-  float fault=abs(sin(p.x*.16+p.y*.13+ridges*10.3+grit*.59));
-  float seam=1.-smoothstep(.018,.19,fault);
-  float bright=pow(max(0.,1.-fault*2.73),3.);
-  vec3 ash=mix(vec3(.031,.012,.024),vec3(.135,.025,.034),ridges);
-  ash+=vec3(.13,.021,.017)*pow(grit,2.);
-  vec3 lava=vec3(.58,.072,.023)*seam*(.43+grit)+vec3(.48,.111,.026)*bright*(.3+.7*ridges);
-  gl_FragColor=vec4(ash+lava,1.);
-}`
-}
 export function lightningWall(noise: string) {
   return `
 varying vec2 u;uniform float t;${noise}

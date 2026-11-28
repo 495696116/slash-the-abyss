@@ -1,5 +1,6 @@
 import * as T from 'three'
-import { throughGate, lavaLake, lightningWall } from './abyss'
+import { throughGate, lightningWall } from './abyss'
+import { chasm, anchorMonuments } from './chasm'
 import { Reflector } from 'three/addons/objects/Reflector.js'
 import {
   bake,
@@ -36,8 +37,8 @@ void main(){
  vec3 d=normalize(dir);float h=max(d.y,0.);vec2 uv=d.xz/(.32+h)*1.65;
  float clouds=fb(uv*1.8+vec2(t*.012,0.));float finer=fb(uv*4.+clouds*2.);
  float billow=smoothstep(.24,.76,clouds*.64+finer*.36);
- vec3 low=mix(vec3(.105,.163,.217),vec3(.235,.098,.105),smoothstep(1.4,3.,act));
- vec3 zen=vec3(.019,.045,.086);
+ vec3 low=mix(vec3(.045,.071,.105),vec3(.092,.050,.069),smoothstep(1.4,3.,act));
+ vec3 zen=vec3(.008,.018,.038);
  vec3 col=mix(low,zen,smoothstep(-.04,.65,d.y))*(.40+.84*billow);
  float wisps=pow(max(0.,1.-abs(finer-.57)*3.5),4.);col+=vec3(.030,.044,.054)*wisps;
  vec3 sun=normalize(vec3(.44,.345,-1.));float sep=length(d-sun);
@@ -47,6 +48,7 @@ void main(){
  float moon=1.-smoothstep(.051,.054,length(d-normalize(sun+vec3(-.014,.013,0.))));
  col=mix(col,vec3(.071,.093,.118)*(.7+finer*.3),moon*disc);
  vec2 sp=floor(vec2(atan(d.x,d.z),asin(d.y))*490.);col+=vec3(.32,.40,.50)*step(.9976,hash(sp))*smoothstep(.16,.58,d.y);
+ col=mix(vec3(.002,.003,.006),col,smoothstep(-.23,.10,d.y));
  gl_FragColor=vec4(col,1.);
 }`
 })
@@ -81,7 +83,7 @@ const floorShader = {
   gl_FragColor=vec4(min(col,vec3(2.2)),1.);
  }`
 }
-const basalt = [0x252f41, 0x39475a, 0x2e3c50, 0x475567, 0x283647, 0x586173]
+const basalt = [0x11151c, 0x1d252c, 0x151b23, 0x232932, 0x151a22, 0x282c31]
 function rune(
   g: T.Group,
   x: number,
@@ -352,79 +354,6 @@ function chain(g: T.Group, a: T.Vector3, b: T.Vector3, sag: number, n: number) {
     link.scale.set(0.86, 1.6, 1)
   }
 }
-function mountain(
-  g: T.Group,
-  x: number,
-  z: number,
-  y: number,
-  w: number,
-  h: number,
-  random: () => number,
-  far = false
-) {
-  const facets = 10,
-    layer = [0, 0.22, 0.45, 0.64, 0.78, 0.9, 1],
-    coords: number[][][] = []
-  const jitter = Array.from({ length: facets }, () => 0.73 + random() * 0.44)
-  const top = Array.from({ length: facets }, () => random()),
-    drift = (random() - 0.5) * w * 1.12,
-    compact = 0.21 + random() * 0.39
-  for (let k = 0; k < layer.length; k++) {
-    const p = layer[k],
-      rad = (1 - p) * (1 - compact) + compact
-    coords[k] = jitter.map((j, n) => {
-      const a = (n / facets) * Math.PI * 2 + 0.036 * k,
-        edge = rad * (0.83 + 0.28 * random()),
-        peak = 0.76 + top[n] * 0.24
-      return [
-        x + Math.cos(a) * w * j * edge + drift * p,
-        y + h * p * peak + (random() - 0.5) * h * 0.049,
-        z + Math.sin(a) * w * j * edge + w * 0.17 * p
-      ]
-    })
-  }
-  const positions: number[] = []
-  const colors: number[] = []
-  for (let k = 0; k < layer.length - 1; k++)
-    for (let n = 0; n < facets; n++) {
-      const m = (n + 1) % facets,
-        a = coords[k][n],
-        b = coords[k][m],
-        c = coords[k + 1][m],
-        d = coords[k + 1][n]
-      positions.push(...a, ...d, ...b, ...b, ...d, ...c)
-      const color = new T.Color(far ? 0x455165 : basalt[(n + k) % basalt.length]).multiplyScalar(
-        0.46 + random() * 0.43
-      )
-      for (let t = 0; t < 6; t++) colors.push(color.r, color.g, color.b)
-    }
-  for (let n = 0; n < facets; n++) {
-    positions.push(
-      ...coords.at(-1)![n],
-      x + drift,
-      y + h * (0.86 + top[0] * 0.14),
-      z + w * 0.17,
-      ...coords.at(-1)![(n + 1) % facets]
-    )
-    const color = new T.Color(far ? 0x465363 : 0x384553).multiplyScalar(0.7 + top[n] * 0.3)
-    for (let j = 0; j < 3; j++) colors.push(color.r, color.g, color.b)
-  }
-  const geo = new T.BufferGeometry()
-  geo.setAttribute('position', new T.Float32BufferAttribute(positions, 3))
-  geo.setAttribute('color', new T.Float32BufferAttribute(colors, 3))
-  geo.computeVertexNormals()
-  const mesh = new T.Mesh(
-    geo,
-    new T.MeshStandardMaterial({
-      vertexColors: true,
-      side: T.DoubleSide,
-      roughness: 0.86,
-      flatShading: true
-    })
-  )
-  g.add(mesh)
-  return mesh
-}
 export class Landscape {
   root = group()
   gate = group()
@@ -442,6 +371,7 @@ export class Landscape {
   private seeds: Float32Array
   private dustSeeds: Float32Array
   private dustPos: Float32Array
+  private mistTime: { value: number }
   private frame = 0
   constructor(scene: T.Scene) {
     scene.add(this.root)
@@ -451,70 +381,15 @@ export class Landscape {
     this.sky.renderOrder = -10
     s.add(this.sky)
     const fixed = group(s)
-    const rockRoot = group(s)
-    for (let j = 0; j < 47; j++) {
-      const a = (j / 47) * Math.PI * 2,
-        r = 49 + random() * 66,
-        wide = 6 + random() * 13
-      mountain(
-        rockRoot,
-        Math.cos(a) * r,
-        Math.sin(a) * r,
-        -22 - random() * 5,
-        wide,
-        18 + random() * 43,
-        random,
-        true
-      )
-    }
-    for (let j = 0; j < 33; j++) {
-      const a = j * 2.399,
-        r = 16 + random() * 26,
-        x = Math.cos(a) * r,
-        z = Math.sin(a) * r
-      if (Math.abs(x) < 6 && z < 0) continue
-      mountain(rockRoot, x, z, -16 - random() * 6, 1.3 + random() * 4.8, 13 + random() * 12, random)
-    }
-    // Merge the distant strata without losing their per-facet stone colors.
-    const geom = new T.BufferGeometry(),
-      attributes = { position: [] as number[], normal: [] as number[], color: [] as number[] }
-    for (const child of [...rockRoot.children]) {
-      const mesh = child as T.Mesh
-      for (const k of ['position', 'normal', 'color'] as const)
-        attributes[k].push(...Array.from(mesh.geometry.getAttribute(k).array))
-      mesh.geometry.dispose()
-      ;(mesh.material as T.Material).dispose()
-      child.removeFromParent()
-    }
-    for (const k of ['position', 'normal', 'color'] as const)
-      geom.setAttribute(k, new T.Float32BufferAttribute(attributes[k], 3))
+    this.mistTime = chasm(s, random, noise)
+    anchorMonuments(fixed, chain)
     const cragMat = new T.MeshStandardMaterial({
       vertexColors: true,
-      side: T.DoubleSide,
-      roughness: 0.85,
-      flatShading: true
+      roughness: 0.58,
+      metalness: 0.58,
+      envMapIntensity: 0.49,
+      side: T.DoubleSide
     })
-    cragMat.onBeforeCompile = (shader) => {
-      shader.vertexShader =
-        'varying vec3 strataP;\n' +
-        shader.vertexShader.replace(
-          '#include <project_vertex>',
-          '#include <project_vertex>\nstrataP=position;'
-        )
-      shader.fragmentShader =
-        'varying vec3 strataP;\n' +
-        noise +
-        shader.fragmentShader.replace(
-          '#include <color_fragment>',
-          `#include <color_fragment>
-        vec3 q=strataP;float f=fb(q.xz*.81+q.y*.22);float veins=abs(sin(q.y*1.38-q.x*.25+f*7.));
-        diffuseColor.rgb*=.62+.49*f+.23*smoothstep(.05,.93,veins);
-        diffuseColor.rgb+=vec3(.051,.052,.050)*(1.-smoothstep(.025,.072,veins))*f;
-        diffuseColor.rgb+=vec3(.11,.022,.011)*max(0.,1.-abs(q.y+7.)*.20)*pow(f,2.);
-      `
-        )
-    }
-    rockRoot.add(new T.Mesh(geom, cragMat))
     const contour = Array.from({ length: 128 }, (_, i) => shoreline((i * Math.PI) / 64))
     const shape = new T.Shape(contour.map((p) => new T.Vector2(p.x, -p.z)))
     this.floor = new Reflector(new T.ShapeGeometry(shape), {
@@ -540,13 +415,13 @@ export class Landscape {
       ledge.position.set(p.x, -0.16, p.z)
       ledge.rotation.y = -a
       box(ledge, 0, 0, 0, 0.44, 0.24, 0.5, basalt[i % 6])
-      box(ledge, 0.008, 0.108, 0, 0.075, 0.04, 0.49, i % 6 === 0 ? gold : steel)
+      box(ledge, 0.008, 0.108, 0, 0.075, 0.04, 0.49, i % 6 === 0 ? gold : 0x3b4146)
       if (i % 3 === 0) {
-        const shard = shell(
+        const outcrop = shell(
           ledge,
           [
-            [-len, 0.13, 0.17],
-            [-len * 0.78, 0.54, 0.58],
+            [-len, 0.37, 0.41],
+            [-len + 0.21, 0.48, 0.54],
             [-0.94, 0.53, 0.65],
             [-0.22, 0.46, 0.65],
             [0.0, 0.4, 0.61]
@@ -557,7 +432,7 @@ export class Landscape {
           -0.02,
           0
         )
-        shard.rotation.z = (random() - 0.5) * 0.22
+        outcrop.rotation.z = (random() - 0.5) * 0.22
       }
       if (i % 8 === 0) {
         rod(fixed, [p.x - 0.02, -0.3, p.z], [q.x, -1.89, q.z], 0.027, 0xeb8453, true)
@@ -787,12 +662,12 @@ export class Landscape {
           [0, p.r * 1.23, p.r * 1.23],
           [0.18, p.r * 1.26, p.r * 1.26],
           [0.34, p.r, p.r],
-          [p.h * 0.72, p.r * 0.88, p.r * 0.88],
-          [p.h * 0.91, p.r * 0.62, p.r * 0.68],
-          [p.h, p.r * 0.31, p.r * 0.37]
+          [p.h * 0.68, p.r * 0.91, p.r * 0.91],
+          [p.h * 0.93, p.r * 0.86, p.r * 0.83],
+          [p.h, p.r * 0.69, p.r * 0.68]
         ],
-        7,
-        slate
+        6,
+        0x19212b
       )
       for (let j = 0; j < 3; j++)
         ring(
@@ -801,8 +676,8 @@ export class Landscape {
           0.19 + j * 0.37,
           0,
           p.r * (1.05 - j * 0.04),
-          0.033,
-          j === 1 ? gold : iron,
+          0.022,
+          j === 1 ? 0x92744c : iron,
           'xz',
           false,
           7
@@ -813,8 +688,8 @@ export class Landscape {
           col,
           [Math.cos(a) * p.r, 0.4, Math.sin(a) * p.r],
           [Math.cos(a) * p.r * 0.83, p.h * 0.79, Math.sin(a) * p.r * 0.83],
-          0.027,
-          gold
+          0.018,
+          0x947a50
         )
       }
       s.add(col)
@@ -827,18 +702,6 @@ export class Landscape {
         }
     }
     bake(fixed)
-    const floorFire = new T.Mesh(
-      new T.PlaneGeometry(220, 220),
-      new T.ShaderMaterial({
-        side: T.DoubleSide,
-        uniforms: { t: riftMat.uniforms.t },
-        vertexShader: `varying vec3 w;void main(){w=(modelMatrix*vec4(position,1.)).xyz;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}`,
-        fragmentShader: lavaLake(noise)
-      })
-    )
-    floorFire.rotation.x = -Math.PI / 2
-    floorFire.position.y = -9.5
-    s.add(floorFire)
     this.wall = new T.Mesh(
       new T.CylinderGeometry(1, 1, 1, 112, 1, true),
       new T.ShaderMaterial({
@@ -910,6 +773,7 @@ export class Landscape {
   }
   update(s: World, t: number, camera: T.Camera) {
     this.frame++
+    this.mistTime.value = t
     const stage = s.stage
     skyMat.uniforms.t.value = t
     skyMat.uniforms.act.value = stage

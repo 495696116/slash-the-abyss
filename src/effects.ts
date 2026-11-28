@@ -1,4 +1,5 @@
 import * as T from 'three'
+import { CrescentRibbons } from './ribbon'
 import type { Figure } from './figures'
 import type { Actor, Effect, World } from './types'
 const TAU = Math.PI * 2,
@@ -22,7 +23,8 @@ export class Effects {
   private uv = new Float32Array(this.max * 2)
   private count = 0
   private material: T.ShaderMaterial
-  private trails = new Map<string, { base: T.Vector3; tip: T.Vector3 }[]>()
+  private ribbons = new CrescentRibbons()
+  private emberLight = new T.PointLight(0xfb612b, 0, 5.2, 2)
   private lastFrame = -1
   private lastStage = 0
   constructor() {
@@ -45,10 +47,10 @@ export class Effects {
     const mesh = new T.Mesh(this.geo, this.material)
     mesh.frustumCulled = false
     mesh.renderOrder = 5
-    this.root.add(mesh)
+    this.root.add(mesh, this.ribbons.root, this.emberLight)
   }
   clear() {
-    this.trails.clear()
+    this.ribbons.clear()
     this.lastFrame = -1
   }
   private vertex(p: T.Vector3, c: Palette, u: number, w: number) {
@@ -157,8 +159,35 @@ export class Effects {
       k = (1 - p) ** 0.76,
       c = tone(e.hue, k * 1.55)
     if (['slash', 'heavySlash', 'enemySlash', 'execute'].includes(e.type)) {
-      this.slash(e, p, k)
+      if (e.type === 'enemySlash' && e.owner !== 'master') this.slash(e, p, k)
       if (e.type === 'execute') this.sparks(e, p, k)
+    } else if (e.type === 'ignition' || e.type === 'waveTell') {
+      this.circle(e.x, e.z, 0.07, 0.42 + e.size * (e.type === 'ignition' ? p : 1 - p) * 0.78, 0.043, c)
+      if (e.type === 'ignition') {
+        for (let j = 0; j < 18; j++) {
+          const phi = j * 2.399,
+            u = (p + hash(j)) % 1,
+            r = 0.56 + 0.32 * u
+          const x = e.x + Math.sin(phi + p * 4) * r,
+            z = e.z + Math.cos(phi + p * 4) * r
+          this.stroke(
+            v(x, 0.12 + u * 2.15, z),
+            v(x + 0.065, 0.3 + u * 2.15, z),
+            0.021 * (1 - u),
+            tone(18 + (j % 22), (1 - u) * 1.9)
+          )
+        }
+      }
+    } else if (e.type === 'thrust' || e.type === 'rushTell') {
+      const len = e.size * (e.type === 'thrust' ? 0.5 + p * 0.75 : 0.88),
+        dir = v(Math.sin(e.angle), 0, Math.cos(e.angle))
+      const start = v(e.x, e.type === 'thrust' ? 0.83 : 0.047, e.z)
+      this.stroke(
+        start,
+        start.clone().addScaledVector(dir, len),
+        e.type === 'thrust' ? 0.075 : 0.018,
+        tone(e.hue, 1.1 * (e.type === 'thrust' ? k : 0.48 + p * 0.62))
+      )
     } else if (['hit', 'parry', 'wound', 'vanish', 'shield', 'orbCast', 'feint'].includes(e.type)) {
       this.sparks(e, p, k)
       if (e.type === 'parry' || e.type === 'shield') {
@@ -188,11 +217,34 @@ export class Effects {
       }
     } else if (e.type === 'wave_triple') {
       for (let j = 0; j < 3; j++) {
-        const a = e.angle + (j - 1) * 0.37,
-          r = 0.36 + p * e.size
-        const cx = e.x + Math.sin(a) * r,
-          cz = e.z + Math.cos(a) * r
-        this.circle(cx, cz, 0.67 + j * 0.12, 0.74 + p * 0.49, 0.073, c, a - 1.18, 2.36, 0.23)
+        const a = e.angle + (j - 1) * 0.49,
+          d = 0.42 + p * e.size
+        const cx = e.x + Math.sin(a) * d,
+          cz = e.z + Math.cos(a) * d,
+          r = 0.7 + p * 0.58
+        const pos = (u: number, inset: number) => {
+          const theta = a + (u - 0.5) * 2.52,
+            w = inset * Math.sin(u * Math.PI)
+          return v(
+            cx + Math.sin(theta) * (r - w),
+            0.45 + j * 0.24 + u * 0.19 + Math.sin(u * Math.PI) * 0.13,
+            cz + Math.cos(theta) * (r - w)
+          )
+        }
+        for (let n = 0; n < 24; n++) {
+          const u = n / 24,
+            v2 = (n + 1) / 24
+          this.quad(pos(u, 0.19), pos(u, 0), pos(v2, 0), pos(v2, 0.19), tone(e.hue, k * 1.24), u, v2)
+          this.quad(
+            pos(u, 0.033),
+            pos(u, 0),
+            pos(v2, 0),
+            pos(v2, 0.033),
+            tone(e.hue + 9, k * 2.03),
+            u,
+            v2
+          )
+        }
       }
     } else if (e.type === 'vortex_pull') {
       for (let j = 0; j < 4; j++)
@@ -247,10 +299,12 @@ export class Effects {
   }
   update(s: World, figures: Map<string, Figure>, time: number) {
     if (this.lastStage !== s.stage || s.frame < this.lastFrame || s.frame - this.lastFrame > 10)
-      this.trails.clear()
+      this.ribbons.clear()
     this.lastStage = s.stage
     this.count = 0
     this.material.uniforms.t.value = time
+    this.ribbons.begin(time)
+    this.emberLight.intensity = 0
     for (const e of s.effects) this.renderEffect(e)
     const actors = [s.player, ...s.enemies]
     for (const a of actors) {
@@ -283,40 +337,27 @@ export class Effects {
       }
       const f = figures.get(a.id)
       if (!f) continue
-      const attacking =
-        a.mode === 'light' || a.mode === 'heavy' || a.mode === 'execute' || a.mode === 'strike'
-      const trail = this.trails.get(a.id) || []
-      if (this.lastFrame !== s.frame) {
-        if (attacking && f.blade.children.length) {
-          f.blade.updateWorldMatrix(true, false)
-          trail.push({
-            base: f.blade.localToWorld(v(0, 0.35, 0)),
-            tip: f.blade.localToWorld(v(0, a.kind === 'master' ? 1.15 : 1.55, 0))
-          })
-          if (trail.length > 8) trail.shift()
-        } else if (trail.length) trail.shift()
-        this.trails.set(a.id, trail)
-      }
-      for (let j = 1; j < trail.length; j++) {
-        const a0 = trail[j - 1],
-          a1 = trail[j],
-          alpha = j / trail.length
-        this.quad(
-          a0.base,
-          a0.tip,
-          a1.tip,
-          a1.base,
-          tone(a.kind === 'master' ? 33 : a.mode === 'heavy' ? 40 : 201, alpha * 0.87),
-          alpha - 0.13,
-          alpha
-        )
-      }
+      this.ribbons.draw(s.phase === 'draw' && a.kind === 'master' && f.posedActor ? f.posedActor : a, f)
+      if (a.kind === 'claw' || a.kind === 'storm_brute') this.energyClaws(f, time + a.id.length * 0.31)
       if (
         a.kind === 'master' &&
         s.stage === 3 &&
         (s.phase === 'battle' || (s.phase === 'draw' && s.sceneTick > 34))
-      )
-        this.bladeFire(f, time)
+      ) {
+        this.bladeFire(f, time, s.bossPhase === 2)
+        if (s.bossPhase === 2) {
+          this.emberLight.position.copy(f.blade.localToWorld(v(0, 0.61, 0)))
+          this.emberLight.intensity = 5.0 + 1.05 * Math.sin(time * 17)
+        }
+      }
+    }
+    this.ribbons.finish()
+    for (const w of s.swordWaves) {
+      const r = 0.43 + w.age * 0.16,
+        fade = Math.min(1, (65 - w.age) / 15)
+      this.circle(w.x, w.z, 0.3, r, 0.125, tone(19, 1.65 * fade), 0, TAU, 0.085)
+      this.circle(w.x, w.z, 0.32, r + 0.07, 0.039, tone(44, 2.1 * fade), 0, TAU, 0.085)
+      this.circle(w.x, w.z, 0.044, r - 0.19, 0.033, tone(24, 0.93 * fade))
     }
     for (const orb of s.orbs) {
       const c = tone(270, 1.63)
@@ -331,24 +372,68 @@ export class Effects {
       a.needsUpdate = true
     }
   }
-  private bladeFire(f: Figure, time: number) {
+  private energyClaws(f: Figure, t: number) {
+    for (let i = 0; i < 2; i++) {
+      const elbow = (f.forearms[i] || f.arms[i].lower).getWorldPosition(v(0, 0, 0)),
+        wrist = (f.palms[i] || f.arms[i].end).getWorldPosition(v(0, 0, 0))
+      const axis = wrist.clone().sub(elbow).normalize(),
+        side = axis
+          .clone()
+          .cross(v(0, 1, 0))
+          .normalize(),
+        top = side.clone().cross(axis).normalize()
+      for (let l = 0; l < 2; l++) {
+        let last: T.Vector3 | null = null,
+          edge: T.Vector3 | null = null
+        for (let n = 0; n <= 12; n++) {
+          const u = n / 12,
+            ang = u * 3.7 + l * 3.14 + t * 0.63,
+            wound = side.clone().multiplyScalar(Math.sin(ang)).addScaledVector(top, Math.cos(ang))
+          const p = elbow
+            .clone()
+            .lerp(wrist, 0.39 + 0.61 * Math.min(1, u * 1.6))
+            .addScaledVector(axis, Math.max(0, u - 0.58) * 0.62)
+          p.addScaledVector(wound, 0.056 * (1 - u) + 0.017).addScaledVector(top, -0.069 * u * u)
+          const lip = p.clone().addScaledVector(wound, 0.028 * Math.sin(u * Math.PI))
+          if (last && edge)
+            this.quad(last, edge, lip, p, tone(349 + l * 6, 0.59 + 0.46 * u), (n - 1) / 12, u)
+          last = p
+          edge = lip
+        }
+      }
+      for (let k = 0; k < 6; k++) {
+        const u = (t * 0.83 + hash(k + i * 28)) % 1,
+          a = hash(k + 42) * TAU
+        const p = wrist
+          .clone()
+          .addScaledVector(axis, 0.08 + u * 0.16)
+          .addScaledVector(side, Math.sin(a) * (0.048 + 0.08 * u))
+          .addScaledVector(top, Math.cos(a) * (0.05 + 0.08 * u))
+        p.y += u * 0.16
+        this.stroke(p, p.clone().add(v(0.004, 0.022, 0)), 0.008, tone(353, (1 - u) * 1.26))
+      }
+    }
+  }
+  private bladeFire(f: Figure, time: number, awakened: boolean) {
     f.blade.updateWorldMatrix(true, false)
-    for (let n = 0; n < 3; n++)
+    for (let n = 0; n < (awakened ? 5 : 3); n++)
       for (let j = 0; j < 10; j++) {
         const point = (k: number) => {
           const u = k / 10,
             a = u * 6.9 + time * 5.1 + n * 2.09,
-            r = 0.061 + 0.049 * Math.sin(u * Math.PI)
-          return f.blade.localToWorld(v(Math.sin(a) * r, 0.1 + u * 0.91, Math.cos(a) * r))
+            r = (0.061 + 0.049 * Math.sin(u * Math.PI)) * (awakened ? 1.55 : 1)
+          return f.blade.localToWorld(
+            v(Math.sin(a) * r, 0.1 + u * (awakened ? 1.38 : 0.91), Math.cos(a) * r)
+          )
         }
         this.stroke(
           point(j),
           point(j + 1),
-          0.022 + 0.013 * Math.sin((j / 10) * Math.PI),
-          tone(24 + n * 7, 1.65)
+          (0.022 + 0.013 * Math.sin((j / 10) * Math.PI)) * (awakened ? 1.62 : 1),
+          tone((awakened ? 8 : 24) + n * 7, awakened ? 2.08 : 1.65)
         )
       }
-    for (let i = 0; i < 19; i++) {
+    for (let i = 0; i < (awakened ? 33 : 19); i++) {
       const k = (time * 1.41 + hash(i)) % 1,
         p = f.blade.localToWorld(v((hash(i + 4) - 0.5) * 0.13, 0.16 + hash(i + 9) * 1.03, 0.03))
       p.y += k * 0.31

@@ -60,7 +60,44 @@ export async function verifyMechanics(page) {
     d.reset({ seed: 174, stage: 2, initialState: { stageTick: 4000, ai: two.ai } })
     d.step(1, {})
     const contracted = d.scanWalkableGrid()
+    const third = d.reset({ stage: 3, seed: 174 }),
+      m = third.enemies[0]
+    function meetWave(posture, mode) {
+      d.reset({
+        stage: 3,
+        seed: 174,
+        initialState: {
+          bossPhase: 2,
+          token: m.id,
+          enemies: [{ ...m, x: 0, z: 0, mode: 'wave', age: 4, duration: 48 }],
+          player: {
+            ...third.player,
+            x: 0,
+            z: 2.15,
+            mode,
+            age: mode === 'dodge' ? 5 : 20,
+            duration: mode === 'dodge' ? 22 : 0,
+            posture
+          },
+          guardHeld: mode === 'guard',
+          swordWaves: [{ x: 0, z: 0, age: 8, hit: false }]
+        }
+      })
+      const a = d.step(1, { guard: mode === 'guard' })
+      return {
+        hp: a.player.hp,
+        posture: a.player.posture,
+        mode: a.player.mode,
+        hit: a.swordWaves[0]?.hit
+      }
+    }
+    const waveBlock = meetWave(100, 'guard'),
+      waveBreak = meetWave(35, 'guard'),
+      waveDodge = meetWave(100, 'dodge')
     return {
+      waveBlock,
+      waveBreak,
+      waveDodge,
       parry: parry.stats.parrySuccessCount,
       window: parry.enemies[0].parryWindow,
       posture: parry.player.posture,
@@ -81,6 +118,12 @@ export async function verifyMechanics(page) {
       contracted
     }
   })
+  assert.equal(results.waveBlock.hp, 120)
+  assert.ok(results.waveBlock.hit && results.waveBlock.posture < 30)
+  assert.equal(results.waveBreak.mode, 'stun')
+  assert.ok(results.waveBreak.hp < 120)
+  assert.equal(results.waveDodge.hp, 120)
+  assert.ok(results.waveDodge.hit)
   assert.equal(results.parry, 1)
   assert.equal(results.window, 51)
   assert.equal(results.posture, 100)

@@ -250,6 +250,11 @@ export class AssetRegistry {
           node = fitted.node
           f.driveExternal = fitted.drive
         }
+        f.backBone = made.asset.getObjectByName('Spine') || null
+        for (const [i, side] of ['Right', 'Left'].entries()) {
+          f.forearms[i] = made.asset.getObjectByName(side + 'ForeArm') || null
+          f.palms[i] = made.asset.getObjectByName(side + 'Hand') || null
+        }
         f.external = node
         f.root.add(node)
         f.externalMount = made.held || null
@@ -261,12 +266,11 @@ export class AssetRegistry {
           ring(f.stumpMark, 0, -0.027, 0, 0.071, 0.005, 0xb4894f, 'xz', false, 32)
           bake(f.stumpMark)
         }
-        if (f.kind === 'master' || f.kind === 'student') {
-          const master = f.kind === 'master'
-          for (let j = 0; j < (master ? 3 : 1); j++) {
+        if (f.kind === 'master') {
+          for (let j = 0; j < 3; j++) {
             const flap = group(f.tails[j]),
-              w = master ? 0.14 : 0.064,
-              l = master ? 0.77 + j * 0.065 : 0.67
+              w = 0.14,
+              l = 0.77 + j * 0.065
             plate(
               flap,
               [
@@ -278,15 +282,9 @@ export class AssetRegistry {
                 [-w * 0.64, -l * 0.98]
               ],
               0.012,
-              master ? 0x273343 : 0x9e3041
+              0x273343
             )
-            rod(
-              flap,
-              [-w * 0.71, -0.025, 0.017],
-              [-w * 0.5, -l * 0.86, 0.017],
-              0.006,
-              master ? 0x967950 : 0xc6595d
-            )
+            rod(flap, [-w * 0.71, -0.025, 0.017], [-w * 0.5, -l * 0.86, 0.017], 0.006, 0x967950)
             bake(flap)
           }
         }

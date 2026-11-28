@@ -107,7 +107,7 @@ export class View {
       preserveDrawingBuffer: false
     })
     const r = this.renderer
-    r.setClearColor(0x293844)
+    r.setClearColor(0x080a12)
     r.toneMapping = T.ACESFilmicToneMapping
     r.toneMappingExposure = 1.12
     r.outputColorSpace = T.SRGBColorSpace
@@ -118,7 +118,7 @@ export class View {
     this.scene.environmentIntensity = 0.5
     room.dispose()
     generator.dispose()
-    this.scene.fog = new T.FogExp2(0x374858, 0.0075)
+    this.scene.fog = new T.FogExp2(0x192331, 0.0126)
     this.fill = new T.HemisphereLight(0xc9e3f5, 0x82705d, 1.82)
     this.scene.add(this.fill)
     this.keyLight = new T.DirectionalLight(0xffdfac, 2.7)
@@ -202,23 +202,46 @@ export class View {
       eye = V(0, 0, 0),
       fov = 44
     if (mode === 'title') {
-      eye = V(1.4 + Math.sin(t * 0.12) * 0.13, 2.16, 7.4)
-      at = V(wide ? -3.6 : -0.88, 3.93, -10.4)
+      eye = V(1.67 + Math.sin(t * 0.12) * 0.13, 2.01, 8.5)
+      at = V(wide ? -3.75 : -0.88, 3.22, -10.4)
       fov = portrait ? 62 : 53
     } else if (mode === 'play') {
-      const focusX = p.x * 0.82,
-        focusZ = p.z * 0.81 - 0.5
-      at = V(focusX, 0.65, focusZ)
-      eye = at.clone().add(V(0.45, 8.65, 10.67))
-      fov = portrait ? 63 : 46
+      const near = s.enemies
+        .filter((a) => a.hp > 0)
+        .sort((a, b) => Math.hypot(a.x - p.x, a.z - p.z) - Math.hypot(b.x - p.x, b.z - p.z))
+      const lead = near.find((a) => a.id === s.token) || near[0]
+      const dx = lead ? T.MathUtils.clamp(lead.x - p.x, -3.6, 3.6) : 0,
+        dz = lead ? T.MathUtils.clamp(lead.z - p.z, -3.6, 3.6) : 0
+      at = V(p.x + dx * 0.28, 0.82, p.z + dz * 0.28 - 0.42)
+      eye = at.clone().add(V(0.62, 4.26, 5.74))
+      fov = portrait ? 65 : 49
+      if (s.stage === 3 && boss.mode === 'awaken') {
+        const k = ease(boss.age / 17) * (1 - ease((boss.age - 55) / 28))
+        const focus = V(boss.x, 1.04, boss.z)
+        at.lerp(focus, k * 0.74)
+        eye.lerp(focus.clone().add(V(2.6, 1.52, 4.28)), k * 0.73)
+        fov -= k * 3.1
+      }
+      if (s.stage === 1 && s.stageTick < 84) {
+        const u = 1 - ease(s.stageTick / 84)
+        eye.lerp(V(1.56, 2.65, 7.95), u)
+        at.lerp(V(-0.65, 2.28, -9.6), u)
+        fov += 4 * u
+      }
     } else if (mode === 'overview') {
       at = V(0, 0.35, -2.55)
       eye = V(9.65, 15.65, 17.35)
       fov = 47
     } else if (mode === 'student') {
-      at = V(p.x, 1.06, p.z)
-      eye = V(p.x - 2.12, 1.33, p.z + 3.26)
-      fov = 37
+      const f = V(Math.sin(p.facing), 0, Math.cos(p.facing)),
+        side = V(Math.cos(p.facing), 0, -Math.sin(p.facing))
+      at = V(p.x, 1.02, p.z).addScaledVector(f, 0.38)
+      eye = at
+        .clone()
+        .addScaledVector(side, -3.87)
+        .addScaledVector(f, 0.83)
+        .add(V(0, 0.57, 0))
+      fov = 39
     } else if (mode === 'master') {
       const observing = s.stage < 3 || s.phase === 'title',
         a = observing ? s.master : boss,
@@ -240,14 +263,14 @@ export class View {
         end = s.phase === 'ending'
       const q = draw ? ease((s.sceneTick - 52) / 65) : 1
       const mz = draw ? -8.85 + (-2.4 + 8.85) * q : boss.z
-      at = V((p.x + boss.x) * 0.5, 1.07, (p.z + mz) * 0.5)
+      at = V((p.x + boss.x) * 0.5, 1.07 + (draw ? Math.sin(q * Math.PI) * 0.62 : 0), (p.z + mz) * 0.5)
       if (end && s.sceneTick > 98) {
         const k = ease((s.sceneTick - 98) / 99)
         at.lerp(V(0, 15, -48), k)
         eye = V(p.x + 3.65, 1.5, p.z + 3.15).lerp(V(-4.2, 2.15, 8), k)
         fov = 44 + k * 10
       } else {
-        eye = V(at.x - 5.0, at.y + 0.91, at.z + 3.95)
+        eye = draw ? V(at.x - 4.85, at.y + 0.65, at.z + 5.1) : V(at.x - 5.0, at.y + 0.91, at.z + 3.95)
         fov = draw ? 48 : 44
       }
     }
@@ -318,9 +341,16 @@ export class View {
           facing: direction(a, s.player)
         }
       if (draw && a.kind === 'student') sample = { ...a, mode: 'guard', facing: direction(a, s.master) }
-      if (s.phase === 'title' && a.kind === 'student') sample = { ...a, facing: 2.66 }
+      if (s.phase === 'title' && a.kind === 'student') sample = { ...a, facing: 2.98 }
       if (!this.poseTime.has(a.id) || a.stop <= 0) this.poseTime.set(a.id, time)
-      f.pose(sample, this.poseTime.get(a.id)!, observer, cinematic, closing)
+      f.pose(
+        sample,
+        this.poseTime.get(a.id)!,
+        observer,
+        cinematic,
+        closing,
+        s.phase === 'title' || (s.phase === 'victory' && a.kind === 'student')
+      )
       if (observer) f.root.position.y = 0.633
       if (draw && a.kind === 'master') {
         const q = ease((s.sceneTick - 52) / 65)
@@ -386,6 +416,9 @@ export class View {
             skinnedMeshes,
             trimmedTriangles,
             clips: Object.keys(f.motionActions),
+            socket: f.sheathed ? f.backSocket.parent?.name || 'Spine' : f.externalMount?.name || 'IK',
+            stance: { ...f.stance },
+            articulation: f.measureRig?.(),
             hand: f.externalMount?.name || 'IK'
           }
         ]

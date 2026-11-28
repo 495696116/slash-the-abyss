@@ -111,7 +111,18 @@ export class Sound {
     }
   }
   private event(e: Effect) {
-    if (e.type === 'parry' || e.type === 'execute') {
+    if (e.type === 'ignition') {
+      this.tone(82, 36, 1.1, 0.52, 'triangle')
+      this.tone(294, 440, 0.84, 0.21, 'sine', 0.12)
+      this.hiss(430, 2500, 0.73, 0.34)
+    } else if (e.type === 'rushTell') {
+      this.tone(720, 540, 0.14, 0.13, 'triangle')
+    } else if (e.type === 'thrust') {
+      this.hiss(3720, 280, 0.23, 0.51)
+    } else if (e.type === 'swordWave') {
+      this.hiss(1950, 88, 0.49, 0.58)
+      this.tone(180, 37, 0.53, 0.53)
+    } else if (e.type === 'parry' || e.type === 'execute') {
       for (const [i, hz] of [472, 713, 1241, 1921].entries())
         this.tone(hz, hz * 0.986, 0.67 - i * 0.084, 0.27 / (1 + i * 0.52))
       this.hiss(6000, 1550, 0.15, 0.42)
@@ -148,7 +159,7 @@ export class Sound {
       this.beat = -1
       return
     }
-    const period = [0, 33, 28, 23][s.stage],
+    const period = s.stage === 3 && s.bossPhase === 2 ? 18 : [0, 33, 28, 23][s.stage],
       beat = Math.floor(s.stageTick / period)
     if (beat === this.beat) return
     this.beat = beat

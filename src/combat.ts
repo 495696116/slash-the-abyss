@@ -19,13 +19,20 @@ import {
 const DT = 1 / 60
 const health: Record<Kind, number> = {
   student: 120,
+  claw: 188,
+  shield_guard: 311,
+  storm_brute: 308,
+  master: 2470
+}
+const originalHealth: Record<Kind, number> = {
+  student: 120,
   claw: 58,
   shield_guard: 82,
   storm_brute: 100,
   master: 360
 }
-function actor(id: string, kind: Kind, x: number, z: number): Actor {
-  const hp = health[kind],
+function actor(id: string, kind: Kind, x: number, z: number, ruleset: World['ruleset'] = '1.1'): Actor {
+  const hp = (ruleset === '1.0' ? originalHealth : health)[kind],
     posture = kind === 'master' ? 90 : kind === 'student' ? 100 : 65
   return {
     id,
@@ -67,6 +74,7 @@ function fresh(seed: number, stage: Stage, phase: World['phase']): World {
   const master = actor('master', 'master', 0, -8.85)
   master.y = 0.633
   return {
+    ruleset: '1.1',
     seed,
     rng: seed || 1,
     frame: 0,
@@ -75,7 +83,11 @@ function fresh(seed: number, stage: Stage, phase: World['phase']): World {
     stageTick: 0,
     sceneTick: 0,
     wave: 1,
-    waveCount: stage === 3 ? 1 : 2,
+    waveCount: stage === 3 ? 1 : 3,
+    bossPhase: 1,
+    bossRush: 0,
+    bossCycle: 0,
+    swordWaves: [],
     player: actor('student', 'student', 0, 3.6),
     enemies: [],
     master,
@@ -119,6 +131,7 @@ export class Combat {
       stage = opts.stage ?? opts.initialState?.stage ?? 1
     this.state = fresh(seed, stage, opts.initialState?.phase ?? 'battle')
     this.state.ai.mind = { concern: 85, approval: 12, memory: [], flaw: 'untested' }
+    this.state.ruleset = opts.initialState?.ruleset ?? '1.1'
     this.begin(stage, false)
     if (opts.initialState) {
       const { player, master, ...rest } = copy(opts.initialState)
@@ -143,7 +156,10 @@ export class Combat {
   load(bundle: Replay) {
     if (!bundle || bundle.version !== 1 || !Array.isArray(bundle.actions) || !bundle.initialState)
       throw new Error('无效的断刃关回放')
-    this.reset({ seed: bundle.seed, initialState: bundle.initialState })
+    this.reset({
+      seed: bundle.seed,
+      initialState: { ...bundle.initialState, ruleset: bundle.initialState.ruleset ?? '1.0' }
+    })
     for (const segment of bundle.actions) {
       if (!Number.isSafeInteger(segment.frames) || segment.frames < 1 || segment.frames > 100000)
         throw new Error('回放帧数无效')
@@ -185,11 +201,15 @@ export class Combat {
     s.stageTick = 0
     s.sceneTick = 0
     s.stats = blankStats()
-    s.player = actor('student', 'student', 0, stage === 3 ? 2.8 : 3.5)
-    s.master = actor('master', 'master', 0, -8.85)
+    s.player = actor('student', 'student', 0, stage === 3 ? 2.8 : 3.5, s.ruleset)
+    s.master = actor('master', 'master', 0, -8.85, s.ruleset)
     s.master.y = 0.633
     s.wave = 1
-    s.waveCount = stage === 3 ? 1 : 2
+    s.waveCount = stage === 3 ? 1 : s.ruleset === '1.0' ? 2 : 3
+    s.bossPhase = 1
+    s.bossRush = 0
+    s.bossCycle = 0
+    s.swordWaves = []
     s.enemies = []
     s.effects = []
     s.orbs = []
@@ -222,7 +242,7 @@ export class Combat {
             ]
           : [['master', 0.15, -2.4]]
     s.enemies = wave.map(([kind, x, z], i) => {
-      const e = actor(kind === 'master' ? 'master' : 'shade-' + i, kind, x, z)
+      const e = actor(kind === 'master' ? 'master' : 'shade-' + i, kind, x, z, s.ruleset)
       e.cooldown = 15 + 12 * i
       return e
     })
@@ -283,7 +303,7 @@ export class Combat {
   ) {
     const s = this.state,
       p = s.player
-    if (e.hp <= 0) return false
+    if (e.hp <= 0 || e.mode === 'awaken') return false
     const back = Math.abs(wrap(direction(e, attacker) - e.facing)) > Math.PI * 0.56
     if (e.kind === 'shield_guard' && !back && e.mode !== 'stun' && e.parryWindow <= 0 && !ignoreShield) {
       this.fx('shield', e, e.facing, 261, 1.3, 24)
@@ -322,13 +342,31 @@ export class Combat {
       26,
       e.id
     )
+    if (s.ruleset === '1.1' && e.kind === 'master' && s.bossPhase === 1 && e.hp <= e.maxHp * 0.5) {
+      s.bossPhase = 2
+      s.bossRush = 0
+      s.token = e.id
+      s.bullet = 0
+      e.hp = e.maxHp * 0.5
+      e.posture = e.maxPosture
+      e.parryWindow = 0
+      e.stop = 0
+      e.follow = e.feint = false
+      action(e, 'awaken', 83)
+      this.fx('ignition', e, e.facing, 24, 4.6, 84, e.id)
+      this.notice('断刃二式　·　赤金焚脉')
+      return true
+    }
     if (e.hp <= 0) {
       action(e, 'dead', 1000)
       if (s.token === e.id) s.token = ''
       this.fx('vanish', e, 0, e.kind === 'master' ? 42 : 339, 1.3, 38)
       return true
     }
-    if (e.posture <= 0 || (heavy && e.kind !== 'master' && e.kind !== 'storm_brute')) {
+    if (
+      !['rushAim', 'rush', 'waveAim', 'wave'].includes(e.mode) &&
+      (e.posture <= 0 || (heavy && e.kind !== 'master' && e.kind !== 'storm_brute'))
+    ) {
       action(e, 'stun', e.posture <= 0 ? 62 : 27)
       e.cooldown = 36
       if (e.posture <= 0) e.posture = e.maxPosture * 0.65
@@ -336,7 +374,7 @@ export class Combat {
     }
     return true
   }
-  private takeHit(e: Actor, damage: number) {
+  private takeHit(e: Actor, damage: number, guardDamage = 19) {
     const s = this.state,
       p = s.player
     if (p.mode === 'execute') return
@@ -355,7 +393,7 @@ export class Combat {
         s.stats.parrySuccessCount++
         p.parryWindow = 1
         p.stop = e.stop = 0.115
-        action(e, 'stun', 75)
+        if (!['rush', 'wave', 'waveAim'].includes(e.mode)) action(e, 'stun', 75)
         e.parryWindow = 51
         e.feint = false
         s.token = ''
@@ -365,7 +403,7 @@ export class Combat {
         this.trigger('on_parry')
         return
       }
-      p.posture = Math.max(0, p.posture - 19)
+      p.posture = Math.max(0, p.posture - guardDamage)
       this.fx('shield', p, p.facing, 205, 1, 21)
       if (p.posture > 0) return
       action(p, 'stun', 32)
@@ -390,7 +428,7 @@ export class Combat {
       soul = s.souls[slot]
     if (!soul || s.soulCooldowns[slot] > 0 || s.energy < (manual ? 18 : 10)) return
     s.energy -= manual ? 18 : 10
-    s.soulCooldowns[slot] = manual ? 100 : 128
+    s.soulCooldowns[slot] = s.ruleset === '1.0' ? (manual ? 100 : 128) : manual ? 265 : 225
     const origin = { x: p.x, z: p.z },
       foes = living(s),
       front = this.target({})
@@ -416,8 +454,10 @@ export class Combat {
       if (soul.shape === 'phantom_clone') continue
       const force = soul.knockback - soul.pull
       if (!this.hurt(e, soul.shape === 'meteor_cleave' ? 35 : 24, 30, p, true)) continue
-      this.move(e, Math.sin(theta) * force * 0.55, Math.cos(theta) * force * 0.55)
-      if (soul.shape === 'frost_nova' && e.hp > 0) action(e, 'stun', 51)
+      const weight = e.kind === 'master' && s.ruleset === '1.1' ? 0.18 : 0.55
+      this.move(e, Math.sin(theta) * force * weight, Math.cos(theta) * force * weight)
+      if (soul.shape === 'frost_nova' && e.hp > 0 && (e.kind !== 'master' || s.ruleset === '1.0'))
+        action(e, 'stun', 51)
     }
   }
   private playerTurn(input: Input) {
@@ -493,7 +533,7 @@ export class Combat {
         s.bullet = 28
         marked.parryWindow = 0
         this.hurt(marked, 63, 80, p, true, true)
-        this.notice('一闪　·　断金')
+        if (marked.mode !== 'awaken') this.notice('一闪　·　断金')
         s.stats.lightAttackCount++
       } else {
         const heavy = s.buffer === 'heavy'
@@ -575,6 +615,64 @@ export class Combat {
     e.age += mult
     const d = distance(p, e),
       angle = direction(e, p)
+    if (e.kind === 'master' && s.bossPhase === 2) {
+      s.bossCycle = Math.max(0, s.bossCycle - mult)
+      if (e.mode === 'awaken') {
+        e.facing += wrap(angle - e.facing) * 0.1
+        if (e.age >= e.duration) this.aimRush(e)
+        return
+      }
+      if (e.mode === 'rushAim') {
+        if (e.age < e.duration - 7) e.facing += wrap(angle - e.facing) * 0.23
+        if (e.age >= e.duration) {
+          action(e, 'rush', 14)
+          e.dx = Math.sin(e.facing)
+          e.dz = Math.cos(e.facing)
+          this.fx('thrust', e, e.facing, 24, 3.1, 19, e.id)
+        }
+        return
+      }
+      if (e.mode === 'rush') {
+        this.move(e, e.dx * 0.265 * mult, e.dz * 0.265 * mult)
+        const ax = p.x - e.x,
+          az = p.z - e.z,
+          along = ax * e.dx + az * e.dz
+        if (!e.swingHit && along > -0.3 && along < 1.75 && Math.abs(ax * e.dz - az * e.dx) < 0.82) {
+          e.swingHit = true
+          this.takeHit(e, 15, 31)
+        }
+        if (e.age >= e.duration) {
+          if (s.bossRush < 3) this.aimRush(e)
+          else {
+            action(e, 'waveAim', 44)
+            this.fx('waveTell', e, e.facing, 28, 3.6, 44, e.id)
+            this.notice('破势剑波　·　踏隙越锋')
+          }
+        }
+        return
+      }
+      if (e.mode === 'waveAim') {
+        if (e.age >= e.duration) {
+          action(e, 'wave', 48)
+          s.swordWaves.push({ x: e.x, z: e.z, age: 0, hit: false })
+          this.fx('swordWave', e, e.facing, 33, 10.5, 65, e.id)
+        }
+        return
+      }
+      if (e.mode === 'wave') {
+        if (e.age >= e.duration) {
+          s.bossCycle = 335
+          s.bossRush = 0
+          action(e, 'recover', 32)
+        }
+        return
+      }
+      if (e.mode === 'idle' && s.bossCycle <= 0 && d < 7) {
+        s.bossRush = 0
+        this.aimRush(e)
+        return
+      }
+    }
     if (e.mode === 'stun') {
       if (e.age >= e.duration) {
         action(e, 'idle')
@@ -618,7 +716,10 @@ export class Combat {
         Math.abs(wrap(angle - e.facing)) < 1.37
       ) {
         e.swingHit = true
-        this.takeHit(e, e.kind === 'master' ? 18 : e.kind === 'storm_brute' ? 16 : 11)
+        this.takeHit(
+          e,
+          e.kind === 'master' ? (s.ruleset === '1.0' ? 18 : 20) : e.kind === 'storm_brute' ? 16 : 11
+        )
       }
       if (e.mode === 'strike' && e.age >= e.duration) {
         if (e.follow) {
@@ -696,6 +797,14 @@ export class Combat {
       })
       this.fx('orbCast', e, angle, 270, 1, 27, e.id)
     }
+  }
+  private aimRush(e: Actor) {
+    const s = this.state
+    s.token = e.id
+    s.bossRush++
+    e.facing = direction(e, s.player)
+    action(e, 'rushAim', s.bossRush === 1 ? 37 : 23)
+    this.fx('rushTell', e, e.facing, 18, 4.4, e.duration, e.id)
   }
   private separate() {
     const s = this.state,
@@ -824,6 +933,20 @@ export class Combat {
             this.move(foe, Math.sin(a) * 0.85, Math.cos(a) * 0.85)
           }
       }
+    if (s.stage === 3 && s.phase === 'battle') {
+      const master = s.enemies[0]
+      s.swordWaves = s.swordWaves.filter((w) => {
+        const previous = 0.43 + w.age * 0.16
+        w.age += mult
+        const radius = 0.43 + w.age * 0.16,
+          d = distance(w, s.player)
+        if (!w.hit && d >= previous - 0.49 && d <= radius + 0.49) {
+          w.hit = true
+          this.takeHit(master, 23, 75)
+        }
+        return w.age < 64
+      })
+    }
     this.separate()
     if (s.stage === 3) s.master = s.enemies[0]
     s.stats.clearTimeSec = Math.round((s.stageTick / 60) * 100) / 100
@@ -838,18 +961,24 @@ export class Combat {
           s.stage === 1
             ? ['claw', 'claw']
             : [primary, primary === 'shield_guard' ? 'storm_brute' : 'claw']
+        if (s.wave === 3) kinds.push(s.stage === 1 ? 'claw' : primary)
         s.enemies = kinds.map((kind, j) => {
           const a = actor(
             'shade-' + s.wave + '-' + j,
             kind,
-            j === 0 ? -3.75 : 3.3,
-            j === 0 ? -3.6 : -1.0
+            [-3.75, 3.3, -0.6][j],
+            [-3.6, -1.0, 3.8][j],
+            s.ruleset
           )
+          if (s.stage === 1 && s.wave === 3 && j === 0) {
+            a.maxHp += 63
+            a.hp = a.maxHp
+          }
           a.cooldown = 35 + j * 18
           this.fx('orbCast', a, 0, 266, 1.6, 43, a.id)
           return a
         })
-        this.notice('封印再动　·　第二阵')
+        this.notice(s.wave === 2 ? '封印再动　·　第二阵' : '余烬醒转　·　终阵')
         return
       }
       s.history[s.stage - 1] = copy(s.stats)

@@ -16,6 +16,7 @@ import {
   slate,
   steel
 } from './art'
+import { cuts, cutMotion, martialStance } from './choreography'
 import { type Actor, type Kind } from './types'
 
 const v = (x = 0, y = 0, z = 0) => new T.Vector3(x, y, z)
@@ -157,6 +158,16 @@ export class Figure {
   root = group()
   body = group()
   mount = group()
+  backSocket = group(this.root)
+  backBone: T.Object3D | null = null
+  posedActor: Actor | null = null
+  sheathed = false
+  prowling = false
+  guarding = false
+  measureRig: (() => { spine: number[]; elbows: number[]; knees: number[] }) | null = null
+  stance = { drop: 0, pitch: 0, twist: 0, shift: 0 }
+  forearms: (T.Object3D | null)[] = [null, null]
+  palms: (T.Object3D | null)[] = [null, null]
   blade = group()
   bones: T.Bone[] = []
   hips: T.Bone
@@ -648,6 +659,7 @@ export class Figure {
     for (let j = 0; j < 3; j++) {
       const b = bone()
       this.tails.push(b)
+      if (student && j === 0) continue
       const w = master ? 0.158 : student ? (j === 0 ? 0.075 : 0.087) : 0.097
       const length = master ? 0.88 + j * 0.1 : student ? (j === 0 ? 0.82 : 0.56) : 0.55
       plate(
@@ -713,67 +725,6 @@ export class Figure {
       shield.rotation.x = -0.13
       this.arms[1].end.add(shield)
     }
-    if (kind === 'claw' || kind === 'storm_brute') {
-      for (const arm of this.arms) {
-        const claw = group()
-        for (let j = -1; j <= 1; j++) {
-          const blade = plate(
-            claw,
-            [
-              [-0.033, 0.01],
-              [0.03, 0.01],
-              [0.042, -0.29],
-              [0.006, -0.47],
-              [-0.015, -0.23]
-            ],
-            0.026,
-            j === 0 ? band : steel,
-            j * 0.064,
-            0,
-            0.025
-          )
-          blade.rotation.z = j * 0.12
-          blade.rotation.x = -0.48
-        }
-        bake(claw)
-        arm.end.add(claw)
-      }
-    }
-    if (brute) {
-      for (const sign of [-1, 1]) {
-        const paul = group(this.chest)
-        paul.position.set(sign * 0.31, 0.39, 0)
-        shell(
-          paul,
-          [
-            [-0.09, 0.16, 0.166],
-            [0.015, 0.201, 0.187],
-            [0.105, 0.126, 0.141],
-            [0.14, 0.03, 0.055]
-          ],
-          6,
-          iron
-        )
-        const horn = shell(
-          paul,
-          [
-            [0.035, 0.069, 0.064],
-            [0.23, 0.039, 0.037],
-            [0.36, 0.0, 0.0]
-          ],
-          5,
-          0x766b8f,
-          sign * 0.095,
-          0.012,
-          0
-        )
-        horn.rotation.z = -sign * 0.51
-        rod(paul, [-0.085, 0.035, 0.155], [-0.008, 0.08, 0.173], 0.012, 0xc7a0ff, true)
-        rod(paul, [-0.008, 0.08, 0.173], [0.003, 0.035, 0.177], 0.012, 0xc7a0ff, true)
-        rod(paul, [0.003, 0.035, 0.177], [0.102, 0.08, 0.141], 0.012, 0xc7a0ff, true)
-        bake(paul)
-      }
-    }
     this.root.scale.setScalar(master ? 1.14 : brute ? 1.23 : guard ? 1.12 : 1)
   }
   equip(id: 'W01' | 'W02' | 'W03' | null) {
@@ -785,7 +736,7 @@ export class Figure {
       this.blade.add(this.equipment[id]!)
     }
   }
-  pose(a: Actor, time: number, observer = false, draw = 0, ending = 0) {
+  pose(a: Actor, time: number, observer = false, draw = 0, ending = 0, sheathed = false) {
     const master = this.kind === 'master',
       student = this.kind === 'student',
       dead = a.mode === 'dead' && !ending
@@ -802,45 +753,39 @@ export class Figure {
       walk = a.walk * 4.1,
       motion = Math.min(1, a.stride * 12),
       wave = Math.sin(walk) * motion
-    const attack = ['light', 'heavy', 'strike', 'windup', 'execute'].includes(a.mode)
-    const heavy = a.mode === 'heavy',
-      progress = a.duration ? Math.min(1, a.age / a.duration) : 0
-    const wind =
-      a.mode === 'windup'
-        ? Math.min(1, progress * 2)
-        : heavy
-          ? Math.min(1, progress / 0.46)
-          : Math.min(1, progress / 0.3)
-    const swing = attack
-      ? a.mode === 'windup'
-        ? -0.6
-        : progress < 0.27
-          ? -0.68 * wind
-          : progress < 0.61
-            ? -0.68 + ((progress - 0.27) / 0.34) * 1.8
-            : (1.12 * (1 - progress)) / 0.39
-      : 0
-    const crouch =
-      (a.mode === 'dodge' ? 0.37 : a.mode === 'guard' ? 0.11 : 0) +
-      (dead ? Math.min(0.71, a.age * 0.028) : 0)
-    const hipY = 0.96 + 0.033 * Math.cos(walk * 2) * motion + 0.014 * Math.sin(t * 2.6) - crouch
-    this.hips.position.set(0, hipY, 0)
-    this.chest.position.set(0, hipY + 0.11, 0.012)
-    this.chest.rotation.set(crouch * 0.69, attack ? swing * 0.43 : wave * 0.08, 0)
-    this.head.position.set(-0.008, hipY + 0.64, 0.022 + crouch * 0.18)
-    this.head.rotation.set(
-      crouch * 0.3,
-      attack ? swing * 0.26 : Math.sin(t * 0.69) * 0.06,
-      master ? -0.055 : 0
-    )
+    this.posedActor = a
+    this.sheathed = sheathed && student
+    const peace = observer || this.sheathed || ending > 0.48
+    const attack = cuts(a),
+      motionCut = attack ? cutMotion(a) : null
+    const hostile = !student && !master,
+      thrust = a.mode === 'rushAim' || a.mode === 'rush'
+    this.prowling = hostile && !attack
+    this.guarding = a.mode === 'guard'
+    this.stance = martialStance(a, t, peace)
+    const jumpProgress = master ? T.MathUtils.clamp((draw * 138 - 52) / 65, 0, 1) : 0
+    const leap = Math.sin(Math.PI * jumpProgress * jumpProgress * (3 - 2 * jumpProgress))
+    this.stance.pitch += leap * 0.11
+    const { pitch, twist, shift } = this.stance
+    const crouch = this.stance.drop + (dead ? Math.min(0.63, a.age * 0.026) : 0)
+    const hipY = 0.96 + 0.028 * Math.cos(walk * 2) * motion - crouch
+    this.hips.position.set(shift, hipY, 0)
+    this.chest.position.set(shift, hipY + 0.11, 0.015)
+    this.chest.rotation.set(pitch, twist + wave * 0.065, -shift * 0.37)
+    this.head.position.set(-0.008, hipY + 0.64 - Math.sin(pitch) * 0.1, 0.022 + Math.sin(pitch) * 0.47)
+    this.head.rotation.set(crouch * 0.3, twist * 0.42 + Math.sin(t * 0.69) * 0.04, master ? -0.055 : 0)
     for (let j = 0; j < 2; j++) {
       const side = j === 0 ? -1 : 1,
         k = j === 0 ? 1 : -1
-      const footZ = k * (0.13 + 0.25 * wave),
+      const footZ = k * ((peace ? 0.08 : attack ? 0.29 : 0.19) + 0.25 * wave),
         footY = 0.054 + Math.max(0, k * Math.cos(walk)) * 0.135 * motion
       const short = master && j === 1
-      const foot = v(side * (short ? 0.23 : 0.178), short ? 0.16 : footY, short ? -0.26 : footZ)
-      solve(this.legs[j], v(side * 0.145, hipY, 0), foot, v(side * 0.19, 0.57, 1.05))
+      const foot = v(
+        side * (short ? 0.23 : peace ? 0.17 : hostile ? 0.3 : 0.24),
+        short ? 0.16 : footY + leap * 0.29,
+        short ? -0.26 : footZ - leap * 0.43
+      )
+      solve(this.legs[j], v(side * 0.145 + shift, hipY, shift * 0.38), foot, v(side * 0.19, 0.57, 1.05))
       this.legs[j].end.rotation.x = -wave * k * 0.16
     }
     const baseY = hipY + 0.395
@@ -849,44 +794,62 @@ export class Figure {
     if (observer || ending > 0.48) {
       hand.set(-0.4, 1.09, 0.16)
       off.set(0.29, baseY - 0.43, 0.12)
-    } else if (attack) {
-      hand.set(
-        -0.46 + Math.sin(swing * 2) * 0.4,
-        baseY + 0.025 + Math.cos(swing * 2.3) * 0.12,
-        0.315 + Math.max(0, swing) * 0.18
+    } else if (motionCut) {
+      hand.copy(motionCut.grip)
+      hand.y += baseY
+      off.set(
+        0.35 + motionCut.sweep * 0.085,
+        baseY - 0.19 + motionCut.sweep * 0.055,
+        0.13 - motionCut.sweep * 0.37
       )
-      off.set(0.25 - swing * 0.22, baseY - 0.12, 0.27)
+    } else if (thrust || a.mode === 'waveAim' || a.mode === 'awaken') {
+      hand.set(-0.22, baseY + (a.mode === 'awaken' ? 0.46 : -0.05), a.mode === 'rush' ? 0.67 : 0.34)
+      off.set(0.35, baseY - 0.13, -0.19)
     } else if (a.mode === 'guard') {
       hand.set(-0.1, baseY - 0.04, 0.44)
-      off.set(0.145, baseY - 0.12, 0.4)
+      off.set(0.21, baseY - 0.18, 0.27)
     } else if (student) {
-      hand.set(-0.4, baseY - 0.37, 0.24)
-      off.set(0.31, baseY - 0.38, -0.015)
-    } else if (!master) {
-      hand.z = 0.34
-      off.z = 0.3
-      hand.y += 0.07
-      off.y += 0.11
+      hand.set(-0.34, baseY - (peace ? 0.38 : 0.24), peace ? 0.13 : 0.35)
+      off.set(0.34, baseY - (peace ? 0.41 : 0.22), peace ? 0.025 : 0.26)
+    } else if (hostile) {
+      hand.set(-0.27, baseY - 0.15 + 0.025 * Math.sin(t * 3.1), 0.48)
+      off.set(0.31, baseY - 0.23, 0.4 + 0.036 * Math.cos(t * 2.9))
     }
-    if (draw > 0 && draw < 1) {
-      hand.y += Math.sin(draw * Math.PI) * 0.43
+    if (master && !observer && draw > 0 && draw < 1) {
+      hand.y += Math.sin(draw * Math.PI) * 0.24
       hand.z += 0.16
     }
     if (ending > 0 && student) {
       hand.set(-0.23, baseY - 0.05, 0.49)
     }
-    solve(this.arms[0], v(-0.31, baseY, 0), hand, v(-1, baseY - 0.27, -0.21))
-    solve(this.arms[1], v(0.31, baseY, 0), off, v(1, baseY - 0.22, -0.18))
+    solve(
+      this.arms[0],
+      v(-0.31, baseY, 0),
+      hand,
+      v(hostile ? -0.42 : -0.76, baseY - (hostile ? 0.48 : 0.27), hostile ? 0.11 : -0.21)
+    )
+    solve(
+      this.arms[1],
+      v(0.31, baseY, 0),
+      off,
+      v(hostile ? 0.46 : 0.78, baseY - (hostile ? 0.49 : 0.22), hostile ? 0.13 : -0.18)
+    )
     const rot =
       observer || (ending > 0.48 && master)
         ? v(0, 0, -0.055)
         : a.mode === 'guard'
           ? v(0.58, 0, -0.81)
-          : attack
-            ? v(1.15 + Math.sin(swing * 2.9) * 0.5, -swing * 2, -0.88 + swing * 1.85)
-            : v(0.95, -0.13, 0.65)
+          : thrust
+            ? v(1.62, 0, -0.05)
+            : a.mode === 'awaken'
+              ? v(0.12, 0, 0.28)
+              : v(0.95, -0.13, 0.65)
     if (ending > 0 && student) rot.set(1.26, 0, -0.09)
-    this.mount.rotation.set(rot.x, rot.y, rot.z)
+    if (motionCut) this.mount.quaternion.setFromUnitVectors(up, motionCut.bearing)
+    else this.mount.rotation.set(rot.x, rot.y, rot.z)
+    if (this.sheathed && this.blade.parent !== this.backSocket) this.backSocket.add(this.blade)
+    if (!this.sheathed && this.blade.parent !== this.mount) this.mount.add(this.blade)
+    this.blade.position.set(0, 0, 0)
     for (let j = 0; j < 3; j++) {
       const tail = this.tails[j],
         scarf = student && j === 0
@@ -910,12 +873,8 @@ export class Figure {
     this.root.rotation.set(dead ? Math.min(1.19, a.age * 0.04) : 0, a.facing, 0)
     this.root.visible = !dead || a.age < 42
     if (this.external) {
-      this.external.rotation.set(
-        crouch * 0.4,
-        attack ? swing * 0.14 : 0,
-        dead ? Math.min(0.95, a.age * 0.045) : 0
-      )
-      this.external.position.y = Math.sin(walk * 2) * motion * 0.035 - crouch * 0.43
+      this.external.rotation.set(0, 0, dead ? Math.min(0.95, a.age * 0.045) : 0)
+      this.external.position.y = dead ? -crouch * 0.45 : 0
       const gait = motion > 0.78 ? 'run' : 'walk',
         gaitAction = this.motionActions[gait]
       const moving = !!gaitAction && motion > 0.1 && !observer && !master && a.mode === 'idle'
@@ -928,11 +887,21 @@ export class Figure {
         this.stumpMark.position.copy(pos)
         this.stumpMark.position.y -= 0.038 + 0.009 * Math.sin(time * 3.4)
       }
-      if (this.externalMount) {
+      if (this.externalMount && !this.sheathed) {
         this.root.updateWorldMatrix(true, true)
         const handWorld = this.externalMount.localToWorld(this.palmLocal.clone())
         this.blade.position.copy(this.mount.worldToLocal(handWorld))
       }
+    }
+    const spine = this.backBone || this.chest
+    if (this.sheathed && this.backSocket.parent !== spine) {
+      this.root.add(this.backSocket)
+      const anchor = this.root.worldToLocal(spine.getWorldPosition(v()))
+      this.backSocket.position.copy(anchor).add(v(-0.23, 0.22, -0.2))
+      this.backSocket.quaternion.setFromUnitVectors(up, v(0.51, -0.87, -0.025).normalize())
+      this.backSocket.scale.setScalar(1)
+      // The Meshy skeleton is centimetric. attach preserves the calibrated metre-scale sword.
+      spine.attach(this.backSocket)
     }
   }
 }
