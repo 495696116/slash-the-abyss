@@ -1,0 +1,26 @@
+{
+  "name": "slash-the-abyss",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "scripts": {
+    "dev": "node server/index.mjs --dev",
+    "build": "tsc --noEmit && vite build && node scripts/package-models.mjs",
+    "start": "node server/index.mjs",
+    "preview": "node server/index.mjs",
+    "sync-models": "node scripts/sync-models.mjs",
+    "test": "node --test tests/rules.test.mjs",
+    "test:review": "node tests/review.mjs"
+  },
+  "dependencies": {
+    "three": "0.187.0"
+  },
+  "devDependencies": {
+    "@types/three": "0.187.0",
+    "playwright": "1.65.1",
+    "sharp": "0.35.5",
+    "typescript": "5.9.3",
+    "vite": "7.3.1"
+  }
+}
