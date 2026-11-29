@@ -5,9 +5,9 @@ import { Figure } from './figures'
 import { Film } from './film'
 import { Effects } from './effects'
 import { catalog } from './library'
-import { centerX, groundY, placements, archColumns } from './route'
+import { centerX, groundY, placements, archColumns, inBridge, roadWidth } from './route'
 import { Scenery } from './scenery'
-import { Terrain, FrostGrass, skyAndRanges } from './terrain'
+import { Terrain, FrostGrass, skyAndRanges, terrainY } from './terrain'
 import { Weather } from './weather'
 import { gateX, gateZ } from './abyss-gate'
 import { Rift } from './rift'
@@ -46,10 +46,17 @@ export class View {
   private ratio = Math.min(devicePixelRatio || 1, 1.18)
   private renderedFrame = 0
   private cameraShake = v()
+  private cameraPush = v()
   private at = v()
   private preset = 'auto'
   private lastCamera = ''
   private lastTime = 0
+  private pointerLook = 0
+  private yaw = 0
+  private highlight = 0
+  private speedFov = 0
+  private readonly boom = v()
+  private readonly lockMark = new T.Sprite(new T.SpriteMaterial({ transparent: true, depthWrite: false, toneMapped: false }))
   private ray = new T.Raycaster()
   private loaded = 0
   loadError = ''
@@ -84,11 +91,35 @@ export class View {
     this.moon.shadow.bias = -0.00048
     this.moon.shadow.normalBias = 0.035
     this.scene.add(this.moon, this.moon.target, this.lanternKey)
+    const mark = document.createElement('canvas')
+    mark.width = mark.height = 64
+    const pen = mark.getContext('2d')!
+    pen.translate(32, 32)
+    pen.rotate(Math.PI / 4)
+    pen.shadowBlur = 5
+    pen.shadowColor = '#251907'
+    pen.strokeStyle = '#917042'
+    pen.lineWidth = 4
+    pen.strokeRect(-14, -14, 28, 28)
+    pen.strokeStyle = '#f3d49b'
+    pen.lineWidth = 2
+    pen.strokeRect(-10, -10, 20, 20)
+    pen.fillStyle = '#f3d49b'
+    pen.fillRect(-2, -2, 4, 4)
+    const map = new T.CanvasTexture(mark)
+    map.colorSpace = T.SRGBColorSpace
+    this.lockMark.material.map = map
+    this.lockMark.material.depthTest = false
+    this.lockMark.renderOrder = 12
+    this.lockMark.visible = false
+    this.scene.add(this.lockMark)
     const edge = new T.DirectionalLight(0xf5ceab, 0.93)
     edge.position.set(-8, 8, -35)
     this.scene.add(edge)
     this.sky = skyAndRanges(this.scene, this.terrain.rockUniforms)
     this.scenery = new Scenery(this.scene)
+    this.sky.layers.enable(1)
+    this.scene.traverse((o) => { if (o instanceof T.Light) o.layers.enable(1) })
     this.scene.add(
       this.terrain.root,
       this.grass.root,
@@ -122,7 +153,8 @@ export class View {
       this.registry.register(figure)
       this.parked.set(kind, [...(this.parked.get(kind) || []), figure])
     }
-    await this.renderer.compileAsync(this.scene, this.camera)
+    this.effects.arts.prepareEchoes(this.figures.get('student'))
+    await this.film.warmScene(this.renderer, this.scene, this.camera, this.effects.arts.root)
     this.ready = true
     performance.mark('zhanyuan:pass-ready')
   }
@@ -148,6 +180,31 @@ export class View {
     if (ms > 19 && this.ratio > 0.68) {
       this.ratio = Math.max(0.68, this.ratio - 0.08)
       this.resize()
+    }
+  }
+  look(value: number) {
+    this.pointerLook = clamp(value, -1, 1)
+  }
+  movement(x: number, z: number) {
+    const c = Math.cos(this.yaw), n = Math.sin(this.yaw)
+    return { x: x * c + z * n, z: z * c - x * n }
+  }
+  cameraEvidence() {
+    return { fov: this.camera.fov, yaw: this.yaw, lockVisible: this.lockMark.visible, highlight: this.highlight,
+      geometries: this.renderer.info.memory.geometries, textures: this.renderer.info.memory.textures,
+      programs: this.renderer.info.programs?.length, arts: this.effects.arts.evidence() }
+  }
+  private protectBoom(at: T.Vector3, eye: T.Vector3) {
+    const ray = this.boom.subVectors(eye, at)
+    const steps = Math.max(1, Math.ceil(ray.length() / 0.27))
+    for (let i = 1; i <= steps; i++) {
+      const u = i / steps, x = at.x + ray.x * u, z = at.z + ray.z * u, y = at.y + ray.y * u
+      const rail = inBridge(z) && Math.abs(Math.abs(x - centerX(z)) - roadWidth(z) + 0.05) < 0.48
+      const floor = rail ? groundY(x, z) + 1.46 : Math.max(terrainY(x, z), inBridge(z) ? groundY(x, z) : -100) + 0.31
+      if (y < floor || archColumns.some((post) => Math.abs(z - post.z) < 1 && Math.hypot(x - post.x, z - post.z) < 0.88 && y < groundY(x, z) + 7)) {
+        eye.copy(at).addScaledVector(ray, Math.max(0.08, (i - 1) / steps))
+        break
+      }
     }
   }
   aim(x: number, y: number) {
@@ -180,6 +237,8 @@ export class View {
         ? this.preset
         : s.phase === 'title'
           ? 'title'
+          : this.highlight > 0 && s.highlight?.kind === 'final'
+            ? 'play'
           : s.phase === 'bridgeIntro' ||
               s.phase === 'bridgeYield' ||
               (s.phase === 'interlude' && !!s.brothers)
@@ -194,28 +253,37 @@ export class View {
                     ? 'forge'
                     : b.mode === 'awaken' && s.stage === 3
                       ? 'duel'
-                      : p.mode === 'execute'
-                        ? 'execution'
-                        : 'play'
+                      : 'play'
     const portrait = this.camera.aspect < 0.92
     let eye = v(),
       at = v(),
       fov = 47
+    const focused = s.focusId && s.enemies.find((a) => a.id === s.focusId && a.hp > 0)
+    this.lockMark.visible = !!focused && mode === 'play'
+    if (mode !== 'play') this.yaw = this.speedFov = 0
     if (mode === 'title') {
       const drift = 0.055 * Math.sin(t * 0.18)
       eye = v(p.x + 0.32 + drift, py + 1.13, p.z + (portrait ? 3.65 : 2.63))
       at = v(p.x + (portrait ? 0.12 : 0.64), py + (portrait ? 1.57 : 1.14), p.z)
       fov = portrait ? 47 : 35
     } else if (mode === 'play') {
-      const lead = s.enemies
-        .filter((e) => e.hp > 0)
-        .sort((a, b) => Math.hypot(a.x - p.x, a.z - p.z) - Math.hypot(b.x - p.x, b.z - p.z))[0]
-      const near = lead && Math.hypot(lead.x - p.x, lead.z - p.z) < 6
-      const dx = near ? (lead.x - p.x) * 0.22 : 0,
-        dz = near ? (lead.z - p.z) * 0.19 : -1.0
-      at = v(p.x + dx, py + 1.05, p.z + dz - 0.35)
-      eye = v(at.x + 0.78, py + (near ? 3.95 : 2.88), p.z + (near ? 5.25 : 5.05))
-      fov = portrait ? 64 : 51
+      const lead = focused || s.enemies.find((e) => e.id === s.token && e.hp > 0) || s.enemies.find((e) => e.hp > 0)
+      const d = lead ? Math.hypot(lead.x - p.x, lead.z - p.z) : Infinity
+      const near = 1 - smooth((d - 3) / 4)
+      const angle = focused ? direction(focused, p) : this.pointerLook * Math.PI / 10
+      const delta = Math.atan2(Math.sin(angle - this.yaw), Math.cos(angle - this.yaw))
+      this.yaw += delta * (snap ? 1 : 1 - Math.exp(-dt * (focused ? 7.5 : 4.9)))
+      const co = Math.cos(this.yaw), si = Math.sin(this.yaw)
+      const monument = Math.max(1 - smooth(Math.abs(p.z - 21) / 9), 1 - smooth(Math.abs(p.z + 39) / 17))
+      const lift = monument * (1 - near * 0.8)
+      const breathe = Math.sin(t * (p.stride > 0.075 ? 6.8 : 1.7)) * 0.027
+      const reach = portrait ? 5.7 : 4.55 + near * 0.85
+      const share = lead ? near * 0.31 + (focused ? 0.09 : 0) : 0
+      at.set(p.x + (lead ? (lead.x - p.x) * share : 0) + 0.43 * co - 1.1 * si,
+        py + 1.25 + lift * 0.94, p.z + (lead ? (lead.z - p.z) * share : 0) - 1.1 * co - 0.43 * si)
+      eye.set(p.x + reach * si + 0.94 * co, py + 2.02 + 0.63 * near + breathe, p.z + reach * co - 0.94 * si)
+      this.speedFov = T.MathUtils.damp(this.speedFov, p.stride > 0.078 || p.mode === 'counter' ? 3.5 : 0, 5.5, dt)
+      fov = (portrait ? 62 : 49) + this.speedFov
     } else if (mode === 'overview' && s.stage === 1 && s.enemies.some((e) => e.kind === 'sentinel')) {
       const foe = s.enemies.find((e) => e.hp > 0) || p
       at = v((p.x + foe.x) / 2, groundY(foe.x, foe.z) + 1.12, (p.z + foe.z) / 2 - 0.8)
@@ -326,6 +394,7 @@ export class View {
             'thunder_chain',
             'vortex_pull',
             'frost_nova',
+            'phantom_clone',
             'ignition'
           ].includes(e.type)
         )
@@ -333,6 +402,17 @@ export class View {
       at = v(a.x, groundY(a.x, a.z) + 1.12, a.z)
       eye = at.clone().add(v(4.8, 4.9, 6.3))
       fov = 48
+      if (event?.type === 'sword_judgment') {
+        at.y += .85
+        eye = at.clone().add(v(4.85, 3.45, 8.6))
+      } else if (event?.type === 'wave_triple') {
+        const front = v(Math.sin(event.angle), 0, Math.cos(event.angle))
+        const side = v(front.z, 0, -front.x)
+        at.addScaledVector(front, event.size * .31)
+        at.y -= .22
+        eye = at.clone().addScaledVector(side, 5.9).addScaledVector(front, -3.75)
+        eye.y += 2.17
+      }
     } else {
       const fwd = v(Math.sin(p.facing), 0, Math.cos(p.facing)),
         side = v(Math.cos(p.facing), 0, -Math.sin(p.facing))
@@ -359,7 +439,7 @@ export class View {
         fov = 42
       }
     }
-    if (['combat', 'execution', 'duel', 'bridge', 'overview'].includes(mode)) {
+    if (['combat', 'execution', 'duel', 'bridge', 'overview', 'spell'].includes(mode)) {
       const offset = eye.clone().sub(at)
       const blocked = (pos: T.Vector3) => {
         const from = pos.clone().sub(at),
@@ -415,8 +495,15 @@ export class View {
       }
     }
     if (portrait && !['title', 'play'].includes(mode)) fov += 13
+    if (this.preset === 'auto' && this.highlight && s.highlight) {
+      const cue = s.highlight, k = this.highlight
+      at.x += (cue.x - at.x) * 0.18 * k
+      at.z += (cue.z - at.z) * 0.18 * k
+    }
+    if (mode === 'play') this.protectBoom(at, eye)
     const blend = snap || mode !== this.lastCamera ? 1 : 1 - Math.exp(-dt * 9.8)
-    this.camera.position.sub(this.cameraShake).lerp(eye, blend)
+    this.camera.position.sub(this.cameraShake).sub(this.cameraPush).lerp(eye, blend)
+    this.cameraPush.set(0, 0, 0)
     this.cameraShake.set(0, 0, 0)
     if (mode === 'play' || mode === 'execution' || mode === 'combat') {
       const hit = [...s.effects].reverse().find((e) => !!e.emphasis && e.age < 16)
@@ -429,12 +516,23 @@ export class View {
         )
       }
     }
-    this.camera.position.add(this.cameraShake)
+    if (mode === 'duel' && b.mode === 'awaken') {
+      const kick = Math.exp(-b.age / 8) * .16 + Math.exp(-Math.abs(b.age - 31) / 5) * .085
+      this.cameraShake.set(Math.sin(b.age * 1.7) * kick, Math.cos(b.age * 1.4) * kick * .72, 0)
+    }
     this.at.lerp(at, blend)
+    if (mode === 'play') this.protectBoom(this.at, this.camera.position)
+    if (this.preset === 'auto' && this.highlight)
+      this.cameraPush.subVectors(this.at, this.camera.position).setLength(.85 * this.highlight)
+    this.camera.position.add(this.cameraPush).add(this.cameraShake)
     this.camera.fov = fov
     this.camera.updateProjectionMatrix()
     this.camera.lookAt(this.at)
     this.camera.updateMatrixWorld()
+    if (focused && this.lockMark.visible) {
+      this.lockMark.position.set(focused.x, groundY(focused.x, focused.z) + 1.23 + focused.y, focused.z)
+      this.lockMark.scale.setScalar(this.camera.position.distanceTo(this.lockMark.position) * 0.039)
+    }
     if (mode === 'brothers' && s.phase === 'interlude' && !portrait) {
       const xs = s.enemies.map((a) => v(a.x, groundY(a.x, a.z) + 0.93, a.z).project(this.camera).x)
       const shift = (Math.min(...xs) + Math.max(...xs)) * 0.5 + 0.49
@@ -470,7 +568,8 @@ export class View {
     this.figures.delete(id)
     this.parked.set(f.kind, [...(this.parked.get(f.kind) || []), f])
   }
-  draw(s: World, t: number, snap = false) {
+  draw(s: World, t: number, snap = false, highlight = 0) {
+    this.highlight = highlight
     this.renderedFrame = s.frame
     const dt = clamp(t - this.lastTime, 1 / 120, 0.12)
     this.lastTime = t
@@ -479,10 +578,13 @@ export class View {
     const p = s.player,
       title = s.phase === 'title',
       draw = s.phase === 'draw',
-      ending = s.phase === 'ending' || s.phase === 'victory'
+      ending = (s.phase === 'ending' || s.phase === 'victory') && !(highlight && s.highlight?.kind === 'final')
+    const phantom = p.mode === 'idle' && s.effects.find((fx) => fx.type === 'phantom_clone' && fx.age < 34)
     this.actor(
       title
         ? { ...p, facing: 1.08 + 0.025 * Math.sin(t * 0.61) }
+        : phantom && !ending && !draw
+          ? { ...p, mode: 'light', combo: 1, age: phantom.age, duration: 34, facing: phantom.angle }
         : ending
           ? {
               ...p,
@@ -584,7 +686,11 @@ export class View {
     this.scenery.update(s, t, this.camera, dt)
     this.effects.bagAnchor(document.querySelector('.flask-slot'))
     this.effects.update(s, t, this.camera, this.figures)
-    if (s.stage === 3) this.terrain.reflect(this.renderer, this.scene, this.camera)
+    const flame = s.stage === 3 && s.bossPhase === 2 && !ending
+    const blade = flame ? s.master : p
+    this.terrain.bladeReflection(blade.x + 0.48 * Math.sin(blade.facing), groundY(blade.x, blade.z) + 1.05,
+      blade.z + 0.48 * Math.cos(blade.facing), flame, flame ? 2.3 : p.mode === 'idle' ? 0.15 : 1.1)
+    this.terrain.reflect(this.renderer, this.scene, this.camera, groundY(p.x, p.z), snap)
     this.film.render(
       this.renderer,
       this.scene,
@@ -592,7 +698,8 @@ export class View {
       this.scenery.lamps,
       t,
       this.effects.airPulse,
-      title
+      title,
+      highlight
     )
   }
   frameSubjects() {

@@ -36,6 +36,7 @@ export class Figure {
   socket: WeaponSocket | null = null
   graspMeshes: T.SkinnedMesh[] = []
   flash = { value: 0 }
+  frost = { value: 0 }
   strikeSide = { value: new T.Vector3(0, 0.25, 1) }
   edgeMaterials: Partial<Record<Weapon, T.MeshStandardMaterial[]>> = {}
   private edgeSparks = edgeEmbers()
@@ -58,6 +59,7 @@ export class Figure {
     portraitCarry = false
   ) {
     this.root.position.set(a.x, groundY(a.x, a.z) + a.y, a.z)
+    this.frost.value = Math.max(0, Math.min(1, ((a.frostUntil ?? 0) - frame) / 21))
     const impactAge = (frame - (a.struckFrame ?? -1000)) / 60
     this.flash.value = impactAge >= 0 && impactAge < 0.065 ? 1 - (impactAge / 0.065) ** 1.8 : 0
     if (this.flash.value) {
@@ -115,7 +117,7 @@ export class Figure {
               : 'slash_right'
         : sheathed
           ? 'combat_idle'
-          : a.mode === 'strike'
+          : a.mode === 'strike' || (a.mode === 'windup' && this.kind === 'master')
             ? this.kind === 'master'
               ? a.feint
                 ? 'overhead_crush'
@@ -123,9 +125,7 @@ export class Figure {
               : a.follow
                 ? 'double_combo'
                 : 'attack'
-            : a.mode === 'windup' && this.kind === 'master'
-              ? 'two_hand_parry'
-              : undefined
+            : undefined
     this.socket?.restoreWrist()
     this.stance.restore()
     this.animator?.update(a, t, observer, override)
@@ -181,7 +181,8 @@ export class Figure {
       if (wid === 'W03' && this.kind === 'master') this.blade.add(this.flame)
       if (wid && wid !== 'W02') this.blade.add(this.edgeSparks)
     }
-    const attacking = ['light', 'heavy', 'execute', 'strike', 'windup', 'rush', 'awaken'].includes(a.mode)
+    const attacking = ['light', 'heavy', 'counter', 'execute', 'strike', 'windup', 'rush', 'awaken'].includes(a.mode)
+    const glint = a.kind === 'student' && a.mode === 'heavy' ? Math.max(0, 1 - a.age / 9) : 0
     const power = attacking
       ? 0.62 + 0.38 * Math.sin(Math.min(1, a.age / Math.max(1, a.duration)) * Math.PI)
       : 0.06
@@ -204,7 +205,7 @@ export class Figure {
     if (wid && wid !== 'W02')
       for (const m of this.edgeMaterials[wid] || []) {
         m.emissive.setHex(hue)
-        m.emissiveIntensity = power * (0.22 + 0.13 * Math.sin(t * 18) ** 2)
+        m.emissiveIntensity = glint * 2.8 + power * (0.22 + 0.13 * Math.sin(t * 18) ** 2)
       }
     this.flame.material.uniforms.clock.value = t
     this.flame.material.uniforms.intensity.value = a.mode === 'awaken' ? 1.42 : 0.83

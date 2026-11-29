@@ -1,0 +1,420 @@
+import assert from 'node:assert/strict'
+import { chromium } from 'playwright'
+import sharp from 'sharp'
+import { localSoul } from '../shared/rules.mjs'
+import { duelist } from './duelist.mjs'
+
+const browser = await chromium.launch({
+  channel: process.env.CHROME_CHANNEL || (process.platform === 'darwin' ? 'chrome' : undefined),
+  args: process.platform === 'darwin' ? ['--use-angle=metal', '--enable-gpu'] : []
+})
+const page = await browser.newPage({ viewport: { width: 1280, height: 720 } })
+const cdp = await page.context().newCDPSession(page)
+const errors = []
+page.on('pageerror', (e) => errors.push(e.message))
+page.on('console', (m) => {
+  if (m.type() === 'error') errors.push(m.text())
+})
+const query = () => page.evaluate(() => window.__ZHANYUAN_DEBUG__.getState())
+const load = (state, resume = false) =>
+  page.evaluate(
+    ([s, live]) => {
+      const d = window.__ZHANYUAN_DEBUG__
+      d.reset({ stage: s.stage, seed: s.seed, initialState: s })
+      d.renderFrame()
+      if (live) d.resume()
+    },
+    [state, resume]
+  )
+const step = (n, i = {}) => page.evaluate(([n, i]) => window.__ZHANYUAN_DEBUG__.step(n, i), [n, i])
+const wait = (f, arg) => page.waitForFunction(f, arg, { timeout: 5000 })
+const evidence = {}
+try {
+  await page.addInitScript(() => {
+    const tools = (window.__THREE_DEVTOOLS__ = new EventTarget())
+    tools.addEventListener('observe', ({ detail }) => {
+      if (detail.isScene && !window.duelScene) window.duelScene = detail
+    })
+  })
+  await page.goto(process.env.PREVIEW_URL || 'http://127.0.0.1:4399/')
+  await page.waitForFunction(() => window.__ZHANYUAN_DEBUG__?.getState().ready)
+  const base = await page.evaluate(() => window.__ZHANYUAN_DEBUG__.reset({ seed: 73, stage: 1 }))
+  const p = { ...base.player, x: 3, z: 37, facing: Math.PI }
+  const foes = base.enemies.slice(0, 2).map((a, i) => ({
+    ...a,
+    x: 3 + i * 1.65,
+    z: 35.5,
+    facing: 0,
+    mode: 'stun',
+    duration: 9000,
+    cooldown: 9000
+  }))
+  const quiet = { ...base, player: p, enemies: foes, effects: [], token: foes[0].id, energy: 100 }
+  await load(quiet, true)
+  await page.mouse.move(644, 352)
+  await page.mouse.click(644, 352)
+  await wait(() => window.__ZHANYUAN_DEBUG__.getState().stats.lightAttackCount === 1)
+  assert.equal((await query()).stats.heavyAttackCount, 0)
+  await load(quiet, true)
+  await page.mouse.down()
+  await wait(() => window.__ZHANYUAN_DEBUG__.getState().stats.heavyAttackCount === 1)
+  await page.waitForTimeout(300)
+  await page.mouse.up()
+  let s = await query()
+  assert.deepEqual([s.stats.lightAttackCount, s.stats.heavyAttackCount], [0, 1])
+  // Exercise the exact threshold without relying on OS timer precision at the boundary.
+  for (const elapsed of [259, 260]) {
+    await load(quiet, true)
+    await page.evaluate((elapsed) => {
+      const c = document.querySelector('#world'),
+        clock = performance.now.bind(performance)
+      let now = clock()
+      Object.defineProperty(performance, 'now', { configurable: true, value: () => now })
+      try {
+        c.dispatchEvent(new MouseEvent('mousedown', { button: 0, bubbles: true }))
+        now += elapsed
+        c.dispatchEvent(new MouseEvent('mouseup', { button: 0, bubbles: true }))
+      } finally {
+        delete performance.now
+      }
+    }, elapsed)
+    await wait(() => {
+      const a = window.__ZHANYUAN_DEBUG__.getState().stats
+      return a.lightAttackCount + a.heavyAttackCount === 1
+    })
+    const stats = (await query()).stats
+    assert.equal(stats.heavyAttackCount, elapsed === 260 ? 1 : 0)
+  }
+  await load(quiet, true)
+  await page.mouse.down({ button: 'left' })
+  await page.mouse.click(644, 352, { button: 'right' })
+  await wait(() => window.__ZHANYUAN_DEBUG__.getState().stats.parryAttemptCount === 1)
+  await page.mouse.up({ button: 'left' })
+  await load(quiet, true)
+  for (let i = 0; i < 12; i++) await page.mouse.click(644, 352, { button: 'right' })
+  await wait(() => window.__ZHANYUAN_DEBUG__.getState().stats.parryAttemptCount === 12)
+  await page.mouse.down({ button: 'right' })
+  await wait(
+    () => window.__ZHANYUAN_DEBUG__.getState().player.age > 19 && window.__ZHANYUAN_DEBUG__.getState().guardHeld
+  )
+  await page.mouse.up({ button: 'right' })
+  await wait(() => window.__ZHANYUAN_DEBUG__.getState().player.mode === 'idle')
+  await page.keyboard.press('Tab')
+  await wait(() => window.__ZHANYUAN_DEBUG__.getState().camera.lockVisible)
+  assert.equal((await query()).focusId, foes[0].id)
+  await page.mouse.wheel(0, 120)
+  await wait((id) => window.__ZHANYUAN_DEBUG__.getState().focusId === id, foes[1].id)
+  await page.mouse.click(644, 352, { button: 'middle' })
+  await wait(() => !window.__ZHANYUAN_DEBUG__.getState().focusId)
+  assert.equal(await page.evaluate(() => !!document.pointerLockElement), false)
+  await load(quiet, true)
+  await page.mouse.move(1255, 355)
+  await wait(() => window.__ZHANYUAN_DEBUG__.getState().camera.yaw > 0.25)
+  assert.ok((await query()).camera.yaw <= Math.PI / 10)
+  await page.keyboard.down('KeyW')
+  await wait(() => window.__ZHANYUAN_DEBUG__.getState().camera.fov > 52.0)
+  await page.keyboard.up('KeyW')
+  // UI interaction must keep its native context menu and never arm a sword.
+  await load({ ...quiet, phase: 'interlude', lastVerdict: base.ai })
+  const menu = (selector) =>
+    page.locator(selector).evaluate((el) => {
+      const event = new MouseEvent('contextmenu', { cancelable: true, bubbles: true })
+      el.dispatchEvent(event)
+      return event.defaultPrevented
+    })
+  await page.locator('#intent').click({ button: 'right' })
+  assert.equal(await menu('#intent'), false)
+  assert.equal(await menu('#world'), false)
+  await load(quiet, true)
+  assert.equal(await menu('#world'), true)
+  await page.locator('.techniques [data-hold=light]').click({ button: 'right' })
+  await page.waitForTimeout(72)
+  assert.equal((await query()).stats.lightAttackCount, 0)
+  evidence.mouse = { thresholdMs: [259, 260], rapidRightTaps: 12, heldAndChorded: true, wheelAndTab: true }
+
+  for (const [key, attack] of [
+    ['Space', 'mouse'],
+    ['Shift', 'KeyJ']
+  ]) {
+    await load(quiet, true)
+    await page.keyboard.press(key)
+    await wait(() => window.__ZHANYUAN_DEBUG__.getState().player.mode === 'dodge')
+    if (attack === 'mouse') await page.mouse.click(640, 350)
+    else await page.keyboard.press(attack)
+    await wait(() => window.__ZHANYUAN_DEBUG__.getState().player.mode === 'counter')
+  }
+  const counters = []
+  for (const after of [21, 22]) {
+    await load(quiet)
+    await step(1, { dodge: true, x: 1 })
+    await step(22 + after)
+    s = await step(1, { light: true })
+    counters.push(s.player.mode)
+    if (after === 21) {
+      const before = { x: s.player.x, z: s.player.z }
+      s = await step(6)
+      assert.ok(Math.hypot(s.player.x - before.x, s.player.z - before.z) > 0.7)
+      assert.ok(s.enemies.some((e) => e.hp < e.maxHp))
+    }
+  }
+  assert.deepEqual(counters, ['counter', 'light'])
+  await load({ ...quiet, buffer: 'heavy', bufferTime: 65 })
+  await step(1, { dodge: true, light: true, x: 1 })
+  assert.equal((await step(1)).player.mode, 'counter')
+  const dodge = async (ticks) => {
+    await load({ ...quiet, enemies: [{ ...foes[0], mode: 'windup', age: 35 - (ticks - 5), duration: 36 }] })
+    await step(1, { dodge: true, x: 1 })
+    return step(ticks)
+  }
+  s = await dodge(10)
+  const echo = s.effects.find((e) => e.type === 'perfectDodge')
+  assert.ok(echo && echo.x === p.x && echo.z === p.z && echo.life === 27)
+  assert.equal(s.highlight.kind, 'dodge')
+  assert.equal(s.player.hp, p.hp)
+  assert.equal(
+    (await dodge(11)).effects.some((e) => e.type === 'perfectDodge'),
+    false
+  )
+  evidence.dodge = { counterBoundary: counters, perfectWindowTicks: 10, echoLifeTicks: echo.life }
+
+  const readyStrike = { ...foes[0], mode: 'strike', duration: 17, age: 4 }
+  await load({ ...quiet, enemies: [readyStrike] })
+  s = await step(1, { parryPressed: true })
+  assert.equal(s.highlight.kind, 'parry')
+  await step(1, { light: true })
+  s = await step(15)
+  assert.equal(s.highlight.kind, 'execute')
+  assert.equal(s.timeScale, 1)
+  const replay = await page.evaluate(() => window.__ZHANYUAN_DEBUG__.exportReplayBundle())
+  const again = await page.evaluate((r) => window.__ZHANYUAN_DEBUG__.loadReplayBundle(r), replay)
+  assert.deepEqual(again.highlight, s.highlight)
+  assert.deepEqual(again.enemies, s.enemies)
+  for (const stage of [2, 3]) {
+    const duel = await page.evaluate((stage) => window.__ZHANYUAN_DEBUG__.reset({ stage }), stage)
+    const z = stage === 2 ? 3 : -32,
+      x = stage === 2 ? -2 : 1
+    const player = { ...duel.player, x, z, facing: Math.PI }
+    const defender = {
+      ...duel.enemies[0],
+      x,
+      z: z - 1.3,
+      facing: 0,
+      duration: 60,
+      age: 0,
+      mode: stage === 2 ? 'guard' : 'windup',
+      feint: stage === 3
+    }
+    const enemies = [defender, ...duel.enemies.slice(1).map((a) => ({ ...a, hp: 0, mode: 'yield' }))]
+    const bout = {
+      ...duel,
+      player,
+      enemies,
+      token: defender.id,
+      brothers: duel.brothers && { ...duel.brothers, intro: true }
+    }
+    await load(bout)
+    s = await step(10, { light: true })
+    assert.ok(s.effects.some((e) => e.type === 'clash'))
+    assert.ok(s.enemies[0].posture < defender.posture && s.player.posture < player.posture)
+    assert.equal(s.enemies[0].hp, defender.hp)
+    await load({
+      ...bout,
+      bossPhase: 2,
+      enemies: [{ ...defender, hp: 1, mode: 'stun', feint: false }, ...enemies.slice(1)]
+    })
+    s = await step(10, { light: true })
+    assert.equal(s.highlight.kind, 'final')
+    assert.equal(s.phase, stage === 2 ? 'bridgeYield' : 'ending')
+  }
+  // With exactly one low-health opponent, a real strike starts the live camera envelope.
+  await load({ ...quiet, enemies: [{ ...foes[0], hp: 1 }] }, true)
+  await page.evaluate(() => {
+    const d = window.__ZHANYUAN_DEBUG__,
+      samples = []
+    const done = new Promise((resolve) => {
+      let began = 0
+      function frame(t) {
+        const s = d.getState()
+        if (s.highlight?.kind === 'final') {
+          if (!began) began = t
+          samples.push({ ms: t - began, scale: s.timeScale, push: s.camera.highlight })
+          if (t - began > 385) return resolve(samples)
+        }
+        requestAnimationFrame(frame)
+      }
+      requestAnimationFrame(frame)
+    })
+    window.finalCamera = Promise.race([done, new Promise((resolve) => setTimeout(() => resolve([]), 2500))])
+  })
+  await page.keyboard.press('KeyJ')
+  const clock = await page.evaluate(() => window.finalCamera)
+  assert.ok(
+    clock.length >= 8 && Math.min(...clock.map((n) => n.scale)) <= 0.24 && clock.at(-1).scale === 1,
+    JSON.stringify(clock)
+  )
+  assert.ok(clock.some((n) => n.push > 0.87))
+  evidence.cinema = {
+    minScale: Math.min(...clock.map((n) => n.scale)),
+    recovered: clock.at(-1).scale,
+    fixedStepReplay: true
+  }
+
+  const intents = [
+    '寒霜凝成冰莲',
+    '九霄连锁雷霆',
+    '三道绯红次元剑气波',
+    '闪避原地留雷电爆炸残影',
+    '把周围怪物吸过来的黑洞重劈',
+    '陨石从天砸落'
+  ]
+  const souls = intents.map(localSoul)
+  assert.equal(new Set(souls.map((a) => a.shape)).size, 6)
+  for (const soul of souls) {
+    await load({ ...quiet, souls: [soul] })
+    s = await step(19, { q: true })
+    await page.evaluate(() => window.__ZHANYUAN_DEBUG__.renderFrame())
+    const visible = await page.evaluate(() =>
+      window.duelScene
+        .getObjectByName('BladeArts')
+        .children.filter((g) => g.visible)
+        .map((g) => g.name)
+    )
+    assert.ok(visible.includes(soul.shape), JSON.stringify(visible))
+    if (soul.shape === 'thunder_chain') assert.equal(visible.filter((x) => x === 'arc').length, 2)
+    if (soul.shape === 'frost_nova') assert.ok(s.enemies.every((e) => e.frostUntil > s.frame))
+    if (soul.shape === 'vortex_pull') {
+      const vortex = s.effects.find((e) => e.type === soul.shape)
+      assert.ok(Math.hypot(vortex.x - p.x, vortex.z - p.z) > 1)
+      assert.ok(Math.hypot(s.enemies[1].x - vortex.x, s.enemies[1].z - vortex.z) < 1.3)
+      s = await step(12)
+      assert.ok(s.enemies.every((e) => e.hp < e.maxHp))
+    }
+    if (soul.shape === 'wave_triple') {
+      s = await step(18)
+      assert.equal(s.effects.find((e) => e.type === soul.shape).hits[foes[0].id], 7)
+    }
+  }
+  evidence.souls = souls.map((a) => a.shape)
+  await load(quiet)
+  await step(46, { ult: true })
+  await page.evaluate(() => window.__ZHANYUAN_DEBUG__.renderFrame())
+  assert.equal((await query()).camera.arts.swords, 8)
+
+  // Read the rendered pine pixels using an ID pass through the very same camera, depth and film stack.
+  await load(quiet)
+  const [normal, idPass] = await page.evaluate(() => {
+    const d = window.__ZHANYUAN_DEBUG__,
+      canvas = document.querySelector('#world')
+    d.setCaptureResolution()
+    d.setCameraPreset('overview')
+    d.renderFrame()
+    const normal = canvas.toDataURL()
+    const originals = new Map()
+    window.duelScene.traverse((g) => {
+      if (g.name !== 'P04') return
+      g.traverse((mesh) => {
+        if (!mesh.isMesh) return
+        for (const m of [].concat(mesh.material)) {
+          if (originals.has(m)) continue
+          originals.set(m, [m.onBeforeCompile, m.customProgramCacheKey])
+          m.onBeforeCompile = (sh) => {
+            sh.fragmentShader = sh.fragmentShader.replace(
+              '#include <opaque_fragment>',
+              'outgoingLight=vec3(2.,0.,1.7);\n#include <opaque_fragment>'
+            )
+          }
+          m.customProgramCacheKey = () => 'duel-test-pine-id'
+          m.needsUpdate = true
+        }
+      })
+    })
+    d.renderFrame()
+    const mask = canvas.toDataURL()
+    for (const [m, [compile, key]] of originals) {
+      m.onBeforeCompile = compile
+      m.customProgramCacheKey = key
+      m.needsUpdate = true
+    }
+    d.setCameraPreset('auto')
+    return [normal, mask]
+  })
+  const raw = (uri) =>
+    sharp(Buffer.from(uri.split(',')[1], 'base64'))
+      .removeAlpha()
+      .raw()
+      .toBuffer()
+  const [pixels, mask] = await Promise.all([raw(normal), raw(idPass)])
+  let pinePixels = 0,
+    white = 0
+  for (let i = 0; i < mask.length; i += 3) {
+    if (mask[i] < 180 || mask[i + 2] < 165 || mask[i + 1] + 85 > mask[i]) continue
+    pinePixels++
+    if (pixels[i] > 235 && pixels[i + 1] > 235 && pixels[i + 2] > 229) white++
+  }
+  assert.ok(pinePixels > 1000 && white === 0, JSON.stringify({ pinePixels, white }))
+  evidence.pines = { pinePixels, white }
+
+  const master = await page.evaluate(() => window.__ZHANYUAN_DEBUG__.reset({ stage: 3, seed: 73 }))
+  const finish = {
+    ...master,
+    phase: 'victory',
+    lastVerdict: base.ai,
+    history: [base.stats, base.stats, base.stats],
+    souls: [souls[0], souls[1]]
+  }
+  const cycles = []
+  await page.addScriptTag({ content: 'window.trialDuelist = ' + duelist.toString() })
+  await load(finish)
+  for (let n = 0; n <= 6; n++) {
+    await page.locator('[data-act=trial]').click()
+    await step(916)
+    assert.equal((await query()).phase, 'battle')
+    const phase = await page.evaluate(() => {
+      const d = window.__ZHANYUAN_DEBUG__
+      let s = d.getState()
+      for (let i = 0; i < 14000 && s.phase === 'battle'; i += 4) {
+        const input = window.trialDuelist(s)
+        if (
+          Math.hypot(s.master.x - s.player.x, s.master.z - s.player.z) < 3.1 &&
+          s.energy >= 85 &&
+          s.soulCooldowns[2] === 0
+        )
+          input.ult = true
+        s = d.step(4, input)
+        if (i % 96 === 0 || input.ult || input.q || input.e) d.renderFrame()
+      }
+      if (s.phase === 'ending') d.step(575)
+      d.renderFrame()
+      return d.getState().phase
+    })
+    assert.equal(phase, 'victory')
+    await wait(() => !!window.__ZHANYUAN_DEBUG__.getState().lastVerdict)
+    await page.evaluate(
+      () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+    )
+    await cdp.send('HeapProfiler.collectGarbage')
+    const { nodes, jsEventListeners } = await cdp.send('Memory.getDOMCounters')
+    const { geometries, textures, programs, arts } = (await query()).camera
+    const resources = {
+      elements: await page.locator('*').count(),
+      nodes,
+      jsEventListeners,
+      geometries,
+      textures,
+      programs,
+      artSlots: arts.slots
+    }
+    if (n > 0)
+      for (const [resource, total] of Object.entries(resources))
+        assert.ok(
+          total <= cycles[0][resource],
+          'trial ' + n + ' retained ' + resource + ': ' + JSON.stringify(resources)
+        )
+    cycles.push(resources)
+  }
+  evidence.restarts = { rounds: 6, before: cycles[0], after: cycles.at(-1) }
+  assert.deepEqual(errors, [])
+  console.log(JSON.stringify(evidence, null, 2))
+} finally {
+  await browser.close()
+}

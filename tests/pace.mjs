@@ -59,11 +59,28 @@ async function keys(i) {
     if (i[k]) await page.keyboard.press(v)
 }
 try {
+  await page.addInitScript(() => {
+    let intervals = [], previous = 0
+    function measure(t) {
+      const battle = !document.hidden && document.querySelector('.story.battle') && !document.querySelector('.pavo-film:not([hidden])')
+      if (battle && previous) intervals.push(t - previous)
+      previous = battle ? t : 0
+      requestAnimationFrame(measure)
+    }
+    window.takeDuelIntervals = () => {
+      const finished = intervals
+      intervals = []
+      previous = 0
+      return finished
+    }
+    requestAnimationFrame(measure)
+  })
   await page.goto(process.env.PREVIEW_URL || 'http://127.0.0.1:4399/')
   await page.getByRole('button', { name: '点击踏入山门' }).click()
   const stages = []
   for (const stage of [1, 2, 3]) {
     await page.waitForFunction(() => window.__ZHANYUAN_DEBUG__.getState().phase === 'battle')
+    await page.evaluate(() => window.takeDuelIntervals())
     let state = await get(),
       started = performance.now(),
       clock = started,
@@ -103,6 +120,8 @@ try {
       JSON.stringify({ stage, hp: state.player.hp, phase: state.phase, clock: state.stats.clearTimeSec })
     )
     const median = (a) => a.sort((x, y) => x - y)[Math.floor(a.length / 2)]
+    const intervals = (await page.evaluate(() => window.takeDuelIntervals())).sort((a, b) => a - b)
+    assert.ok(intervals.length > 300)
     const result = {
       stage,
       wallSec: +wall.toFixed(2),
@@ -111,6 +130,9 @@ try {
       decisions: reactions,
       medianFPS: +median(fps).toFixed(2),
       typicalP95ms: +median(p95).toFixed(2),
+      measuredFrames: intervals.length,
+      battleP95ms: +intervals[Math.ceil(intervals.length * .95) - 1].toFixed(2),
+      medianFrameMs: +intervals[Math.floor(intervals.length / 2)].toFixed(2),
       ...(stage === 3 ? { moves: [...seen] } : {})
     }
     console.log(JSON.stringify(result))
@@ -138,6 +160,8 @@ try {
     const gl = document.querySelector('canvas').getContext('webgl2')
     return gl.getParameter(gl.getExtension('WEBGL_debug_renderer_info').UNMASKED_RENDERER_WEBGL)
   })
+  if (hardware.includes('Apple M5 Pro') && hardware.includes('Metal'))
+    for (const stage of stages) assert.ok(stage.battleP95ms <= 17.5, JSON.stringify(stage))
   const required = [
     'bgm_explore',
     'bgm_combat',

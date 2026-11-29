@@ -1,14 +1,15 @@
 import * as T from 'three'
 import { perilous } from './beats'
 import { metalBurst, skinContact, hitText } from './impact'
+import { BladeArts } from './blade-arts'
+import { Footfalls } from './footfalls'
 import type { Figure } from './figures'
 import { revenantWisp, spiritClock } from './equipment'
 import { groundY, randomStream } from './route'
 import { findAsset, texture, type AssetMap } from './library'
 import type { World, Effect } from './types'
 
-const TAU = Math.PI * 2,
-  up = new T.Vector3(0, 1, 0)
+const TAU = Math.PI * 2
 const vertex =
   'varying vec2 u;varying vec3 localP,viewN,viewRay;void main(){u=uv;localP=position;viewN=normalMatrix*normal;vec4 mv=modelViewMatrix*vec4(position,1.);viewRay=-mv.xyz;gl_Position=projectionMatrix*mv;}'
 const white = new T.DataTexture(new Uint8Array([139, 139, 139, 255]), 1, 1)
@@ -115,15 +116,6 @@ function flyingBlade() {
   return geo
 }
 const swordGeo = flyingBlade()
-const spellTypes = new Set([
-  'sword_judgment',
-  'meteor_cleave',
-  'wave_triple',
-  'phantom_clone',
-  'vortex_pull',
-  'frost_nova',
-  'releaseSeal'
-])
 const slashes = new Set(['slash', 'heavySlash', 'execute', 'enemySlash'])
 interface Visual {
   root: T.Group
@@ -135,19 +127,13 @@ interface Visual {
   swords?: T.InstancedMesh
   tails?: T.InstancedMesh
   seeds?: number[]
-  particles?: T.Points
   trail?: T.Mesh<T.BufferGeometry, T.ShaderMaterial>
-}
-function oriented(mesh: T.Object3D, x: number, z: number) {
-  const n = new T.Vector3(
-    groundY(x - 0.14, z) - groundY(x + 0.14, z),
-    0.28,
-    groundY(x, z - 0.14) - groundY(x, z + 0.14)
-  ).normalize()
-  mesh.quaternion.setFromUnitVectors(up, n)
 }
 export class Effects {
   root = new T.Group()
+  readonly arts = new BladeArts(swordGeo, arcGeo)
+  private footfalls = new Footfalls()
+  private used = new Set<number>()
   private active = new Map<number, Visual>()
   private drops = new Map<number, Visual>()
   private warnings = new Map<string, ReturnType<Effects['warning']>>()
@@ -159,6 +145,7 @@ export class Effects {
   private bag = new T.Vector2(-0.86, -0.76)
   private puffGeo = new T.BufferGeometry()
   constructor() {
+    this.root.add(this.arts.root, this.footfalls.root)
     const rd = randomStream(4791),
       xyz: number[] = []
     for (let i = 0; i < 22; i++) xyz.push((rd() - 0.5) * 0.7, rd() * 0.65, (rd() - 0.5) * 0.7)
@@ -178,6 +165,7 @@ export class Effects {
     )
   }
   clear() {
+    this.arts.clear()
     for (const pool of [this.active, this.drops]) {
       for (const x of pool.values()) this.release(x)
       pool.clear()
@@ -220,7 +208,7 @@ export class Effects {
     }
     if (e.type === 'executionSeal') {
       g.add(plane(e.size * 2, mat(glyph)))
-    } else if (e.type === 'bladeImpact' || (e.type === 'parry' && e.emphasis)) {
+    } else if (e.type === 'bladeImpact' || e.type === 'clash' || (e.type === 'parry' && e.emphasis)) {
       const burst = metalBurst(e)
       g.add(burst.mesh)
       v.mats.push(burst.mesh.material)
@@ -235,8 +223,10 @@ export class Effects {
       ring.renderOrder = 6
       g.add(ring)
       v.air = ring
-      v.label = hitText(e)
-      g.add(v.label)
+      if (e.type !== 'clash') {
+        v.label = hitText(e)
+        g.add(v.label)
+      }
       const ink = mat('', false)
       ink.vertexShader = `uniform float age;void main(){vec3 p=position*vec3(4.9,2.9,3.2)*age;
         p.x+=age*.72;p.y-=age*age*1.8;vec4 mv=modelViewMatrix*vec4(p,1.);
@@ -244,22 +234,22 @@ export class Effects {
       ink.fragmentShader =
         'uniform float age;void main(){float d=length(gl_PointCoord-.5);gl_FragColor=vec4(.071,.012,.018,(1.-smoothstep(.07,.5,d))*(1.-age)*.67);}'
       g.add(new T.Points(this.puffGeo, ink))
-      const skin = skinContact(e, figures)
+      const skin = e.type === 'clash' ? null : skinContact(e, figures)
       const point = skin?.point || new T.Vector3(e.x, groundY(e.x, e.z) + 1, e.z)
+      if (e.type === 'clash') {
+        const grip = figures.get(e.owner)?.gripMeasurement()
+        if (grip) point.fromArray(grip.grip).lerp(this.projected.fromArray(grip.tip), .53)
+      }
       v.contact = { point: point.toArray(), skinned: !!skin?.skinned, sparks: burst.count }
-    } else if (e.type === 'arc' || e.type === 'thrust') {
-      const link = e.type === 'arc'
-      const dx = (e.x2 ?? e.x) - e.x,
-        dz = (e.z2 ?? e.z) - e.z
-      const range = link ? Math.hypot(dx, dz) : Math.min(e.size, 2.65)
-      const lift = link ? groundY(e.x + dx, e.z + dz) - groundY(e.x, e.z) : 0.21
+    } else if (e.type === 'thrust') {
+      const range = Math.min(e.size, 2.65), lift = 0.21
       for (let strand = 0; strand < 2; strand++) {
         const knots = Array.from({ length: 7 }, (_, i) => {
           const k = i / 6,
             arch = Math.sin(k * Math.PI)
           return new T.Vector3(
-            arch * (link ? 0.092 : 0.064) * Math.sin(i * 1.7 + strand * 2),
-            1.04 + k * lift + arch * (link ? 0.13 : 0.047) * Math.cos(i * 1.8 + strand),
+            arch * 0.064 * Math.sin(i * 1.7 + strand * 2),
+            1.04 + k * lift + arch * 0.047 * Math.cos(i * 1.8 + strand),
             k * range
           )
         })
@@ -272,11 +262,12 @@ export class Effects {
       }
     } else if (slashes.has(e.type) || e.type === 'bladeWave') {
       if (e.cut !== undefined && e.type !== 'bladeWave') {
-        const wind = mat('', false)
+        const wind = mat('')
+        wind.uniforms.tint.value = new T.Color(e.type === 'heavySlash' ? 0xefb57c : 0xa4d6ed)
         wind.vertexShader =
-          'uniform float age;void main(){vec3 p=position*vec3(1.3+age*2.8,.18+age*.75,1.6+age*3.);p.z-=age*.51;vec4 mv=modelViewMatrix*vec4(p,1.);gl_PointSize=clamp(32./max(.8,-mv.z),1.,9.);gl_Position=projectionMatrix*mv;}'
+          'uniform float age;void main(){float a=position.x*5.9+age*1.65;float r=.71+position.z+.72*age;vec3 p=vec3(sin(a)*r,.76+position.y*.65+age*(.52+position.z),cos(a)*r);vec4 mv=modelViewMatrix*vec4(p,1.);gl_PointSize=clamp(22./max(.8,-mv.z),1.,5.);gl_Position=projectionMatrix*mv;}'
         wind.fragmentShader =
-          'uniform float age;void main(){gl_FragColor=vec4(.58,.62,.64,(1.-smoothstep(.05,.5,length(gl_PointCoord-.5)))*(1.-age)*.55);}'
+          'uniform float age;uniform vec3 tint;void main(){gl_FragColor=vec4(tint,(1.-smoothstep(.05,.5,length(gl_PointCoord-.5)))*(1.-age)*.69);}'
         g.add(new T.Points(this.puffGeo, wind))
       }
       const cut = e.cut ?? 1,
@@ -330,9 +321,9 @@ export class Effects {
         g.add(ghost.image)
         v.ghosts.push(ghost.mat)
       }
-    } else if (spellTypes.has(e.type) || e.type === 'judgmentBlades') {
+    } else if (e.type === 'releaseSeal' || e.type === 'judgmentBlades') {
       const radius = Math.min(e.size, 5.5)
-      if (e.type === 'sword_judgment' || e.type === 'judgmentBlades') g.add(plane(radius * 2, mat(glyph)))
+      if (e.type === 'judgmentBlades') g.add(plane(radius * 2, mat(glyph)))
       for (const [w, h] of [
         [0.13, 5],
         [0.46, 4.3],
@@ -375,24 +366,6 @@ export class Effects {
         fire.position.y = 1.3
         g.add(fire)
       }
-    } else if (e.type === 'footprint' || e.type === 'dodge') {
-      const print = plane(
-        e.type === 'dodge' ? 0.92 : 0.48,
-        mat(
-          `vec2 p=(u-.5)*vec2(3.2,1.65);float sole=length(p-vec2(0.,.105));float toe=length(p*vec2(1.08,1.3)+vec2(.05,.16));float f=(1.-smoothstep(.20,.40,min(sole,toe)))*(1.-age);gl_FragColor=vec4(.055,.084,.12,f*.62);`,
-          false
-        )
-      )
-      print.position.x = e.size > 0 ? 0.09 : -0.09
-      g.add(print)
-      const m = mat('')
-      m.vertexShader =
-        'uniform float age;void main(){vec3 p=position*(.22+age*6.);p.y+=sin(min(1.,age*5.)*3.14159)*.14;vec4 mv=modelViewMatrix*vec4(p,1.);gl_PointSize=clamp(12./max(1.,-mv.z),1.2,4.);gl_Position=projectionMatrix*mv;}'
-      m.fragmentShader =
-        'uniform float age;void main(){float f=(1.-smoothstep(.1,.5,length(gl_PointCoord-.5)))*(1.-smoothstep(.015,.22,age));gl_FragColor=vec4(.72,.84,.94,f*.68);}'
-      const pts = new T.Points(this.puffGeo, m)
-      g.add(pts)
-      v.particles = pts
     } else {
       // Snow scuffed by feet and short ink streaks mark contact on the stone.
       const scuff = plane(
@@ -425,13 +398,8 @@ export class Effects {
       g.add(new T.Points(this.puffGeo, sparks))
     }
     g.position.set(e.x, groundY(e.x, e.z) + 0.077, e.z)
-    if (e.type === 'footprint' || e.type === 'dodge') oriented(g, e.x, e.z)
     if (v.contact) g.position.fromArray(v.contact.point)
-    g.rotateY(
-      e.type === 'arc' && e.x2 !== undefined && e.z2 !== undefined
-        ? Math.atan2(e.x2 - e.x, e.z2 - e.z)
-        : e.angle
-    )
+    g.rotateY(e.angle)
     this.root.add(g)
     return v
   }
@@ -497,17 +465,24 @@ export class Effects {
     return { arc, glint }
   }
   update(s: World, t: number, cam: T.PerspectiveCamera, figures: Map<string, Figure>) {
-    const used = new Set<number>()
+    const used = this.used
+    used.clear()
+    this.arts.begin(s)
+    this.footfalls.begin()
     const showDamage = !document.getElementById('interface')?.classList.contains('review-hidden')
     this.airPulse.w = 0
     for (const e of s.effects) {
+      if (e.type === 'footprint' || e.type === 'dodge') {
+        this.footfalls.add(e, s.stage === 3)
+        continue
+      }
+      if (this.arts.draw(e, s)) continue
       if (
         (e.type === 'releaseSeal' && s.chapterRevision === 3) ||
-        e.type === 'thunder_chain' ||
         e.type === 'abyssGateOpen' ||
+        e.type === 'earthStrike' ||
         /^b[12]_/.test(e.type) ||
-        e.type === 'ripple' ||
-        (e.type === 'arc' && e.x2 === undefined)
+        e.type === 'ripple'
       )
         continue
       let v = this.active.get(e.id)
@@ -541,8 +516,12 @@ export class Effects {
         const x = e.x + Math.sin(e.angle) * d,
           z = e.z + Math.cos(e.angle) * d
         v.root.position.set(x, groundY(x, z) + 0.075, z)
+        if (age < .44 && this.airPulse.w < .18) {
+          const depth = -this.projected.copy(v.root.position).applyMatrix4(cam.matrixWorldInverse).z
+          const uv = this.projected.copy(v.root.position).project(cam)
+          this.airPulse.set(uv.x * .5 + .5, uv.y * .5 + .5, .57 / Math.max(1, depth), .18 * (1 - age / .44))
+        }
       }
-      if (v.particles) v.particles.visible = age < 0.22
       if (v.swords && v.tails) {
         for (let i = 0; i < v.swords.count; i++) {
           const a = (i * TAU) / 12 + 0.27,
@@ -566,6 +545,8 @@ export class Effects {
         v.swords.instanceMatrix.needsUpdate = v.tails.instanceMatrix.needsUpdate = true
       }
     }
+    this.arts.end()
+    this.footfalls.end()
     for (const [id, v] of this.active)
       if (!used.has(id)) {
         this.release(v)

@@ -264,26 +264,33 @@ try {
     const labels = await page.locator('.techniques .skill-label').evaluateAll((els) =>
       els.map((el) => {
         const box = el.getBoundingClientRect(),
-          button = el.closest('button')
+          button = el.closest('button'),
+          key = button.querySelector('kbd').getBoundingClientRect()
         return {
           short: el.textContent,
           title: button.title,
           accessible: button.getAttribute('aria-label'),
           left: box.left,
           right: box.right,
+          keyLeft: key.left,
+          keyRight: key.right,
+          keyGap: box.top - key.bottom,
+          bottom: box.bottom,
           clipped: el.scrollWidth > el.clientWidth
         }
       })
     )
     const gaps = labels.slice(1).map((v, i) => v.left - labels[i].right)
     assert.ok(Math.min(...gaps) >= 6 && labels.every((v) => !v.clipped), JSON.stringify({ w, labels, gaps }))
+    const keyGaps = labels.slice(1).map((v, i) => v.keyLeft - labels[i].keyRight)
+    assert.ok(Math.min(...keyGaps) >= 6 && labels.every((v) => v.keyGap >= 6 && v.bottom <= h), JSON.stringify({ w, labels, keyGaps }))
     const forged = labels.slice(4, 6)
     assert.ok(
       forged.every(
         (v, i) => [...v.short].length === 4 && v.title.includes(hudSouls[i].name) && v.accessible === v.title
       )
     )
-    evidence.labels[w + 'x' + h] = { gaps, minGap: Math.min(...gaps), forged }
+    evidence.labels[w + 'x' + h] = { gaps, minGap: Math.min(...gaps), minKeyGap: Math.min(...keyGaps, ...labels.map((v) => v.keyGap)), forged }
     for (const [world, verdict] of [
       [base, firstJudge],
       [kin, nextJudge]

@@ -95,9 +95,10 @@ const format = (sec: number) =>
 const controls = [
   ['W A S D', '移动'],
   ['左键 / J', '三段连斩 · 弹反后处决'],
-  ['长按左键 / U', '蓄力重劈'],
+  ['长按左键 / U', '按住 0.26 秒自动重劈'],
   ['右键 / K', '架刀 · 起手 0.24 秒弹反'],
-  ['空格 / Shift', '闪避 · 可取消出刀'],
+  ['空格 / Shift', '闪避 · 收身后 0.38 秒内轻击追斩'],
+  ['中键 / Tab', '锁敌或解锁 · 滚轮切换对手'],
   ['Q / F', '第一、第二铭刻刀魂'],
   ['V', '镇魂刀阵 · 消耗八成魂力'],
   ['E / R', '饮用灵丹 · 回复四十五点气血'],
@@ -118,6 +119,7 @@ export class UI {
   private stage = document.createElement('div')
   private panel = document.createElement('div')
   private hud = document.createElement('div')
+  private phaseBanner = document.createElement('div')
   private tools = document.createElement('div')
   private probe = document.createElement('pre')
   private dialog = document.createElement('dialog')
@@ -159,7 +161,10 @@ export class UI {
     this.hud.className = 'hud'
     this.probe.className = 'probe'
     this.probe.hidden = true
-    layer.append(this.stage, this.tools, this.hud, this.panel, this.probe, this.dialog)
+    this.phaseBanner.className = 'phase-challenge'
+    this.phaseBanner.hidden = true
+    this.phaseBanner.innerHTML = '<span>萧断岳 · 断刃二式：</span><strong>焚渊裂岳</strong>'
+    layer.append(this.stage, this.tools, this.hud, this.panel, this.phaseBanner, this.probe, this.dialog)
     this.tools.innerHTML = `<span class="ai-status" aria-live="polite"></span><button data-act="mute" class="icon-btn"></button><button data-act="help" class="icon-btn" aria-label="招式谱与暂停" title="招式谱与暂停 (Esc)">${icon('help')}</button>`
     this.soundIcon()
     this.dialog.innerHTML = `<div class="book"><button data-act="help" class="close icon-btn" aria-label="关闭招式谱">${icon('close')}</button><div class="chapter">断刃关武备录</div><h2>招式谱</h2><div class="moves">${controls.map(([a, b]) => `<div>${key(a)}<span>${b}</span></div>`).join('')}</div><button class="primary" data-act="help">返回关内 ${icon('arrow')}</button></div>`
@@ -196,7 +201,7 @@ export class UI {
     })
     layer.addEventListener('pointerdown', (e) => {
       const el = (e.target as Element).closest<HTMLElement>('[data-hold]')
-      if (!el) return
+      if (!el || e.button !== 0) return
       e.preventDefault()
       el.setPointerCapture(e.pointerId)
       hooks.hold(el.dataset.hold!, true)
@@ -281,6 +286,14 @@ export class UI {
     this.tools.hidden = this.review
     this.panel.hidden = this.review
     this.hud.hidden = this.review
+    const awaken = s.phase === 'battle' && s.stage === 3 && s.enemies[0]?.mode === 'awaken'
+    this.phaseBanner.hidden = !awaken
+    if (awaken) {
+      const age = s.enemies[0].age
+      this.phaseBanner.style.setProperty('--ink', String(Math.min(1, age / 12, Math.max(0, (84 - age) / 22))))
+      this.phaseBanner.style.setProperty('--sweep', Math.max(0, 1 - age / 15) * 13 + '%')
+      this.phaseBanner.style.setProperty('--wash', Math.min(130, Math.max(0, age - 57) * 5) + '%')
+    }
     const cinematic =
       s.phase === 'bridgeIntro' ||
       s.phase === 'bridgeYield' ||
@@ -334,16 +347,16 @@ export class UI {
     if (s.phase !== 'battle') return
     const p = s.player,
       live = s.enemies.filter((e) => e.hp > 0),
-      foe = live.find((e) => e.id === s.token) || live[0]
+      foe = live.find((e) => e.id === s.focusId) || live.find((e) => e.id === s.token) || live[0]
     if (!this.hud.querySelector('#hp')) {
       const btn = (id: string, key: string, label: string, action: string) =>
         `<button class="ability ${id === 'gourd' ? 'flask-slot' : ''}" data-hold="${action}" aria-label="${label}（${key}）" title="${label}（${key}）" style="--image:url('${esc(this.art['icon_' + id] || '')}')"><i></i><em></em><kbd>${key}</kbd><small class="skill-label">${label}</small></button>`
       this.hud.innerHTML = `<div class="hud-shade"></div><div class="vitals"><div><div class="nameplate">关门弟子 <small id="hpnum"></small></div><div class="bar health"><i id="loss"></i><i id="hp"></i></div><div class="bar posture"><i id="post"></i></div></div></div>
         <div class="stage-id"><span id="chapter-id"></span><b id="weather"></b><small id="remaining"></small></div>
         <div class="brother-hud" hidden>${['elder', 'swift'].map((k) => `<div><span id="name-${k}"></span><div class="bar enemy"><i id="hp-${k}"></i></div><div class="bar brother-posture"><i id="post-${k}"></i></div><small id="yield-${k}" hidden>败退</small></div>`).join('')}</div>
-        <div class="enemy-hud"><span id="enemyname"></span><div class="bar enemy"><i id="enemyhp"></i></div></div>
+        <div class="enemy-hud"><span id="enemyname"></span><div class="bar enemy"><i id="enemyhp"></i></div><div class="bar brother-posture"><i id="enemypost"></i></div></div>
         <div id="notice" class="notice"></div><div class="satchel">${btn('gourd', 'E', '灵丹', 'drink')}<div><b id="flasks"></b><small id="gems"></small></div></div>
-        <div class="techniques">${btn('slash', 'J', '连斩', 'light')}${btn('heavy', 'U', '重劈', 'heavy')}${btn('parry', 'K', '架刀', 'guard')}${btn('dodge', '空格', '闪避', 'dodge')}<span class="divider"></span>${btn('soul1', 'Q', '刀魂一', 'q')}${btn('soul2', 'F', '刀魂二', 'e')}${btn('ult', 'V', '刀阵', 'ult')}</div>
+        <div class="techniques">${btn('slash', '左键/J', '连斩', 'light')}${btn('heavy', '长按/U', '重劈', 'heavy')}${btn('parry', '右键/K', '架刀', 'guard')}${btn('dodge', '空格/⇧', '闪避', 'dodge')}<span class="divider"></span>${btn('soul1', 'Q', '刀魂一', 'q')}${btn('soul2', 'F', '刀魂二', 'e')}${btn('ult', 'V', '刀阵', 'ult')}</div>
         <div class="touch-layout"><div class="touch-pad">${[
           ['↑', 'up'],
           ['←', 'left'],
@@ -365,7 +378,8 @@ export class UI {
             : foe?.mode === 'cast'
               ? '冥火聚形　·　出刀斩破'
               : ''
-    const msg = s.noticeTime > 0 ? s.notice : warn
+    const rescue = s.brothers && s.enemies.find((e) => e.mode === 'cover')
+    const msg = rescue ? '镇岳横刀　·　护师弟' : s.noticeTime > 0 ? s.notice : warn
     const sigHud = [
       s.stage,
       Math.ceil(p.hp),
@@ -373,7 +387,8 @@ export class UI {
       Math.floor(s.energy),
       foe?.id,
       foe?.hp,
-      ...(s.brothers ? s.enemies.map((x) => x.hp) : []),
+      foe?.posture,
+      ...(s.brothers ? s.enemies.map((x) => x.hp + '/' + x.posture) : []),
       ...s.souls.map((soul) => soul.name),
       s.flasks,
       s.gems,
@@ -414,6 +429,7 @@ export class UI {
     if (s.brothers) el('remaining').textContent = live.length ? '同门拦路' : '师兄已让道'
     el('enemyname').textContent = foe ? (foe.kind === 'sentinel' ? sentinelName(foe.id) : foes[foe.kind]) : ''
     bar('enemyhp', foe ? foe.hp / foe.maxHp : 0)
+    bar('enemypost', foe ? foe.posture / foe.maxPosture : 0)
     el('notice').textContent = msg
     el('flasks').textContent = '灵丹　' + s.flasks
     el('gems').textContent = '魂玉　' + s.gems

@@ -27,6 +27,7 @@ export class AudioDirector {
   private music: GainNode | null = null
   private voice: GainNode | null = null
   private samples = new Map<string, Promise<AudioBuffer>>()
+  private thunder: AudioBuffer | null = null
   private bank: Record<string, string[]> = {}
   private tracks: Record<string, string> = {}
   private loops = new Map<string, Loop>()
@@ -133,6 +134,15 @@ export class AudioDirector {
       this.effects.gain.value = 0.86
       this.music.gain.value = 0.86 / 3
       this.voice.gain.value = 1
+      this.thunder = this.ctx.createBuffer(1, Math.floor(this.ctx.sampleRate * .94), this.ctx.sampleRate)
+      const noise = this.thunder.getChannelData(0)
+      let low = 0
+      for (let i = 0; i < noise.length; i++) {
+        const t = i / this.ctx.sampleRate
+        low += (Math.random() * 2 - 1 - low) * .027
+        const roll = Math.exp(-t * 5.9) + .38 * Math.exp(-Math.abs(t - .23) * 14)
+        noise[i] = roll * (low * 2.3 + .21 * Math.sin(t * 297 - t * t * 81)) * Math.min(1, t * 100)
+      }
       void this.loadTask.then(() => {
         for (const url of new Set(
           Object.entries(this.bank)
@@ -235,6 +245,29 @@ export class AudioDirector {
     }
   }
   private event(e: Effect) {
+    if (e.type === 'ignition' && this.ctx && this.thunder && this.effects) {
+      const rumble = this.ctx.createBufferSource()
+      rumble.buffer = this.thunder
+      rumble.connect(this.effects)
+      rumble.onended = () => rumble.disconnect()
+      rumble.start()
+      this.heard.sfx.add('awakeningThunder')
+    }
+    if (e.type === 'perfectDodge' && this.ctx && this.effects) {
+      const ctx = this.ctx, oscillator = ctx.createOscillator(), gain = ctx.createGain()
+      oscillator.type = 'sine'
+      oscillator.frequency.setValueAtTime(1380, ctx.currentTime)
+      oscillator.frequency.exponentialRampToValueAtTime(590, ctx.currentTime + 0.20)
+      gain.gain.setValueAtTime(0.001, ctx.currentTime)
+      gain.gain.exponentialRampToValueAtTime(0.105, ctx.currentTime + 0.025)
+      gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.24)
+      oscillator.connect(gain).connect(this.effects)
+      oscillator.onended = () => { oscillator.disconnect(); gain.disconnect() }
+      oscillator.start()
+      oscillator.stop(ctx.currentTime + 0.25)
+      this.heard.sfx.add('perfectDodge')
+      return
+    }
     if (e.type in brotherLines) {
       const id = e.type === 'b1_defeated' ? 'b1_down' : e.type === 'b2_defeated' ? 'b2_down' : e.type
       void this.say([this.voices[id] ? id : e.type])
@@ -262,12 +295,14 @@ export class AudioDirector {
           bladeImpact: 'hit',
           parry: 'parry',
           shield: 'parry',
+          clash: 'parry',
           execute: 'parry',
           lootLanded: 'drop',
           pickup: 'drop',
           drink: 'drink',
           footprint: 'step',
           ignition: 'magic',
+          earthStrike: 'magic',
           sword_judgment: 'magic',
           thrust: 'swing',
           wound: 'hit'
@@ -309,6 +344,7 @@ export class AudioDirector {
       if (version !== this.queueVersion) return
       const role = document.createElement('small')
       role.textContent = line.role
+      this.subtitle.dataset.brother = String(/^b[12]_/.test(id))
       this.subtitle.replaceChildren(role, document.createTextNode(line.text))
       this.subtitle.classList.add('on')
       if (!b) {

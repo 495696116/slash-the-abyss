@@ -214,8 +214,9 @@ export class AssetRegistry {
     f.leftHand = model.getObjectByName('LeftHand') || null
     model.traverse((o) => {
       if (o instanceof T.Mesh) {
+        o.layers.enable(1)
         const apply = (m: T.Material) => {
-          const copy = coatMaterial(m, f.flash, f.strikeSide)
+          const copy = coatMaterial(m, f.flash, f.strikeSide, f.frost)
           if (!native && body !== char && copy instanceof T.MeshStandardMaterial)
             copy.color.multiply(new T.Color(f.kind === 'elder' ? 0xe5ba86 : 0x8fbebd))
           return copy
@@ -240,6 +241,7 @@ export class AssetRegistry {
           mats: T.MeshStandardMaterial[] = []
         copy.traverse((o) => {
           if (o instanceof T.Mesh && o.material instanceof T.MeshStandardMaterial) {
+            o.layers.enable(1)
             o.material = bladeMaterial(o.material, wid !== 'W02')
             mats.push(o.material)
           }

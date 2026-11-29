@@ -1,5 +1,6 @@
 import type { Actor } from './types'
 export const strikes = {
+  counter: { frames: 24, impact: 6, slideStart: 0, clipImpact: 0.48 },
   right: { frames: 27, impact: 9, slideStart: 3, clipImpact: 0.43 },
   left: { frames: 29, impact: 9, slideStart: 3, clipImpact: 0.44 },
   triple: { frames: 35, impact: 11, slideStart: 2, clipImpact: 0.51 },
@@ -7,6 +8,7 @@ export const strikes = {
   judgment: { frames: 35, impact: 6, slideStart: 0, clipImpact: 0.49 }
 }
 export function strikeBeat(a: Actor) {
+  if (a.mode === 'counter') return strikes.counter
   return a.mode === 'heavy'
     ? strikes.heavy
     : a.mode === 'execute'

@@ -153,6 +153,8 @@ async function fight(until) {
       if (goal === 'masterWindup' && s.stage === 3 && s.master.mode === 'windup') {
         return { met: true, frame: s.frame, feint: s.master.feint, ticks: s.master.duration }
       }
+      if (goal === 'forgedWave' && s.effects.some((e) => e.type === 'wave_triple' && e.age >= 17 && e.age < 24))
+        return { met: true, frame: s.frame }
       if (
         goal === 'masterCut' &&
         s.stage === 3 &&
@@ -325,7 +327,11 @@ try {
   )
   assert.ok(cut.victim.stop > 0)
   await verifyGrips('studentSlash')
-  await shot('03-斩渊刀交锋-墨弧锻火', 'combat', false)
+  // Photograph the player's actual V cast, then resume the same duel at the contact frame.
+  const cutReplay = await page.evaluate(() => window.__ZHANYUAN_DEBUG__.exportReplayBundle())
+  assert.ok((await step(53, { ult: true })).effects.some((e) => e.type === 'sword_judgment'))
+  await shot('03-斩渊刀交锋-墨弧锻火', 'spell', false)
+  await page.evaluate((b) => window.__ZHANYUAN_DEBUG__.loadReplayBundle(b), cutReplay)
   await fight('interlude')
   await forge(1)
   await step(32)
@@ -345,7 +351,10 @@ try {
     shrink: liveBridge.ai.law.arenaShrinkLightning
   }
   await verifyGrips('bridgeDuel', ['elder', 'swift'])
-  await shot('06-断桥合击-镇岳与惊鸿', 'bridge', true)
+  const bridgeReplay = await page.evaluate(() => window.__ZHANYUAN_DEBUG__.exportReplayBundle())
+  await fight('forgedWave')
+  await shot('06-断桥合击-镇岳与惊鸿', 'spell', true)
+  await page.evaluate((b) => window.__ZHANYUAN_DEBUG__.loadReplayBundle(b), bridgeReplay)
   checks.push(await page.evaluate(() => window.__ZHANYUAN_DEBUG__.scanWalkableGrid(2)))
   await fight('salute')
   const stances = await page.evaluate(() => {
@@ -414,9 +423,9 @@ try {
   assert.equal((await state()).master.hp, (await state()).master.maxHp / 2)
   await step(48 - (await state()).master.age, {})
   await verifyGrips('stageThreeDuel')
+  await shot('08-暴雨镇渊殿-断刃二式', 'duel', false)
   const bossClash = await fight('bossParry')
   await verifyGrips('rainParry')
-  await shot('08-暴雨镇渊殿-断刃二式', 'duel', false)
   await fight('ending')
   await step(215)
   await page.evaluate(() => window.__ZHANYUAN_DEBUG__.renderFrame())

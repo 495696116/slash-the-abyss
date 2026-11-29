@@ -7,12 +7,14 @@ import { scanWalkableGrid } from './arena'
 import { cameraPresets, View } from './view'
 import { UI } from './ui'
 import { AudioDirector } from './sound'
+import { HighlightClock } from './highlight'
 import { scanRoute, roadWidth, centerX, groundY, archColumns, bridgeNorth } from './route'
 import { copy, type Input, type Replay, type Soul, type Stage, type Verdict, type World } from './types'
 import { localJudge, localSoul, cleanStats } from '../shared/rules.mjs'
 
 let canvas = document.querySelector<HTMLCanvasElement>('#world')!
 const combat = new Combat(),
+  highlight = new HighlightClock(),
   sound = new AudioDirector()
 const films = new CutsceneManager(
   (active) => {
@@ -48,12 +50,14 @@ let edges: Input = {},
 let mouseDown = -1,
   charged = false,
   mouseGuard = false,
-  parryPressedLatch = false,
+  parryPressedLatch = 0,
   manual = false,
   snap = true,
   epoch = 0,
   judgeKey = '',
   forgeSequence = 0
+const chargeMs = 260
+let mouseAttack = false, wheelTime = -Infinity
 let soundPaused = false
 let lastTs = 0,
   acc = 0,
@@ -73,7 +77,10 @@ function clearInput() {
   mouseDown = -1
   charged = false
   mouseGuard = false
-  parryPressedLatch = false
+  mouseAttack = false
+  wheelTime = -Infinity
+  view?.look(0)
+  parryPressedLatch = 0
   aim = {}
 }
 function oracle<T>(route: string, payload: unknown, fallback: T): Promise<T> {
@@ -179,6 +186,7 @@ function start() {
   }
 }
 function newRun() {
+  highlight.reset()
   films.reset()
   sound.reset()
   epoch++
@@ -216,7 +224,7 @@ const ui = new UI({
   hold: (act, down) => {
     sound.unlock()
     if (down) {
-      if (act === 'guard' && !touch.has(act)) parryPressedLatch = true
+      if (act === 'guard' && !touch.has(act)) parryPressedLatch++
       touch.add(act)
       if (['light', 'heavy', 'dodge', 'q', 'e', 'drink', 'ult'].includes(act))
         edges = { ...edges, [act]: true }
@@ -255,7 +263,7 @@ window.addEventListener('keydown', (e) => {
     return
   }
   const target = e.target as HTMLElement
-  if (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA') return
+  if (target.closest('input, textarea, select, [contenteditable=true]')) return
   if (e.code === 'F3') {
     e.preventDefault()
     if (!e.repeat) {
@@ -295,14 +303,16 @@ window.addEventListener('keydown', (e) => {
     'KeyE',
     'KeyF',
     'KeyR',
-    'KeyV'
+    'KeyV',
+    'Tab'
   ]
   if (!allowed.includes(e.code) || combat.state.phase !== 'battle') return
   e.preventDefault()
   sound.unlock()
-  if (e.code === 'KeyK' && !held.has(e.code) && !e.repeat) parryPressedLatch = true
+  if (e.code === 'KeyK' && !held.has(e.code) && !e.repeat) parryPressedLatch++
   held.add(e.code)
   if (e.repeat) return
+  if (e.code === 'Tab') edges.focus = 'toggle'
   if (e.code === 'KeyJ') edges.light = true
   if (e.code === 'KeyU') edges.heavy = true
   if (['Space', 'ShiftLeft', 'ShiftRight'].includes(e.code)) edges.dodge = true
@@ -318,56 +328,87 @@ document.addEventListener('visibilitychange', () => {
   acc = 0
   clearInput()
 })
-canvas.addEventListener('contextmenu', (e) => e.preventDefault())
-canvas.addEventListener('pointerdown', (e) => {
-  if (combat.state.phase !== 'battle' || ui.paused) return
+function battleSurface() {
+  const s = combat.state
+  return s.phase === 'battle' && !ui.paused && !films.playing && s.enemies[0]?.mode !== 'awaken'
+}
+canvas.addEventListener('contextmenu', (e) => {
+  if (battleSurface()) e.preventDefault()
+})
+function pressMouse(e: MouseEvent) {
+  if (!battleSurface()) return
   sound.unlock()
   aim = view?.aim(e.clientX, e.clientY) || {}
-  canvas.setPointerCapture(e.pointerId)
+  e.preventDefault()
+  if (e.button === 1) edges.focus = 'toggle'
   if (e.button === 2) {
-    if (!mouseGuard) parryPressedLatch = true
+    if (!mouseGuard) parryPressedLatch++
     mouseGuard = true
     e.preventDefault()
     return
   }
-  if (e.button === 0) {
+  if (e.button === 0 && mouseDown < 0) {
     mouseDown = performance.now()
     charged = false
-    edges.light = true
   }
+}
+// Mouse events report independent button transitions even while another button is held.
+canvas.addEventListener('mousedown', pressMouse)
+canvas.addEventListener('pointerdown', (e) => {
+  if (e.pointerType === 'mouse' || !battleSurface()) return
+  canvas.setPointerCapture(e.pointerId)
+  pressMouse(e)
 })
 canvas.addEventListener('pointermove', (e) => {
-  if (e.pointerType === 'mouse' && combat.state.phase === 'battle')
+  if (e.pointerType === 'mouse' && battleSurface()) {
     aim = view?.aim(e.clientX, e.clientY) || {}
+    const bounds = canvas.getBoundingClientRect()
+    view?.look(2 * (e.clientX - bounds.left) / bounds.width - 1)
+  }
 })
-canvas.addEventListener('pointerup', (e) => {
+canvas.addEventListener('pointerleave', () => view?.look(0))
+canvas.addEventListener('wheel', (e) => {
+  if (!battleSurface() || !e.deltaY || e.ctrlKey) return
+  e.preventDefault()
+  const now = performance.now()
+  if (now - wheelTime > 140) edges.focus = e.deltaY > 0 ? 'next' : 'previous'
+  wheelTime = now
+}, { passive: false })
+function releaseMouse(e: MouseEvent) {
   if (e.button === 2) mouseGuard = false
   if (e.button === 0 && mouseDown >= 0) {
-    if (!charged) {
-      if (performance.now() - mouseDown >= 300) edges.heavy = true
+    if (!charged && battleSurface()) {
+      if (performance.now() - mouseDown >= chargeMs) edges.heavy = true
+      else edges.light = true
+      mouseAttack = true
     }
     mouseDown = -1
     charged = false
   }
-})
+}
+window.addEventListener('mouseup', releaseMouse)
+canvas.addEventListener('pointerup', (e) => { if (e.pointerType !== 'mouse') releaseMouse(e) })
 canvas.addEventListener('pointercancel', clearInput)
 function input(): Input {
-  if (mouseDown >= 0 && !charged && performance.now() - mouseDown >= 300) {
+  if (mouseDown >= 0 && !charged && performance.now() - mouseDown >= chargeMs) {
     edges.heavy = true
+    mouseAttack = true
     charged = true
   }
   const any = (...keys: string[]) => keys.some((k) => held.has(k) || touch.has(k))
   const x = Number(any('KeyD', 'ArrowRight', 'right')) - Number(any('KeyA', 'ArrowLeft', 'left')),
     z = Number(any('KeyS', 'ArrowDown', 'down')) - Number(any('KeyW', 'ArrowUp', 'up'))
+  const movement = view?.movement(x, z) || { x, z }
   const i = {
     ...edges,
     ...(parryPressedLatch ? { parryPressed: true } : {}),
-    ...(x ? { x } : {}),
-    ...(z ? { z } : {}),
+    ...(movement.x ? { x: movement.x } : {}),
+    ...(movement.z ? { z: movement.z } : {}),
     ...(mouseGuard || any('KeyK', 'guard') ? { guard: true } : {})
   }
-  parryPressedLatch = false
-  if (i.light || i.heavy || i.guard || i.parryPressed) Object.assign(i, aim)
+  if (parryPressedLatch) parryPressedLatch--
+  if (mouseAttack || mouseGuard) Object.assign(i, aim)
+  mouseAttack = false
   edges = {}
   return i
 }
@@ -425,7 +466,8 @@ function flatDraw(s: World) {
 function render() {
   const s = combat.state,
     t = manual ? s.frame / 60 : playedTime
-  if (view) view.draw(s, t, snap)
+  if (manual) highlight.update(s, 0, true)
+  if (view) view.draw(s, t, snap, highlight.strength)
   else flatDraw(s)
   snap = false
 }
@@ -454,20 +496,23 @@ function loop(ts: number) {
   }
   if (ui.paused !== soundPaused) {
     soundPaused = ui.paused
+    clearInput()
     sound.pause(soundPaused)
   }
-  if (!manual)
+  const dt = Math.min(0.1, ms / 1000)
+  if (!manual && !ui.paused && !films.playing) highlight.update(combat.state, dt, false)
+  if (!manual && !highlight.finalBlow)
     films.observe(combat.state.phase, () => {
       sound.coveredScene(combat.state.phase)
       submit({ command: 'filmEnd' })
     })
   if (!manual && !ui.paused && !films.playing) {
-    const dt = Math.min(0.1, ms / 1000)
-    acc += dt
-    playedTime += dt
+    acc += dt * highlight.scale
+    playedTime += dt * highlight.scale
     while (acc >= 1 / 60) {
-      lastInput = combat.state.phase === 'battle' ? input() : {}
+      lastInput = battleSurface() ? input() : {}
       combat.advance(1, lastInput)
+      if (!battleSurface() && (mouseDown >= 0 || mouseGuard || held.size || touch.size)) clearInput()
       acc -= 1 / 60
     }
   } else acc = 0
@@ -487,6 +532,8 @@ function state() {
     fps: frameStats.fps,
     frameTime: copy(frameStats),
     renderer: view ? 'WebGL2' : 'Canvas2D',
+    timeScale: highlight.scale,
+    camera: view?.cameraEvidence(),
     assets: view ? { ...view.registry.status } : {},
     assetDetails: view?.assetDetails() || {},
     ready: (view?.ready ?? true) && presentationLoaded,
@@ -514,6 +561,7 @@ const api = {
   measureBridgeStances: () => view?.measureBridgeStances(),
   measureHands: () => view?.measureHands(),
   reset: (opts: { seed?: number; stage?: Stage; initialState?: Partial<World> } = {}) => {
+    highlight.reset()
     epoch++
     judgeKey = ''
     forgeSequence++
@@ -538,6 +586,7 @@ const api = {
   },
   exportReplayBundle: () => combat.export(),
   loadReplayBundle: (bundle: Replay) => {
+    highlight.reset()
     epoch++
     judgeKey = ''
     forgeSequence++

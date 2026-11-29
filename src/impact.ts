@@ -54,18 +54,20 @@ export function skinContact(effect: Effect, figures: Map<string, Figure>) {
   return { point: Number.isFinite(best) ? point : expected, skinned: Number.isFinite(best) }
 }
 
-export function coatMaterial(mat: T.Material, flash: { value: number }, side: { value: T.Vector3 }) {
+export function coatMaterial(mat: T.Material, flash: { value: number }, side: { value: T.Vector3 }, frost: { value: number }) {
   if (!(mat instanceof T.MeshStandardMaterial)) return mat
   const copy = mat.clone()
   copy.onBeforeCompile = (sh) => {
     sh.uniforms.strikeFlash = flash
     sh.uniforms.strikeSide = side
+    sh.uniforms.frostSheen = frost
     sh.fragmentShader =
-      'uniform float strikeFlash; uniform vec3 strikeSide;\n' +
+      'uniform float strikeFlash,frostSheen; uniform vec3 strikeSide;\n' +
       sh.fragmentShader.replace(
         '#include <opaque_fragment>',
         `float rim=pow(1.-abs(dot(normalize(normal),normalize(vViewPosition))),3.4);
       float litSide=max(dot(normalize(normal),normalize(mat3(viewMatrix)*strikeSide)),0.);
+      outgoingLight=mix(outgoingLight,outgoingLight*vec3(.65,.89,1.05)+vec3(.11,.43,.69)*(.10+rim),frostSheen);
       outgoingLight+=strikeFlash*(vec3(1.5,.76,.24)*rim*(.27+.73*litSide)
         +vec3(.40,.17,.035)*pow(litSide,5.)*(.16+.84*diffuseColor.rgb));
       #include <opaque_fragment>`
@@ -150,7 +152,28 @@ export function metalBurst(effect: Effect) {
   mesh.name = 'metalSparks'
   return { mesh, count }
 }
-const glyphMaps = new Map<string, T.CanvasTexture>()
+const glyphs = '0123456789一闪破势弹反！ '
+function glyphAtlas() {
+  const cv = document.createElement('canvas')
+  cv.width = 512
+  cv.height = 192
+  const c = cv.getContext('2d')!
+  c.font = 'italic 700 49px "Kaiti SC","STKaiti",Georgia,serif'
+  c.textAlign = 'center'
+  c.textBaseline = 'middle'
+  c.strokeStyle = '#32201a'
+  c.fillStyle = '#ffe6ba'
+  c.lineWidth = 3
+  for (let i = 0; i < glyphs.length; i++) {
+    const x = (i % 8) * 64 + 30, y = Math.floor(i / 8) * 64 + 32
+    c.strokeText(glyphs[i], x, y)
+    c.fillText(glyphs[i], x, y)
+  }
+  const map = new T.CanvasTexture(cv)
+  map.colorSpace = T.SRGBColorSpace
+  return map
+}
+const numbersAndSeals = glyphAtlas()
 export function hitText(e: Effect) {
   const text =
     e.emphasis === 'execute'
@@ -160,28 +183,21 @@ export function hitText(e: Effect) {
         : e.emphasis === 'parry'
           ? '弹反！'
           : ''
-  const label = text ? text + (e.damage ? '  ' + e.damage : '') : String(e.damage)
-  let map = glyphMaps.get(label)
-  if (!map) {
-    const cv = document.createElement('canvas')
-    cv.width = 384
-    cv.height = 128
-    const c = cv.getContext('2d')!
-    c.font = 'italic 700 68px "Kaiti SC","STKaiti",Georgia,serif'
-    c.textAlign = 'center'
-    c.textBaseline = 'middle'
-    c.strokeStyle = '#32201a'
-    c.lineWidth = 5
-    c.strokeText(label, 192, 62)
-    c.fillStyle = text ? '#ffe0a5' : '#ffedd1'
-    c.fillText(label, 192, 62)
-    map = new T.CanvasTexture(cv)
-    map.colorSpace = T.SRGBColorSpace
-    glyphMaps.set(label, map)
+  const label = (text + (e.damage ? String(e.damage) : '')).slice(0, 10)
+  const cells = new Float32Array(10)
+  for (let i = 0; i < label.length; i++) cells[i] = glyphs.indexOf(label[i])
+  const m = new T.SpriteMaterial({ map: numbersAndSeals, transparent: true, depthWrite: false, toneMapped: false })
+  m.onBeforeCompile = (sh) => {
+    sh.uniforms.cells = { value: cells }
+    sh.uniforms.letters = { value: label.length }
+    sh.fragmentShader = 'uniform float cells[10],letters;\n' + sh.fragmentShader.replace('#include <map_fragment>',
+      `float cursor=clamp(vMapUv.x,0.,.99999)*letters;float cell=cells[int(floor(cursor))];
+       vec2 atlasUV=(vec2(mod(cell,8.),2.-floor(cell/8.))+vec2(fract(cursor),vMapUv.y))/vec2(8.,3.);
+       diffuseColor*=texture2D(map,atlasUV);`)
   }
-  const m = new T.SpriteMaterial({ map, transparent: true, depthWrite: false, toneMapped: false })
+  m.customProgramCacheKey = () => 'duel-glyph-atlas'
   const sprite = new T.Sprite(m)
-  sprite.scale.set(text ? 1.39 : 0.87, text ? 0.46 : 0.29, 1)
+  sprite.scale.set(label.length * (text ? .235 : .16), text ? .35 : .26, 1)
   sprite.renderOrder = 10
   return sprite
 }

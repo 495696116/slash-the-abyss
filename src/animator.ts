@@ -107,6 +107,7 @@ export class CharacterAnimator {
           idle: a.stride > 0.08 ? 'run' : a.stride > 0.01 ? 'walk' : 'idle',
           light: a.combo === 3 ? 'triple' : a.combo === 2 ? 'left' : 'right',
           heavy: 'heavy',
+          counter: 'left',
           execute: 'judgment',
           guard: 'guard',
           dodge: 'roll',
@@ -157,11 +158,17 @@ export class CharacterAnimator {
       const dur = act.getClip().duration,
         length = a.mode === 'dead' ? Math.max(1, dur * 60) : Math.max(1, a.duration)
       let phase = Math.min(0.9999, a.age / length)
-      if (['sentinel','elder','swift'].includes(a.kind)) {
-        if (a.mode === 'windup') phase *= .42
-        else if (a.mode === 'strike') phase = .42 + phase * .58
+      if (['sentinel', 'elder', 'swift', 'master'].includes(a.kind)) {
+        // Gather the blade early, hang for a beat, then pass the contact pose on the actual damage tick.
+        const ready = a.feint ? 0.34 : 0.40
+        if (a.mode === 'windup') phase = ready * (1 - (1 - phase) ** 2.8)
+        else if (a.mode === 'strike') {
+          const contact = (a.kind === 'elder' ? 7 : 5) / length
+          phase = phase < contact ? ready + (0.64 - ready) * (phase / contact) ** 1.75 :
+            0.64 + 0.36 * (1 - ((1 - phase) / (1 - contact)) ** 1.6)
+        }
       }
-      if (['light', 'heavy', 'execute'].includes(a.mode)) {
+      if (['light', 'heavy', 'execute', 'counter'].includes(a.mode)) {
         const beat = strikeBeat(a),
           contact = beat.impact / beat.frames
         phase =

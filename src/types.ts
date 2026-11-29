@@ -27,6 +27,7 @@ export type Mode =
   | 'heavy'
   | 'guard'
   | 'dodge'
+  | 'counter'
   | 'execute'
   | 'awaken'
   | 'rushAim'
@@ -71,6 +72,7 @@ export interface Actor extends Point {
   recoil?: { angle: number; remaining: number }
   freezeFrame?: number
   struckFrame?: number
+  frostUntil?: number
   swingHit: boolean
   follow: boolean
   feint: boolean
@@ -93,6 +95,9 @@ export interface Effect extends Point {
   cut?: number
   x2?: number
   z2?: number
+  target?: string
+  hits?: Record<string, number>
+  force?: number
 }
 export interface Orb extends Point {
   id: number
@@ -102,6 +107,10 @@ export interface Orb extends Point {
   owner: string
 }
 export interface World {
+  duelRevision?: number
+  focusId?: string
+  roll?: Point & { frame: number; until: number; facing: number }
+  highlight?: Point & { frame: number; kind: 'dodge' | 'parry' | 'execute' | 'final' }
   brothers?: {
     intro: boolean
     saluted: boolean
@@ -179,6 +188,7 @@ export interface Input {
   parryPressed?: boolean
   guard?: boolean
   dodge?: boolean
+  focus?: 'toggle' | 'next' | 'previous'
   q?: boolean
   e?: boolean
   ult?: boolean

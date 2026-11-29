@@ -50,10 +50,11 @@ export class Film {
         clock: { value: 0 },
         aspect: { value: 1 },
         impact: { value: new T.Vector4() },
+        highlight: { value: 0 },
         cover: { value: 0 },
         eye: { value: new T.Vector3() }
       },
-      fragmentShader: `varying vec2 st;uniform sampler2D src,depths,b1,b2,b3;uniform vec2 px,nearFar;uniform float aspect,clock;uniform mat4 invVP;uniform vec4 lamps[8];uniform vec3 eye; uniform vec4 impact; uniform float cover;
+      fragmentShader: `varying vec2 st;uniform sampler2D src,depths,b1,b2,b3;uniform vec2 px,nearFar;uniform float aspect,clock,highlight;uniform mat4 invVP;uniform vec4 lamps[8];uniform vec3 eye; uniform vec4 impact; uniform float cover;
       float linearZ(float d){return nearFar.x*nearFar.y/(nearFar.y-d*(nearFar.y-nearFar.x));}
       float z(vec2 uv){return linearZ(texture2D(depths,uv).r);}
       float lumin(vec3 c){return dot(c,vec3(.2126,.7152,.0722));}
@@ -80,11 +81,15 @@ export class Film {
         c=mix(c,vec3(.15,.228,.324),mist);
         for(int i=0;i<8;i++){vec4 l=lamps[i];vec2 q=(st-l.xy)*vec2(aspect,1.);float radius=clamp(.68/max(l.z,1.),.008,.103);
           float d=length(q)/radius;float visible=smoothstep(-.8,.16,dist-l.z)*l.w;
-          c+=vec3(1.35,.57,.16)*visible*(exp(-d*1.62)*.66+exp(-d*d*14.)*.58);}
+          float air=.86+.14*sin(q.y*58.+clock*.56+l.z*.21);
+          c+=vec3(1.35,.57,.16)*visible*(exp(-d*1.62)*.55+exp(-d*d*14.)*.52);
+          c+=vec3(.77,.29,.078)*visible*air*exp(-d*d*.24)*.20;}
         c+=texture2D(b1,st).rgb*.075+texture2D(b2,st).rgb*.105+texture2D(b3,st).rgb*.17;
         float l=lumin(c),shade=1.-smoothstep(.04,.36,l);
         c=c*mix(vec3(.93,.989,1.07),vec3(1.024,1.,.959),smoothstep(.18,1.08,l))+vec3(.002,.004,.009)*shade;
         c*=1.-.21*smoothstep(.25,.75,length((st-.5)*vec2(.96,1.1)));
+        float inkEdge=length((st-.5)*vec2(1.05,1.30))+.012*sin(st.x*49.+sin(st.y*63.));
+        c*=1.-highlight*.60*smoothstep(.22,.70,inkEdge);
         gl_FragColor=vec4(min(c,vec3(2.24)),1.);
         #include <tonemapping_fragment>
         #include <colorspace_fragment>
@@ -100,13 +105,31 @@ export class Film {
     this.finish.uniforms.px.value.set(1 / w, 1 / h)
     this.finish.uniforms.aspect.value = w / h
   }
-  render(r: T.WebGLRenderer, scene: T.Scene, camera: T.PerspectiveCamera, lamps: T.Vector3[], t: number, impact: T.Vector4, cover: boolean) {
+  async warmScene(r: T.WebGLRenderer, scene: T.Scene, camera: T.PerspectiveCamera, art: T.Group) {
+    const previous = r.getRenderTarget()
+    // Live frames go through a linear HDR target. Prime that variant and the ghosts' bone textures
+    // before the first fight. The loading screen never presents this offscreen draw.
+    r.setRenderTarget(this.source)
+    const compiled = r.compileAsync(scene, camera)
+    r.setRenderTarget(previous)
+    await compiled
+    r.setRenderTarget(this.source)
+    for (const slot of art.children) slot.visible = true
+    try {
+      r.render(scene, camera)
+    } finally {
+      for (const slot of art.children) slot.visible = false
+      r.setRenderTarget(previous)
+    }
+  }
+  render(r: T.WebGLRenderer, scene: T.Scene, camera: T.PerspectiveCamera, lamps: T.Vector3[], t: number, impact: T.Vector4, cover: boolean, highlight: number) {
     const u = this.finish.uniforms
     u.invVP.value.multiplyMatrices(camera.matrixWorld, camera.projectionMatrixInverse)
     u.nearFar.value.set(camera.near, camera.far)
     u.clock.value = t
     u.impact.value.copy(impact)
     u.cover.value = Number(cover)
+    u.highlight.value = highlight
     u.eye.value.copy(camera.position)
     const sorted = lamps
       .map((l) => ({ p: l, d: l.distanceToSquared(camera.position) }))

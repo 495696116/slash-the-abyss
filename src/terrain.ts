@@ -37,6 +37,7 @@ export class Terrain {
   readonly reflection = new T.WebGLRenderTarget(384, 216, { type: T.HalfFloatType })
   private mirror = new T.PerspectiveCamera()
   private reflectionFrame = 0
+  private reflectionAim = new T.Vector3()
   constructor() {
     const v = this.vars
     for (const id of ['floor', 'trail', 'rock']) {
@@ -49,6 +50,8 @@ export class Terrain {
     v.mirrorMap = { value: this.reflection.texture }
     v.mirrorVP = { value: new T.Matrix4() }
     v.waterVisible = { value: 0 }
+    v.bladeLight = { value: new T.Vector4() }
+    v.bladeTint = { value: new T.Color() }
     const m = new T.MeshStandardMaterial({ color: 0xffffff, roughness: 0.79, metalness: 0.06 })
     m.onBeforeCompile = (s) => {
       Object.assign(s.uniforms, v)
@@ -62,6 +65,7 @@ export class Terrain {
       s.fragmentShader =
         `varying vec3 worldP,maskV;varying vec4 reflected;
         uniform sampler2D floorD,floorN,floorR,trailD,trailN,trailR,rockD,rockN,rockR,erosion,mirrorMap;uniform float hasMaps,waterVisible;
+        uniform vec4 bladeLight;uniform vec3 bladeTint;
         ` +
         noise +
         s.fragmentShader
@@ -81,7 +85,8 @@ export class Terrain {
         vec3 stone=mix(vec3(.092,.12,.145)*(.61+grain),rock*.78,hasMaps);
         float crust=texture2D(erosion,guv*.10).r, powder=texture2D(erosion,guv*.67).r;
         float frostN=.46*crust+.31*grain+.20*powder+.03*small;
-        float wet=plaza*smoothstep(.42,.63,grain)*(1.-slope);
+        float basin=.46*crust+.38*grain+.16*texture2D(floorR,stoneUV).r;
+        float wet=smoothstep(.36,.76,plaza)*smoothstep(.40,.59,basin)*(1.-smoothstep(.13,.42,slope))*(.82+.18*joint);
         float snow=smoothstep(.41,.76,frostN+edge*.16+(1.-plaza)*.035-plaza*.115)*(1.-smoothstep(.20,.60,slope))*(1.-wet);
         vec3 pigment=mix(mix(bare,paved,plaza),stone*vec3(.63,.72,.84),smoothstep(.15,.55,slope));
         diffuseColor.rgb=mix(pigment,vec3(.25,.32,.41)*(.56+.32*grain+.22*texture2D(trailD,trailUV*2.36).r),snow*.64);
@@ -90,7 +95,8 @@ export class Terrain {
           vec2 uv=reflected.xy/reflected.w*.5+.5+vec2(sin(guv.y*12.),cos(guv.x*9.))*.0017;
           vec3 reflection=texture2D(mirrorMap,clamp(uv,.002,.998)).rgb;
           reflection/=1.+max(reflection.r,max(reflection.g,reflection.b))*.82;
-          diffuseColor.rgb+=reflection*wet*.20;
+          float grazing=1.-abs(normalize(cameraPosition-worldP).y);
+          diffuseColor.rgb+=reflection*wet*(.18+.34*grazing*grazing);
         }`
           )
           .replace(
@@ -103,12 +109,17 @@ export class Terrain {
           .replace(
             '#include <roughnessmap_fragment>',
             `#include <roughnessmap_fragment>
-        roughnessFactor=max(.28,mix(mix(texture2D(trailR,trailUV).r,texture2D(floorR,stoneUV).r,plaza)*.48+.43,.30,wet));`
+        float dryR=mix(texture2D(trailR,trailUV).r,texture2D(floorR,stoneUV).r,plaza)*.40+.47;
+        roughnessFactor=mix(mix(dryR,.86,snow),mix(.18,.28,powder),wet);`
           )
           .replace(
             '#include <opaque_fragment>',
-            `float peak=max(outgoingLight.r,max(outgoingLight.g,outgoingLight.b));
-          float shoulder=mix(.83,.43,wet);outgoingLight*=shoulder*(1.-exp(-peak/shoulder))/max(.0001,peak);
+            `vec3 bladeRay=bladeLight.xyz-worldP;float proximity=dot(bladeRay,bladeRay);
+          vec3 halfway=normalize(normalize(cameraPosition-worldP)+normalize(bladeRay+vec3(.0001)));
+          float steel=pow(max(halfway.y,0.),mix(18.,76.,wet));
+          outgoingLight+=bladeTint*wet*bladeLight.w*(.10+steel*2.4)/(1.+proximity);
+          float peak=max(outgoingLight.r,max(outgoingLight.g,outgoingLight.b));
+          float shoulder=mix(.83,.65,wet);outgoingLight*=shoulder*(1.-exp(-peak/shoulder))/max(.0001,peak);
           #include <opaque_fragment>`
           )
     }
@@ -188,13 +199,18 @@ export class Terrain {
     await Promise.all(jobs)
     this.vars.hasMaps.value = Object.keys(map).some((k) => /^trail.*diff/i.test(k)) ? 1 : 0
   }
-  reflect(renderer: T.WebGLRenderer, scene: T.Scene, camera: T.PerspectiveCamera) {
-    if (camera.position.z > -13) return
-    if (++this.reflectionFrame % 6 !== 1) return
-    const y = groundY(0, -33),
+  bladeReflection(x: number, y: number, z: number, flame: boolean, energy: number) {
+    this.vars.bladeLight.value.set(x, y, z, energy)
+    this.vars.bladeTint.value.setHex(flame ? 0xff8834 : 0xa9ddff)
+  }
+  reflect(renderer: T.WebGLRenderer, scene: T.Scene, camera: T.PerspectiveCamera, ground: number, snap: boolean) {
+    if (++this.reflectionFrame % 8 !== 1 && !snap) return
+    const y = ground,
       m = this.mirror,
-      at = camera.getWorldDirection(new T.Vector3()).add(camera.position)
+      at = camera.getWorldDirection(this.reflectionAim).add(camera.position)
     m.copy(camera)
+    // Only architecture, lamp flames and fighters contribute to this small planar reflection.
+    m.layers.set(1)
     m.position.y = 2 * y - camera.position.y
     at.y = 2 * y - at.y
     m.up.set(0, -1, 0)

@@ -94,13 +94,15 @@ export class Scenery {
   private hazards = [new SwordWard(4, true), new SwordWard(-6, true)]
   constructor(scene: T.Scene) {
     scene.add(this.root)
-    this.root.add(this.bridge.root, this.gate.root)
+    // Keep the light list stable across chapters so skin and ghost shaders stay warm.
+    this.root.add(this.bridge.root, this.gate.root, this.gate.spill)
     for (const p of placements) {
       const onDeck =
         p.id === 'P02' ||
         (p.z >= -16.4 && p.z <= 18.15 && Math.abs(p.x - centerX(p.z)) <= roadWidth(p.z) + 0.3)
       const g = new T.Group(),
         y = onDeck ? groundY(p.x, p.z) : terrainY(p.x, p.z)
+      g.name = p.id
       g.position.set(p.x, y, p.z)
       g.rotation.y = p.yaw
       this.root.add(g)
@@ -156,6 +158,7 @@ export class Scenery {
       o.g.add(pivot)
       node.traverse((n) => {
         if (!(n instanceof T.Mesh)) return
+        if (o.id === 'P01' || o.id === 'P02' || o.id === 'P03') n.layers.enable(1)
         n.castShadow = true
         n.receiveShadow = true
         const material = (src: T.Material) => {

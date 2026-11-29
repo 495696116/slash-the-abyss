@@ -36,11 +36,12 @@ export class AbyssGate {
   private open = { value: 0 }
   private crown: T.Group | null = null
   private clouds: T.Mesh[] = []
-  private spill = new T.PointLight(0xbd3845, 0, 17, 1.6)
+  readonly spill = new T.PointLight(0xbd3845, 0, 17, 1.6)
   private clock = { value: 0 }
   private noise = { value: null as T.Texture | null }
   constructor() {
     this.root.position.set(gateX, groundY(0, gateZ) + rise, gateZ)
+    this.spill.position.set(gateX - .45, this.root.position.y + 2.1, gateZ + 1.7)
     this.root.visible = false
   }
   async install(leaf: T.Object3D, post: T.Object3D, arch: T.Object3D, maps: AssetMap) {
@@ -92,8 +93,6 @@ export class AbyssGate {
     this.root.add(this.crown)
     this.clouds = [-8, -18, -35].map((depth, i) => abyssClouds(depth, i, this.clock, this.open, this.noise))
     this.root.add(...this.clouds)
-    this.spill.position.set(-0.45, 2.1, 1.7)
-    this.root.add(this.spill)
     const material = new T.ShaderMaterial({
       uniforms,
       transparent: true,
@@ -153,7 +152,7 @@ export class AbyssGate {
     this.root.visible = stage === 3 && this.doors.length === 2
     this.clock.value = t
     this.open.value = frac
-    this.spill.intensity = frac * (11.8 + 2.1 * Math.sin(t * 1.5))
+    this.spill.intensity = this.root.visible ? frac * (11.8 + 2.1 * Math.sin(t * 1.5)) : 0
     const radians = T.MathUtils.degToRad(55) * T.MathUtils.smoothstep(frac, 0, 1)
     this.doors.forEach((hinge, i) => {
       hinge.rotation.y = i ? -radians : radians
