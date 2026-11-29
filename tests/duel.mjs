@@ -50,6 +50,66 @@ try {
     cooldown: 9000
   }))
   const quiet = { ...base, player: p, enemies: foes, effects: [], token: foes[0].id, energy: 100 }
+  const foot = (id) => page.evaluate((id) => {
+    const [x, y] = window.__ZHANYUAN_DEBUG__.frameSubjects()[id].root
+    const rect = document.querySelector('#world').getBoundingClientRect()
+    return [rect.left + x * rect.width, rect.top + y * rect.height]
+  }, id)
+  const mouseHits = []
+  for (const [leftX, rightX, z] of [[2.4, 4.3, 35.2], [1.65, 4.4, 36.7]]) {
+    const targets = foes.map((e, i) => ({ ...e, x: i ? rightX : leftX, z, hp: 1000, maxHp: 1000 }))
+    for (const mode of ['idle', 'light', 'heavy']) {
+      const player = { ...p, facing: Math.atan2(leftX - p.x, z - p.z), mode, age: 0,
+        combo: 1, duration: { idle: 0, light: 27, heavy: 53 }[mode], lockedTarget: mode === 'idle' ? undefined : targets[0].id }
+      await load({ ...quiet, player, enemies: targets }, true)
+      await page.mouse.click(...await foot(targets[1].id))
+      await page.mouse.move(...await foot(targets[0].id))
+      await wait(() => window.__ZHANYUAN_DEBUG__.getState().stats.lightAttackCount === 1)
+      const hit = await query()
+      assert.equal(hit.player.lockedTarget, targets[1].id, JSON.stringify({ leftX, rightX, mode, actual: hit.player.lockedTarget }))
+      await wait((id) => {
+        const s = window.__ZHANYUAN_DEBUG__.getState()
+        return s.enemies.find(e => e.id === id).struckFrame >= s.frame - s.player.age && s.player.age > 3
+      }, targets[1].id)
+      mouseHits.push([mode, hit.player.lockedTarget])
+    }
+  }
+  evidence.aimedHits = mouseHits
+  const neighbors = foes.map((e, i) => ({ ...e, x: i ? 4.3 : 2.4, z: 35.2 }))
+  await load({ ...quiet, enemies: neighbors }, true)
+  await page.keyboard.press('Tab')
+  await wait((id) => window.__ZHANYUAN_DEBUG__.getState().focusId === id, neighbors[0].id)
+  await page.mouse.click(...await foot(neighbors[1].id))
+  await wait(() => window.__ZHANYUAN_DEBUG__.getState().stats.lightAttackCount === 1)
+  assert.equal((await query()).player.lockedTarget, neighbors[0].id)
+
+  const pointRight = { aimX: 4.3, aimZ: 35.2 }
+  await load({ ...quiet, enemies: neighbors, player: { ...p, mode: 'stun', age: 0, duration: 9 } })
+  let blocked = await step(1, { heavy: true, ...pointRight })
+  assert.equal(blocked.bufferAim.aimX, pointRight.aimX)
+  assert.ok(Math.abs(Math.hypot(blocked.bufferAim.aimDX, blocked.bufferAim.aimDZ) - 1) < 1e-9)
+  await step(8, { aimX: 2.4, aimZ: 35.2 })
+  assert.equal((await query()).player.lockedTarget, neighbors[1].id)
+  const aimedReplay = await page.evaluate(() => window.__ZHANYUAN_DEBUG__.exportReplayBundle())
+  blocked = await page.evaluate(r => window.__ZHANYUAN_DEBUG__.loadReplayBundle(r), aimedReplay)
+  assert.equal(blocked.player.lockedTarget, neighbors[1].id)
+  await load({ ...quiet, enemies: neighbors })
+  await step(1, { dodge: true, light: true, x: -1, ...pointRight })
+  blocked = await step(1, { aimX: 2.4, aimZ: 35.2 })
+  assert.equal(blocked.player.mode, 'counter')
+  assert.equal(blocked.player.lockedTarget, neighbors[1].id)
+  await load({ ...quiet, enemies: foes.map((e, i) => ({ ...e, x: i ? 5 : 3.4, z: i ? 35 : 35.9 })) })
+  assert.equal((await step(1, { light: true, aimX: 10, aimZ: 30 })).player.lockedTarget, foes[1].id)
+  await load({ ...quiet, player: { ...p, mode: 'stun', age: 0, duration: 5 } })
+  await step(1, { light: true, aimX: 9, aimZ: 45 })
+  const empty = await step(4, { aimX: 0, aimZ: 25 })
+  assert.equal(empty.player.lockedTarget, undefined)
+  assert.ok(Math.abs(empty.player.facing - Math.atan2(6, 8)) < 1e-9)
+  await load({ ...quiet, player: { ...p, mode: 'stun', age: 0, duration: 5 } })
+  await step(1, { light: true, aimDX: 1, aimDZ: 0 })
+  const horizon = await step(4)
+  assert.equal(horizon.player.lockedTarget, undefined)
+  assert.ok(Math.abs(horizon.player.facing - Math.PI / 2) < 1e-9)
   await load(quiet, true)
   await page.mouse.move(644, 352)
   await page.mouse.click(644, 352)
@@ -114,7 +174,7 @@ try {
   await page.keyboard.down('KeyW')
   await wait(() => window.__ZHANYUAN_DEBUG__.getState().camera.fov > 52.0)
   await page.keyboard.up('KeyW')
-  // UI interaction must keep its native context menu and never arm a sword.
+  // Only editable controls retain the browser menu, even while battle inputs are locked.
   await load({ ...quiet, phase: 'interlude', lastVerdict: base.ai })
   const menu = (selector) =>
     page.locator(selector).evaluate((el) => {
@@ -124,7 +184,22 @@ try {
     })
   await page.locator('#intent').click({ button: 'right' })
   assert.equal(await menu('#intent'), false)
-  assert.equal(await menu('#world'), false)
+  assert.equal(await menu('#world'), true)
+  await page.evaluate(() => {
+    window.duelMenus = []
+    window.addEventListener('contextmenu', e => window.duelMenus.push([e.isTrusted, e.defaultPrevented, e.target.id]))
+  })
+  await page.locator('#intent').click({ button: 'right' })
+  assert.deepEqual(await page.evaluate(() => window.duelMenus.at(-1)), [true, false, 'intent'])
+  await page.keyboard.press('Escape')
+  const boss = await page.evaluate(() => window.__ZHANYUAN_DEBUG__.reset({ stage: 3, seed: 73 }))
+  const awakening = { ...boss.enemies[0], mode: 'awaken', age: 18, duration: 84 }
+  await load({ ...boss, bossPhase: 2, bossEntered: true, master: awakening, enemies: [awakening] }, true)
+  assert.ok(await page.locator('.phase-challenge').isVisible())
+  await page.mouse.click(640, 360, { button: 'right' })
+  assert.deepEqual(await page.evaluate(() => window.duelMenus.at(-1)), [true, true, 'world'])
+  assert.equal((await query()).stats.parryAttemptCount, 0)
+  assert.equal(await menu('.phase-challenge'), true)
   await load(quiet, true)
   assert.equal(await menu('#world'), true)
   await page.locator('.techniques [data-hold=light]').click({ button: 'right' })
@@ -299,6 +374,14 @@ try {
   await step(46, { ult: true })
   await page.evaluate(() => window.__ZHANYUAN_DEBUG__.renderFrame())
   assert.equal((await query()).camera.arts.swords, 8)
+  const sword = await page.evaluate(() => {
+    const mesh = window.duelScene.getObjectByName('sword_judgment').children.find(obj => obj.isInstancedMesh)
+    const geo = mesh.geometry
+    return { instances: mesh.count, triangles: geo.getAttribute('position').count / 3,
+      finishes: new Set(geo.getAttribute('finish').array).size, pbr: mesh.material.isMeshStandardMaterial }
+  })
+  assert.ok(sword.instances === 8 && sword.triangles > 500 && sword.finishes === 8 && sword.pbr, JSON.stringify(sword))
+  evidence.swords = sword
 
   // Read the rendered pine pixels using an ID pass through the very same camera, depth and film stack.
   await load(quiet)

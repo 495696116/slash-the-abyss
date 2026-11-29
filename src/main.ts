@@ -9,7 +9,7 @@ import { UI } from './ui'
 import { AudioDirector } from './sound'
 import { HighlightClock } from './highlight'
 import { scanRoute, roadWidth, centerX, groundY, archColumns, bridgeNorth } from './route'
-import { copy, type Input, type Replay, type Soul, type Stage, type Verdict, type World } from './types'
+import { copy, strikeAim, type Input, type Replay, type Soul, type Stage, type StrikeAim, type Verdict, type World } from './types'
 import { localJudge, localSoul, cleanStats } from '../shared/rules.mjs'
 
 let canvas = document.querySelector<HTMLCanvasElement>('#world')!
@@ -46,7 +46,7 @@ const held = new Set<string>(),
   touch = new Set<string>()
 let edges: Input = {},
   lastInput: Input = {},
-  aim: { aimX?: number; aimZ?: number } = {}
+  aim: Partial<StrikeAim> = {}
 let mouseDown = -1,
   charged = false,
   mouseGuard = false,
@@ -57,7 +57,8 @@ let mouseDown = -1,
   judgeKey = '',
   forgeSequence = 0
 const chargeMs = 260
-let mouseAttack = false, wheelTime = -Infinity
+const mouseStrikes: { key: 'light' | 'heavy'; aim?: StrikeAim }[] = []
+let pointerX = 0, pointerY = 0, wheelTime = -Infinity
 let soundPaused = false
 let lastTs = 0,
   acc = 0,
@@ -77,7 +78,7 @@ function clearInput() {
   mouseDown = -1
   charged = false
   mouseGuard = false
-  mouseAttack = false
+  mouseStrikes.length = 0
   wheelTime = -Infinity
   view?.look(0)
   parryPressedLatch = 0
@@ -332,9 +333,14 @@ function battleSurface() {
   const s = combat.state
   return s.phase === 'battle' && !ui.paused && !films.playing && s.enemies[0]?.mode !== 'awaken'
 }
-canvas.addEventListener('contextmenu', (e) => {
-  if (battleSurface()) e.preventDefault()
-})
+document.addEventListener('contextmenu', (e) => {
+  const node = e.composedPath()[0]
+  if (node instanceof HTMLElement && (node.closest('input, textarea') || node.isContentEditable)) return
+  e.preventDefault()
+}, true)
+function queueMouseStrike(key: 'light' | 'heavy', x: number, y: number) {
+  mouseStrikes.push({ key, aim: strikeAim(view?.aim(x, y) || {}, combat.state.player) })
+}
 function pressMouse(e: MouseEvent) {
   if (!battleSurface()) return
   sound.unlock()
@@ -348,6 +354,8 @@ function pressMouse(e: MouseEvent) {
     return
   }
   if (e.button === 0 && mouseDown < 0) {
+    pointerX = e.clientX
+    pointerY = e.clientY
     mouseDown = performance.now()
     charged = false
   }
@@ -360,6 +368,8 @@ canvas.addEventListener('pointerdown', (e) => {
   pressMouse(e)
 })
 canvas.addEventListener('pointermove', (e) => {
+  pointerX = e.clientX
+  pointerY = e.clientY
   if (e.pointerType === 'mouse' && battleSurface()) {
     aim = view?.aim(e.clientX, e.clientY) || {}
     const bounds = canvas.getBoundingClientRect()
@@ -378,9 +388,7 @@ function releaseMouse(e: MouseEvent) {
   if (e.button === 2) mouseGuard = false
   if (e.button === 0 && mouseDown >= 0) {
     if (!charged && battleSurface()) {
-      if (performance.now() - mouseDown >= chargeMs) edges.heavy = true
-      else edges.light = true
-      mouseAttack = true
+      queueMouseStrike(performance.now() - mouseDown >= chargeMs ? 'heavy' : 'light', e.clientX, e.clientY)
     }
     mouseDown = -1
     charged = false
@@ -391,8 +399,7 @@ canvas.addEventListener('pointerup', (e) => { if (e.pointerType !== 'mouse') rel
 canvas.addEventListener('pointercancel', clearInput)
 function input(): Input {
   if (mouseDown >= 0 && !charged && performance.now() - mouseDown >= chargeMs) {
-    edges.heavy = true
-    mouseAttack = true
+    queueMouseStrike('heavy', pointerX, pointerY)
     charged = true
   }
   const any = (...keys: string[]) => keys.some((k) => held.has(k) || touch.has(k))
@@ -407,8 +414,11 @@ function input(): Input {
     ...(mouseGuard || any('KeyK', 'guard') ? { guard: true } : {})
   }
   if (parryPressedLatch) parryPressedLatch--
-  if (mouseAttack || mouseGuard) Object.assign(i, aim)
-  mouseAttack = false
+  const strike = edges.light || edges.heavy ? undefined : mouseStrikes.shift()
+  if (strike) {
+    i[strike.key] = true
+    Object.assign(i, strike.aim)
+  } else if (mouseGuard && !i.light && !i.heavy) Object.assign(i, aim)
   edges = {}
   return i
 }
@@ -512,7 +522,7 @@ function loop(ts: number) {
     while (acc >= 1 / 60) {
       lastInput = battleSurface() ? input() : {}
       combat.advance(1, lastInput)
-      if (!battleSurface() && (mouseDown >= 0 || mouseGuard || held.size || touch.size)) clearInput()
+      if (!battleSurface() && (mouseDown >= 0 || mouseGuard || mouseStrikes.length || held.size || touch.size)) clearInput()
       acc -= 1 / 60
     }
   } else acc = 0

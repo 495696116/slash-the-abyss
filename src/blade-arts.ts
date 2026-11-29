@@ -2,6 +2,7 @@ import * as T from 'three'
 import type { Figure } from './figures'
 import { groundY, randomStream } from './route'
 import type { Effect, World } from './types'
+import { judgmentSword, judgmentSwordMaterial } from './judgment-sword'
 
 const tau = Math.PI * 2
 const clamp = T.MathUtils.clamp
@@ -287,15 +288,8 @@ export class BladeArts {
       const iceRing = type === 'frost_nova'
       const count = iceRing ? 42 : 8
       const pack = new T.InstancedMesh(
-        iceRing ? crystal : this.sword,
-        material(
-          iceRing
-            ? facets
-            : `float side=abs(dot(normalize(face),normalize(vec3(.71,.22,.8))));float spine=exp(-abs(local.x)*55.);
-        float guard=step(.37,local.y);vec3 iron=mix(vec3(.035,.065,.09),vec3(.23,.35,.40),side);
-        vec3 c=mix(iron,tint,guard*.78+spine*.20)+spine*accent*.48;
-        gl_FragColor=vec4(c,(.69+.21*spine)*(1.-smoothstep(.70,1.,age)));`
-        ),
+        iceRing ? crystal : judgmentSword(),
+        iceRing ? material(facets) : judgmentSwordMaterial(slot.age),
         count
       )
       pack.instanceMatrix.setUsage(T.DynamicDrawUsage)

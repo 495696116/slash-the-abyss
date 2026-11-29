@@ -16,13 +16,16 @@ import {
   copy,
   direction,
   distance,
+  strikeAim,
   wrap,
   type Actor,
+  type BufferedAction,
   type Effect,
   type Input,
   type Kind,
   type Mode,
   type Replay,
+  type StrikeAim,
   type Soul,
   type Stage,
   type World
@@ -97,7 +100,7 @@ function fresh(seed: number, stage: Stage, phase: World['phase']): World {
   return {
     ruleset: '2.0',
     impactRevision: 1,
-    duelRevision: 4,
+    duelRevision: 5,
     chapterRevision: 3,
     seed,
     rng: seed || 1,
@@ -278,6 +281,8 @@ export class Combat {
     s.soulCooldowns = mountain ? [0, 0, 0] : [0, 0]
     s.buffer = ''
     s.bufferTime = 0
+    delete s.bufferAim
+    delete s.bufferFrame
     if (this.modern()) s.inputQueue = []
     s.guardHeld = false
     s.guardProtection = false
@@ -353,7 +358,18 @@ export class Combat {
     return this.state.ruleset === '2.0' && this.state.impactRevision === 1
   }
   private get duel() {
-    return this.modern() && this.state.duelRevision === 4
+    return this.modern() && (this.state.duelRevision ?? 0) >= 4
+  }
+  private get preciseAim() {
+    return this.modern() && (this.state.duelRevision ?? 0) >= 5
+  }
+  private bufferAction(entry: BufferedAction) {
+    const s = this.state
+    s.buffer = entry.key
+    if (this.preciseAim) {
+      s.bufferFrame = entry.frame
+      s.bufferAim = entry.aim
+    }
   }
   private focus(change: Input['focus']) {
     const s = this.state
@@ -389,6 +405,39 @@ export class Combat {
     return living(s)
       .filter((e) => distance(p, e) < 5.8 && Math.abs(wrap(direction(p, e) - aim)) < 1.45)
       .sort((a, b) => distance(p, a) - distance(p, b))[0]
+  }
+  private strikeTarget(input: Input, aim: StrikeAim | undefined, counter = false) {
+    const s = this.state, p = s.player
+    if (this.preciseAim && s.focusId) {
+      const focus = s.enemies.find(e => e.id === s.focusId && e.hp > 0)
+      if (focus) return focus
+    }
+    if (!aim) {
+      const controls = this.preciseAim ? {} : input
+      return counter ? this.target(controls, 6.3) : this.meleeTarget(controls)
+    }
+    const reach = counter ? 6.3 : 5.8
+    let picked: Actor | undefined, aligned: Actor | undefined
+    let nearestPoint = Infinity, bestCosine = Math.cos(0.72), nearestAlongRay = Infinity
+    for (const enemy of s.enemies) {
+      if (enemy.hp <= 0) continue
+      const dx = enemy.x - p.x, dz = enemy.z - p.z, range = Math.hypot(dx, dz)
+      if (range > reach) continue
+      if (aim.aimX !== undefined && aim.aimZ !== undefined) {
+        const pointDistance = Math.hypot(enemy.x - aim.aimX, enemy.z - aim.aimZ)
+        if (pointDistance <= 2.2 && pointDistance < nearestPoint) {
+          picked = enemy
+          nearestPoint = pointDistance
+        }
+      }
+      const cosine = (dx * aim.aimDX + dz * aim.aimDZ) / Math.max(0.0001, range)
+      if (cosine > bestCosine || (cosine === bestCosine && range < nearestAlongRay)) {
+        aligned = enemy
+        bestCosine = cosine
+        nearestAlongRay = range
+      }
+    }
+    return picked ?? aligned
   }
   private recoil(a: Actor) {
     const r = a.recoil
@@ -809,7 +858,7 @@ export class Combat {
         if (this.duel && e.hp > 0 && e.mode !== 'awaken' && e.mode !== 'cover')
           e.recoil = { angle: distance(e, at) < 0.01 ? p.facing : direction(at, e), remaining: e.kind === 'master' ? 0.65 : 1.9 }
       }
-      this.notice('镇魂刀阵')
+      this.notice('八卦镇魂刀阵')
     }
     if (s.ruleset === '2.0' && input.drink && s.flasks > 0 && p.hp < p.maxHp) {
       p.hp = Math.min(p.maxHp, p.hp + 45)
@@ -832,18 +881,18 @@ export class Combat {
       ] as const) {
         if (!pressed) continue
         const last = queue.at(-1)
-        if (key === 'parry' || !last || last.key !== key || s.frame - last.frame > 5)
-          queue.push({ key, frame: s.frame })
+        const aim = this.preciseAim && (key === 'light' || key === 'heavy' || key === 'counter') ? strikeAim(input, p) : undefined
+        if (aim || key === 'parry' || !last || last.key !== key || s.frame - last.frame > 5)
+          queue.push({ key, frame: s.frame, ...(aim && { aim }) })
       }
       const priority = startingRoll ? 'dodge' : canCounter && queue.some((e) => e.key === 'counter') ? 'counter' : ''
       if (priority && s.buffer !== priority) {
-        if (s.buffer) queue.unshift({ key: s.buffer, frame: s.frame })
+        if (s.buffer) queue.unshift({ key: s.buffer, frame: s.bufferFrame ?? s.frame, aim: s.bufferAim })
         const i = queue.findIndex((e) => e.key === priority)
-        if (i >= 0) queue.splice(i, 1)
-        s.buffer = priority
+        if (i >= 0) this.bufferAction(queue.splice(i, 1)[0])
       }
       while (queue.length && s.frame - queue[0].frame > 72) queue.shift()
-      if (!s.buffer && queue.length) s.buffer = queue.shift()!.key
+      if (!s.buffer && queue.length) this.bufferAction(queue.shift()!)
       s.bufferTime = 72
     } else if (input.dodge) {
       s.buffer = 'dodge'
@@ -895,8 +944,9 @@ export class Combat {
     }
     if (s.buffer === 'counter') {
       if (s.roll && s.frame <= s.roll.until && (p.mode === 'dodge' || p.mode === 'idle')) {
-        const target = this.target(input, 6.3)
+        const target = this.strikeTarget(input, s.bufferAim, true)
         if (target) p.facing = direction(p, target)
+        else if (s.bufferAim) p.facing = Math.atan2(s.bufferAim.aimDX, s.bufferAim.aimDZ)
         p.lockedTarget = target?.id
         p.combo = 2
         p.chain = 50
@@ -930,10 +980,12 @@ export class Combat {
       (s.buffer === 'light' || s.buffer === 'heavy') &&
       (available || (p.mode === 'light' && p.age >= p.duration - 6))
     ) {
-      const target = this.modern() ? this.meleeTarget(input) : this.target(input)
-      const marked =
-        s.buffer === 'light' ? living(s).find((e) => e.parryWindow > 0 && distance(p, e) < 6) : null
+      const target = this.modern() ? this.strikeTarget(input, s.bufferAim) : this.target(input)
+      const directed = this.preciseAim && (s.bufferAim || s.focusId)
+      const marked = s.buffer === 'light' && living(s).find(e =>
+        e.parryWindow > 0 && distance(p, e) < 6 && (!directed || e === target))
       if (marked) {
+        if (directed) p.lockedTarget = marked.id
         p.facing = direction(p, marked)
         if (this.modern()) this.fx('blink', p, p.facing, 45, 1, 22, p.id, marked)
         const gap = distance(p, marked) - p.radius - marked.radius - 0.12
@@ -954,7 +1006,8 @@ export class Combat {
         const heavy = s.buffer === 'heavy'
         if (this.modern()) p.lockedTarget = target?.id
         if (target) p.facing = direction(p, target)
-        else if (this.duel && Number.isFinite(input.aimX) && Number.isFinite(input.aimZ))
+        else if (s.bufferAim) p.facing = Math.atan2(s.bufferAim.aimDX, s.bufferAim.aimDZ)
+        else if (!this.preciseAim && this.duel && Number.isFinite(input.aimX) && Number.isFinite(input.aimZ))
           p.facing = Math.atan2(input.aimX! - p.x, input.aimZ! - p.z)
         p.combo = heavy ? 0 : p.chain > 0 ? (p.combo % 3) + 1 : 1
         p.chain = 63
@@ -1041,6 +1094,10 @@ export class Combat {
     if (this.modern() && s.buffer === 'guard' && !input.guard && p.mode === 'guard') s.buffer = ''
     if (s.bufferTime > 0) s.bufferTime--
     else s.buffer = ''
+    if (!s.buffer && s.bufferFrame !== undefined) {
+      delete s.bufferAim
+      delete s.bufferFrame
+    }
   }
   private enemyTurn(e: Actor, mult: number) {
     const s = this.state,
@@ -1741,6 +1798,8 @@ export class Combat {
         s.player.stride = 0
         s.player.stop = 0
         s.buffer = ''
+        delete s.bufferAim
+        delete s.bufferFrame
         s.inputQueue = []
         s.brothers.saluted = true
         s.phase = 'bridgeYield'

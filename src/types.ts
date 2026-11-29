@@ -106,6 +106,17 @@ export interface Orb extends Point {
   age: number
   owner: string
 }
+export interface StrikeAim {
+  aimX?: number
+  aimZ?: number
+  aimDX: number
+  aimDZ: number
+}
+export interface BufferedAction {
+  key: string
+  frame: number
+  aim?: StrikeAim
+}
 export interface World {
   duelRevision?: number
   focusId?: string
@@ -122,7 +133,9 @@ export interface World {
   }
   chapterRevision?: number
   impactRevision?: number
-  inputQueue?: { key: string; frame: number }[]
+  inputQueue?: BufferedAction[]
+  bufferAim?: StrikeAim
+  bufferFrame?: number
   ruleset: '1.0' | '1.1' | '2.0'
   seed: number
   rng: number
@@ -178,11 +191,9 @@ export interface World {
   notice: string
   noticeTime: number
 }
-export interface Input {
+export interface Input extends Partial<StrikeAim> {
   x?: number
   z?: number
-  aimX?: number
-  aimZ?: number
   light?: boolean
   heavy?: boolean
   parryPressed?: boolean
@@ -212,6 +223,19 @@ export const distance = (a: Point, b: Point) => Math.hypot(a.x - b.x, a.z - b.z)
 export const direction = (a: Point, b: Point) => Math.atan2(b.x - a.x, b.z - a.z)
 export const wrap = (a: number) => Math.atan2(Math.sin(a), Math.cos(a))
 export const copy = <T>(o: T): T => structuredClone(o)
+
+// Preserve the ground point and the direction at the instant of the attack, even if the fighter slides.
+export function strikeAim(input: Partial<StrikeAim>, player: Actor): StrikeAim | undefined {
+  const { aimX, aimZ } = input
+  const point = aimX !== undefined && aimZ !== undefined && Number.isFinite(aimX) && Number.isFinite(aimZ)
+  const ray = Number.isFinite(input.aimDX) && Number.isFinite(input.aimDZ)
+  if (!point && !ray) return
+  const dx = ray ? input.aimDX! : aimX! - player.x
+  const dz = ray ? input.aimDZ! : aimZ! - player.z
+  const length = Math.hypot(dx, dz)
+  return { ...(point && { aimX, aimZ }), aimDX: length > 0.0001 ? dx / length : Math.sin(player.facing),
+    aimDZ: length > 0.0001 ? dz / length : Math.cos(player.facing) }
+}
 
 export function sentinelName(id: string) {
   return '镇关铜傀 · ' + (['斩锋','守阙','断岳'][Number(id.split('-').at(-1))] || '镇关')

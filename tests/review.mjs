@@ -97,6 +97,18 @@ async function shot(name, camera = 'auto', hud = true) {
   )
   await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))))
   await page.waitForTimeout(430)
+  if (name.startsWith('08')) {
+    const layout = await page.evaluate(() => {
+      const banner = document.querySelector('.phase-challenge').getBoundingClientRect()
+      const subjects = window.__ZHANYUAN_DEBUG__.frameSubjects()
+      const bar = parseFloat(getComputedStyle(document.querySelector('#interface'), '::after').height)
+      return { center: (banner.top + banner.bottom) / (2 * innerHeight), bottom: banner.bottom,
+        heads: ['student', 'master'].map(id => subjects[id].head[1] * innerHeight),
+        footClearance: ['student', 'master'].map(id => innerHeight * (1 - subjects[id].root[1]) - bar) }
+    })
+    assert.ok(layout.center >= .13 && layout.center <= .17 && layout.heads.every(y => y - layout.bottom >= 6), JSON.stringify(layout))
+    assert.ok(layout.footClearance.every(gap => gap >= 6), JSON.stringify(layout))
+  }
   const jpg = await sharp(await page.screenshot())
     .resize(1280)
     .jpeg({ quality: 96, mozjpeg: true, chromaSubsampling: '4:4:4' })

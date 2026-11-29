@@ -265,7 +265,8 @@ try {
       els.map((el) => {
         const box = el.getBoundingClientRect(),
           button = el.closest('button'),
-          key = button.querySelector('kbd').getBoundingClientRect()
+          chip = button.querySelector('kbd'),
+          key = chip.getBoundingClientRect()
         return {
           short: el.textContent,
           title: button.title,
@@ -275,6 +276,8 @@ try {
           keyLeft: key.left,
           keyRight: key.right,
           keyGap: box.top - key.bottom,
+          ringGap: key.top - button.getBoundingClientRect().bottom - 3,
+          keyFont: parseFloat(getComputedStyle(chip).fontSize),
           bottom: box.bottom,
           clipped: el.scrollWidth > el.clientWidth
         }
@@ -284,6 +287,7 @@ try {
     assert.ok(Math.min(...gaps) >= 6 && labels.every((v) => !v.clipped), JSON.stringify({ w, labels, gaps }))
     const keyGaps = labels.slice(1).map((v, i) => v.keyLeft - labels[i].keyRight)
     assert.ok(Math.min(...keyGaps) >= 6 && labels.every((v) => v.keyGap >= 6 && v.bottom <= h), JSON.stringify({ w, labels, keyGaps }))
+    assert.ok(labels.every(v => v.ringGap >= 6 && v.keyFont >= 10.5), JSON.stringify({ w, labels }))
     const forged = labels.slice(4, 6)
     assert.ok(
       forged.every(

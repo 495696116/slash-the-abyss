@@ -153,6 +153,13 @@ try {
     const video = game.locator('.pavo-film:not([hidden]) video')
     await video.waitFor({ state: 'visible' })
     assert.equal(new URL(await video.getAttribute('src'), url).pathname, gameSlots[key])
+    if (key === 'intro') {
+      await game.evaluate(() => window.addEventListener('contextmenu', e => {
+        window.filmMenu = [e.isTrusted, e.defaultPrevented, !!e.target.closest('.pavo-film')]
+      }, { once: true }))
+      await game.mouse.click(480, 270, { button: 'right' })
+      assert.deepEqual(await game.evaluate(() => window.filmMenu), [true, true, true])
+    }
     if (skip) await game.keyboard.press('Space')
     await game.waitForFunction(() => !window.__ZHANYUAN_DEBUG__.getState().cinematicVideo)
     const s = await game.evaluate(() => window.__ZHANYUAN_DEBUG__.getState())

@@ -100,7 +100,7 @@ const controls = [
   ['空格 / Shift', '闪避 · 收身后 0.38 秒内轻击追斩'],
   ['中键 / Tab', '锁敌或解锁 · 滚轮切换对手'],
   ['Q / F', '第一、第二铭刻刀魂'],
-  ['V', '镇魂刀阵 · 消耗八成魂力'],
+  ['V', '八卦镇魂刀阵 · 召下八柄镇魂巨剑，消耗八成魂力'],
   ['E / R', '饮用灵丹 · 回复四十五点气血'],
   ['F3', '状态与输入探针'],
   ['M / Esc', '声音 / 暂停与招式谱']
@@ -449,8 +449,8 @@ export class UI {
         locked ? '100%' : ((s.soulCooldowns[i] || 0) / (i === 2 ? 520 : 265)) * 100 + '%'
       )
       b.style.setProperty('--charge', Math.min(100, (s.energy / (i === 2 ? 80 : 18)) * 100) + '%')
-      const full = i === 2 ? '镇魂刀阵' : s.souls[i]?.name || '待铭刻'
-      b.querySelector('.skill-label')!.textContent = shortInscription(full)
+      const full = i === 2 ? '八卦镇魂刀阵' : s.souls[i]?.name || '待铭刻'
+      b.querySelector('.skill-label')!.textContent = i === 2 ? '镇魂刀阵' : shortInscription(full)
       b.title = `${full}（${['Q', 'F', 'V'][i]}）`
       b.setAttribute('aria-label', b.title)
     }

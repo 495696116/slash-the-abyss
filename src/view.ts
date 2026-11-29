@@ -214,11 +214,13 @@ export class View {
       new T.Vector2(((x - rect.left) / rect.width) * 2 - 1, 1 - ((y - rect.top) / rect.height) * 2),
       this.camera
     )
+    const ray = this.ray.ray
     const plane = new T.Plane(v(0, 1, 0), -this.at.y + 0.85)
-    if (!this.ray.ray.intersectPlane(plane, p)) return {}
+    // Above the horizon there is no ground point to pick, but the cursor still has an azimuth.
+    if (!ray.intersectPlane(plane, p)) return { aimDX: ray.direction.x, aimDZ: ray.direction.z }
     for (let i = 0; i < 3; i++) {
       plane.constant = -groundY(p.x, p.z)
-      if (!this.ray.ray.intersectPlane(plane, p)) return {}
+      if (!ray.intersectPlane(plane, p)) return { aimDX: ray.direction.x, aimDZ: ray.direction.z }
     }
     return { aimX: p.x, aimZ: p.z }
   }
@@ -367,7 +369,7 @@ export class View {
         )
         eye = at
           .clone()
-          .addScaledVector(side, 3.64)
+          .addScaledVector(side, b.mode === 'awaken' ? 4.63 : 3.64)
           .addScaledVector(between, 1.1)
           .add(v(0, 0.45, 0))
         fov = 43
@@ -404,7 +406,7 @@ export class View {
       fov = 48
       if (event?.type === 'sword_judgment') {
         at.y += .85
-        eye = at.clone().add(v(4.85, 3.45, 8.6))
+        eye = at.clone().add(v(-5.0, 4.0, 8.2))
       } else if (event?.type === 'wave_triple') {
         const front = v(Math.sin(event.angle), 0, Math.cos(event.angle))
         const side = v(front.z, 0, -front.x)
