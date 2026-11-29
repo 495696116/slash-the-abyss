@@ -1,6 +1,6 @@
 {
   "name": "slash-the-abyss",
-  "version": "1.1.0",
+  "version": "3.2.0",
   "private": true,
   "type": "module",
   "license": "MIT",
@@ -12,7 +12,11 @@
     "sync-models": "node scripts/sync-models.mjs",
     "test": "node --test tests/rules.test.mjs",
     "test:review": "node tests/review.mjs",
-    "test:pace": "node tests/pace.mjs"
+    "test:cutscenes": "node tests/cutscenes.mjs",
+    "test:pace": "node tests/pace.mjs",
+    "sync-v2-assets": "node scripts/sync-v2-assets.mjs",
+    "sync-v3-assets": "node scripts/sync-v3-assets.mjs",
+    "test:seal": "node tests/seal.mjs"
   },
   "dependencies": {
     "three": "0.187.0"

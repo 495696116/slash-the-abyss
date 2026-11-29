@@ -3,6 +3,19 @@ export function duelist(s) {
   const p = s.player,
     foes = s.enemies.filter((e) => e.hp > 0)
   const dist = (e) => Math.hypot(e.x - p.x, e.z - p.z)
+  if (
+    s.ruleset === '2.0' &&
+    (!foes.length || (s.stage === 3 && !s.bossEntered) || Math.min(...foes.map(dist)) > 8)
+  ) {
+    // Follow a distant opponent through the bend; once the seal is clear walk to its opening.
+    const next = foes.sort((a, b) => dist(a) - dist(b))[0]
+    const x = next && s.stage !== 3 ? next.x : s.stage === 1 ? -2.1 : s.stage === 2 ? 1.1 : 1.5
+    return {
+      x: Math.abs(x - p.x) > 0.53 ? Math.sign(x - p.x) : 0,
+      z: next && s.stage !== 3 && next.z > p.z + 1 ? 1 : -1
+    }
+  }
+  if (s.ruleset === '2.0' && p.hp <= 75 && s.flasks > 0) return { drink: true }
   const marked = foes.find((e) => e.parryWindow > 0 && dist(e) < 5)
   const foe = marked || foes.find((e) => e.id === s.token) || foes.sort((a, b) => dist(a) - dist(b))[0]
   if (!foe) return {}

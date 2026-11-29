@@ -1,462 +1,695 @@
 import * as T from 'three'
-import { CrescentRibbons } from './ribbon'
+import { perilous } from './beats'
+import { metalBurst, skinContact, hitText } from './impact'
 import type { Figure } from './figures'
-import type { Actor, Effect, World } from './types'
+import { revenantWisp, spiritClock } from './equipment'
+import { groundY, randomStream } from './route'
+import { findAsset, texture, type AssetMap } from './library'
+import type { World, Effect } from './types'
+
 const TAU = Math.PI * 2,
-  V = T.Vector3
-const v = (x: number, y: number, z: number) => new V(x, y, z)
-type Palette = { r: number; g: number; b: number }
-const hash = (n: number) => {
-  const x = Math.sin(n * 127.3 + 31.4) * 43758.5
-  return x - Math.floor(x)
+  up = new T.Vector3(0, 1, 0)
+const vertex =
+  'varying vec2 u;varying vec3 localP,viewN,viewRay;void main(){u=uv;localP=position;viewN=normalMatrix*normal;vec4 mv=modelViewMatrix*vec4(position,1.);viewRay=-mv.xyz;gl_Position=projectionMatrix*mv;}'
+const white = new T.DataTexture(new Uint8Array([139, 139, 139, 255]), 1, 1)
+white.needsUpdate = true
+const noise = { value: white },
+  inkTex = { value: white }
+const common =
+  'varying vec2 u;varying vec3 localP,viewN,viewRay;uniform float age,clock;uniform vec3 tint;uniform sampler2D noiseMap,inkMap;'
+function shader(color: T.Color, frag: string, add = true) {
+  return new T.ShaderMaterial({
+    uniforms: {
+      age: { value: 0 },
+      clock: { value: 0 },
+      tint: { value: color },
+      noiseMap: noise,
+      inkMap: inkTex
+    },
+    side: T.DoubleSide,
+    depthWrite: false,
+    transparent: true,
+    blending: add ? T.AdditiveBlending : T.NormalBlending,
+    vertexShader: vertex,
+    fragmentShader: common + 'void main(){' + frag + '}'
+  })
 }
-function tone(h: number, k = 1) {
-  const c = new T.Color().setHSL((((h % 360) + 360) % 360) / 360, 0.82, 0.58, T.SRGBColorSpace)
-  return { r: c.r * k, g: c.g * k, b: c.b * k }
+function plane<M extends T.Material>(size: number, mat: M) {
+  const m = new T.Mesh(new T.PlaneGeometry(size, size), mat)
+  m.rotation.x = -Math.PI * 0.5
+  m.renderOrder = 3
+  return m
+}
+const palette = (h: number) => new T.Color().setHSL((h % 360) / 360, 0.68, 0.61, T.SRGBColorSpace)
+function fan(span: number, width = 0.28) {
+  const pos: number[] = [],
+    uv: number[] = [],
+    ix: number[] = []
+  for (let i = 0; i <= 68; i++) {
+    const u = i / 68,
+      a = (u - 0.5) * span,
+      w = Math.sin(Math.PI * u) ** 0.63
+    for (let j = 0; j < 4; j++) {
+      const v = j / 3,
+        r = 0.74 + v * width * w,
+        y = 0.21 + 0.27 * Math.sin(a + 0.52) + 0.05 * Math.sin(v * Math.PI) * w
+      pos.push(Math.sin(a) * r, y, Math.cos(a) * r)
+      uv.push(u, v)
+      if (i < 68 && j < 3) {
+        const n = i * 4 + j
+        ix.push(n, n + 1, n + 4, n + 1, n + 5, n + 4)
+      }
+    }
+  }
+  const g = new T.BufferGeometry()
+  g.setAttribute('position', new T.Float32BufferAttribute(pos, 3))
+  g.setAttribute('uv', new T.Float32BufferAttribute(uv, 2))
+  g.setIndex(ix)
+  return g
+}
+const arcGeo = fan(3.95),
+  fineArc = fan(3.65, 0.145)
+const crescent = `float lead=min(1.,age*3.6+.69);float band=(1.-smoothstep(lead-.05,lead+.02,u.x))*smoothstep(max(-.1,lead-.93),lead-.40,u.x);
+float er=texture2D(noiseMap,vec2(u.x*2.7-clock*.55,u.y*.79)).r;
+float ridges=texture2D(inkMap,vec2(u.x*1.6-clock*.45,u.y)).r;
+float grain=.5+.5*sin(u.y*70.+u.x*19.-clock*20.+er*5.);
+float edge=exp(-abs(u.y-.89)*16.);float body=.17+.36*grain+.48*ridges;
+float dissolve=smoothstep(age*.84-.16,age*.84+.13,er*.59+.21+.32*u.y);
+gl_FragColor=vec4(mix(tint*(body+.45),vec3(2.05,1.72,1.22),max(edge,.68*smoothstep(lead-.31,lead,u.x))),band*dissolve*(1.-smoothstep(.50,1.,age))*(.17+.67*u.y));`
+const inkArc = `float e=texture2D(noiseMap,vec2(u.x*2.3,u.y)).r;float sweep=smoothstep(u.x-.07,u.x+.11,age*3.2+.63);
+gl_FragColor=vec4(.071,.009,.023,sweep*(1.-age)*(.23+e*.62)*sin(3.14159*u.y));`
+const glyph = `vec2 p=(u-.5)*2.;float r=length(p),a=atan(p.y,p.x);float spin=clock*.56;
+float rings=exp(-abs(r-.88)*105.)+.63*exp(-abs(r-.81)*144.)+.72*exp(-abs(r-.56)*112.);
+float runeA=mod(a+spin+3.14159,.523599)-.2618;vec2 g=vec2(runeA*2.1,(r-.69)*5.);
+float stem=exp(-abs(g.x+.12)*39.)*step(abs(g.y),.43);
+float prism=exp(-abs(abs(g.x)+abs(g.y*.62)-.205)*49.);
+float arm=exp(-abs(g.y+g.x*.58-.20)*33.)*step(abs(g.x),.19);
+float teeth=pow(max(0.,cos((a-spin*.64)*40.)),12.)*smoothstep(.88,.91,r)*(1.-smoothstep(.94,.98,r));
+float star=exp(-abs(r-(.41+.11*cos((a-spin)*6.)))*86.);
+float shock=exp(-abs(r-fract(age*1.9))*(36.+64.*age))*(1.-age);
+float q=(rings+teeth+star+stem+prism+arm+shock*.7)*smoothstep(0.,.09,age)*(1.-smoothstep(.65,1.,age))*step(r,1.);
+gl_FragColor=vec4(mix(tint,vec3(1.92,1.60,.96),clamp(q-.38,0.,1.)),clamp(q,0.,1.));`
+const beamFrag = `float az=.40+.6*pow(abs(sin(u.x*12.566+clock*.26)),4.);
+float face=abs(dot(normalize(viewN),normalize(viewRay)));float f=pow(1.-u.y,1.58)*az*pow(smoothstep(0.,.96,face),1.8);gl_FragColor=vec4(tint*(.8+f*.84),f*(1.-age)*.55);`
+function beam(radius: number, h: number, mat: T.Material) {
+  const mesh = new T.Mesh(new T.CylinderGeometry(radius * 0.65, radius, h, 14, 1, true), mat)
+  mesh.position.y = h * 0.5
+  mesh.renderOrder = 4
+  return mesh
+}
+function flyingBlade() {
+  const geo = new T.BufferGeometry(),
+    v = [0, -1, 0, -0.095, 0.34, 0, 0, 0.34, 0.044, 0.095, 0.34, 0, 0, 0.34, -0.044, 0, 0.45, 0],
+    ix = [0, 2, 1, 0, 3, 2, 0, 4, 3, 0, 1, 4, 1, 2, 5, 2, 3, 5, 3, 4, 5, 4, 1, 5]
+  function diamond(x: number, y: number, rx: number, ry: number, rz: number) {
+    const n = v.length / 3
+    v.push(x - rx, y, 0, x, y - ry, 0, x + rx, y, 0, x, y + ry, 0, x, y, rz, x, y, -rz)
+    for (let i = 0; i < 4; i++) ix.push(n + i, n + ((i + 1) % 4), n + 4, n + ((i + 1) % 4), n + i, n + 5)
+  }
+  diamond(0, 0.4, 0.21, 0.055, 0.052)
+  diamond(0, 0.57, 0.029, 0.17, 0.031)
+  diamond(0, 0.744, 0.048, 0.057, 0.038)
+  geo.setAttribute('position', new T.Float32BufferAttribute(v, 3))
+  geo.setIndex(ix)
+  geo.computeVertexNormals()
+  return geo
+}
+const swordGeo = flyingBlade()
+const spellTypes = new Set([
+  'sword_judgment',
+  'meteor_cleave',
+  'wave_triple',
+  'phantom_clone',
+  'vortex_pull',
+  'frost_nova',
+  'releaseSeal'
+])
+const slashes = new Set(['slash', 'heavySlash', 'execute', 'enemySlash'])
+interface Visual {
+  root: T.Group
+  air?: T.Mesh
+  label?: T.Sprite
+  ghosts?: T.MeshBasicMaterial[]
+  contact?: { skinned: boolean; point: number[]; sparks: number }
+  mats: T.ShaderMaterial[]
+  swords?: T.InstancedMesh
+  tails?: T.InstancedMesh
+  seeds?: number[]
+  particles?: T.Points
+  trail?: T.Mesh<T.BufferGeometry, T.ShaderMaterial>
+}
+function oriented(mesh: T.Object3D, x: number, z: number) {
+  const n = new T.Vector3(
+    groundY(x - 0.14, z) - groundY(x + 0.14, z),
+    0.28,
+    groundY(x, z - 0.14) - groundY(x, z + 0.14)
+  ).normalize()
+  mesh.quaternion.setFromUnitVectors(up, n)
 }
 export class Effects {
   root = new T.Group()
-  private geo = new T.BufferGeometry()
-  private max = 36000
-  private positions = new Float32Array(this.max * 3)
-  private colors = new Float32Array(this.max * 3)
-  private uv = new Float32Array(this.max * 2)
-  private count = 0
-  private material: T.ShaderMaterial
-  private ribbons = new CrescentRibbons()
-  private emberLight = new T.PointLight(0xfb612b, 0, 5.2, 2)
-  private lastFrame = -1
-  private lastStage = 0
+  private active = new Map<number, Visual>()
+  private drops = new Map<number, Visual>()
+  private warnings = new Map<string, ReturnType<Effects['warning']>>()
+  readonly airPulse = new T.Vector4(0, 0, 0, 0)
+  private projected = new T.Vector3()
+  private projectiles = new Map<number, T.Group>()
+  private models: Map<string, T.Object3D> = new Map()
+  private object = new T.Object3D()
+  private bag = new T.Vector2(-0.86, -0.76)
+  private puffGeo = new T.BufferGeometry()
   constructor() {
-    for (const [name, arr, size] of [
-      ['position', this.positions, 3],
-      ['color', this.colors, 3],
-      ['uv', this.uv, 2]
-    ] as const)
-      this.geo.setAttribute(name, new T.BufferAttribute(arr, size).setUsage(T.DynamicDrawUsage))
-    this.material = new T.ShaderMaterial({
-      side: T.DoubleSide,
-      transparent: true,
-      depthWrite: false,
-      blending: T.AdditiveBlending,
-      vertexColors: true,
-      uniforms: { t: { value: 0 } },
-      vertexShader: `varying vec2 st;varying vec3 ink;void main(){st=uv;ink=color;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}`,
-      fragmentShader: `varying vec2 st;varying vec3 ink;uniform float t;void main(){float edge=1.-abs(st.y*2.-1.);float scroll=.72+.28*sin(st.x*36.-t*23.+sin(st.x*19.-t*7.)*1.7);float a=(.19+.81*pow(max(0.,edge),.65))*scroll;gl_FragColor=vec4(min(ink,vec3(2.2)),a);}`
-    })
-    const mesh = new T.Mesh(this.geo, this.material)
-    mesh.frustumCulled = false
-    mesh.renderOrder = 5
-    this.root.add(mesh, this.ribbons.root, this.emberLight)
+    const rd = randomStream(4791),
+      xyz: number[] = []
+    for (let i = 0; i < 22; i++) xyz.push((rd() - 0.5) * 0.7, rd() * 0.65, (rd() - 0.5) * 0.7)
+    this.puffGeo.setAttribute('position', new T.Float32BufferAttribute(xyz, 3))
+  }
+  async load(map: AssetMap, models: Map<string, T.Object3D>) {
+    this.models = models
+    await Promise.all(
+      [
+        [noise, /noise.*erosion/],
+        [inkTex, /ink.*streak/]
+      ].map(async (pair) => {
+        const [uniform, re] = pair as [{ value: T.Texture }, RegExp],
+          url = findAsset(map, re)
+        if (url) uniform.value = await texture(url)
+      })
+    )
   }
   clear() {
-    this.ribbons.clear()
-    this.lastFrame = -1
-  }
-  private vertex(p: T.Vector3, c: Palette, u: number, w: number) {
-    if (this.count >= this.max) return
-    const i = this.count++
-    this.positions.set([p.x, p.y, p.z], i * 3)
-    this.colors.set([c.r, c.g, c.b], i * 3)
-    this.uv.set([u, w], i * 2)
-  }
-  private quad(a: T.Vector3, b: T.Vector3, c: T.Vector3, d: T.Vector3, col: Palette, u = 0, u2 = 1) {
-    this.vertex(a, col, u, 0)
-    this.vertex(b, col, u, 1)
-    this.vertex(d, col, u2, 0)
-    this.vertex(b, col, u, 1)
-    this.vertex(c, col, u2, 1)
-    this.vertex(d, col, u2, 0)
-  }
-  private stroke(a: T.Vector3, b: T.Vector3, width: number, col: Palette) {
-    const delta = b.clone().sub(a),
-      side = delta
-        .clone()
-        .cross(Math.abs(delta.y) > Math.abs(delta.z) ? v(0, 0, 1) : v(0, 1, 0))
-        .normalize()
-        .multiplyScalar(width)
-    this.quad(a.clone().sub(side), a.clone().add(side), b.clone().add(side), b.clone().sub(side), col)
-  }
-  private circle(
-    x: number,
-    z: number,
-    y: number,
-    r: number,
-    width: number,
-    col: Palette,
-    start = 0,
-    span = TAU,
-    tilt = 0
-  ) {
-    const n = Math.ceil((40 * Math.abs(span)) / TAU) + 2
-    const at = (a: number, rad: number) =>
-      v(x + Math.sin(a) * rad, y + Math.sin(a - start) * tilt, z + Math.cos(a) * rad)
-    for (let k = 0; k < n; k++) {
-      const a = start + (k / n) * span,
-        b = start + ((k + 1) / n) * span
-      this.quad(
-        at(a, r - width),
-        at(a, r + width),
-        at(b, r + width),
-        at(b, r - width),
-        col,
-        k / n,
-        (k + 1) / n
-      )
+    for (const pool of [this.active, this.drops]) {
+      for (const x of pool.values()) this.release(x)
+      pool.clear()
     }
   }
-  private slash(e: Effect, life: number, energy: number) {
-    const heavy = e.type !== 'slash' && e.type !== 'enemySlash',
-      span = heavy ? 3.98 : 2.91
-    const c = tone(e.hue, energy * 1.95),
-      ice = tone(e.hue + 12, energy * 0.76)
-    for (let j = 0; j < 3; j++) {
-      const n = 29,
-        outer = e.size * (1 - j * 0.074),
-        thickness = j === 0 ? (heavy ? 0.2 : 0.105) : 0.026
-      for (let k = 0; k < n; k++) {
-        const point = (k: number, rad: number) => {
-          const f = k / n,
-            a = e.angle - span * 0.51 + (f * 0.85 + life * 0.15) * span
-          return v(
-            e.x + Math.sin(a) * rad,
-            0.84 + f * 0.52 + Math.sin(f * Math.PI) * 0.19 + j * 0.034,
-            e.z + Math.cos(a) * rad
+  impactEvidence(id: number) {
+    return this.active.get(id)?.contact
+  }
+  private release(v: Visual) {
+    v.label?.material.dispose()
+    v.ghosts?.forEach((m) => m.dispose())
+    if (v.trail) {
+      v.trail.removeFromParent()
+      v.trail.geometry.dispose()
+      v.trail.material.dispose()
+    }
+    v.root.removeFromParent()
+    for (const m of v.mats) m.dispose()
+    v.root.traverse((o) => {
+      if (v.ghosts && o instanceof T.SkinnedMesh) o.skeleton.dispose()
+      if (
+        o instanceof T.Mesh &&
+        !o.userData.sharedGeometry &&
+        o.geometry !== arcGeo &&
+        o.geometry !== fineArc &&
+        o.geometry !== swordGeo
+      )
+        o.geometry.dispose()
+      if (o instanceof T.InstancedMesh) o.dispose()
+    })
+  }
+  private create(e: Effect, figures: Map<string, Figure>): Visual {
+    const v: Visual = { root: new T.Group(), mats: [] },
+      g = v.root,
+      c = palette(e.hue)
+    const mat = (code: string, add = true) => {
+      const m = shader(c, code, add)
+      v.mats.push(m)
+      return m
+    }
+    if (e.type === 'executionSeal') {
+      g.add(plane(e.size * 2, mat(glyph)))
+    } else if (e.type === 'bladeImpact' || (e.type === 'parry' && e.emphasis)) {
+      const burst = metalBurst(e)
+      g.add(burst.mesh)
+      v.mats.push(burst.mesh.material)
+      const ring = new T.Mesh(
+        new T.PlaneGeometry(2.75, 2.75),
+        mat(`vec2 p=(u-.5)*2.;float r=length(p),a=atan(p.y,p.x);
+        float n=texture2D(noiseMap,vec2(a*.31+clock*.2,r)).r;
+        float ring=exp(-abs(r-.035-min(.91,age*2.35)-.023*(n-.5))*85.);
+        float cross=exp(-abs(p.x+p.y*.82)*64.)+exp(-abs(p.y-p.x*.82)*91.);
+        gl_FragColor=vec4(mix(vec3(.90,.48,.18),vec3(2.05,1.76,1.30),ring),(.13*ring+.62*cross*(1.-smoothstep(.014,.45,r))*(1.-smoothstep(.06,.29,age)))*(1.-smoothstep(.22,.58,age))*(.57+.43*n));`)
+      )
+      ring.renderOrder = 6
+      g.add(ring)
+      v.air = ring
+      v.label = hitText(e)
+      g.add(v.label)
+      const ink = mat('', false)
+      ink.vertexShader = `uniform float age;void main(){vec3 p=position*vec3(4.9,2.9,3.2)*age;
+        p.x+=age*.72;p.y-=age*age*1.8;vec4 mv=modelViewMatrix*vec4(p,1.);
+        gl_PointSize=clamp((25.+32.*fract(position.y*91.))*(1.-age)/max(1.,-mv.z),1.,14.);gl_Position=projectionMatrix*mv;}`
+      ink.fragmentShader =
+        'uniform float age;void main(){float d=length(gl_PointCoord-.5);gl_FragColor=vec4(.071,.012,.018,(1.-smoothstep(.07,.5,d))*(1.-age)*.67);}'
+      g.add(new T.Points(this.puffGeo, ink))
+      const skin = skinContact(e, figures)
+      const point = skin?.point || new T.Vector3(e.x, groundY(e.x, e.z) + 1, e.z)
+      v.contact = { point: point.toArray(), skinned: !!skin?.skinned, sparks: burst.count }
+    } else if (e.type === 'arc' || e.type === 'thrust') {
+      const link = e.type === 'arc'
+      const dx = (e.x2 ?? e.x) - e.x,
+        dz = (e.z2 ?? e.z) - e.z
+      const range = link ? Math.hypot(dx, dz) : Math.min(e.size, 2.65)
+      const lift = link ? groundY(e.x + dx, e.z + dz) - groundY(e.x, e.z) : 0.21
+      for (let strand = 0; strand < 2; strand++) {
+        const knots = Array.from({ length: 7 }, (_, i) => {
+          const k = i / 6,
+            arch = Math.sin(k * Math.PI)
+          return new T.Vector3(
+            arch * (link ? 0.092 : 0.064) * Math.sin(i * 1.7 + strand * 2),
+            1.04 + k * lift + arch * (link ? 0.13 : 0.047) * Math.cos(i * 1.8 + strand),
+            k * range
           )
-        }
-        const width = Math.max(0.002, thickness * Math.sin(((k + 0.5) / n) * Math.PI) ** 0.65)
-        this.quad(
-          point(k, outer - width),
-          point(k, outer),
-          point(k + 1, outer),
-          point(k + 1, outer - width),
-          j === 0 ? c : ice,
-          k / n,
-          (k + 1) / n
-        )
+        })
+        const curve = new T.CatmullRomCurve3(knots)
+        const gold =
+          mat(`float taper=sin(u.x*3.14159);float fibre=texture2D(inkMap,vec2(u.x*2.-age*.67,u.y)).r;
+          float spark=exp(-abs(u.x-age*1.45)*11.);float f=taper*(.34+.45*fibre+.21*spark)*(1.-smoothstep(.18,.80,age));
+          gl_FragColor=vec4(mix(vec3(.53,.25,.10),vec3(1.65,1.12,.63),fibre+spark*.23),f*.88);`)
+        g.add(new T.Mesh(new T.TubeGeometry(curve, 24, strand ? 0.01 : 0.022, 5, false), gold))
       }
-    }
-  }
-  private sparks(e: Effect, p: number, energy: number) {
-    const n = e.type === 'parry' ? 36 : e.type === 'hit' ? 19 : 13
-    for (let j = 0; j < n; j++) {
-      const b = hash(e.id * 13 + j * 5),
-        a = e.angle + (hash(e.id + j * 11) - 0.5) * (e.type === 'hit' ? 2.8 : TAU)
-      const d = (0.12 + (1 - (1 - p) ** 2) * (1.1 + b * 1.8)) * e.size
-      const y = 0.79 + (1 + b * 2.5) * p - 2.2 * p * p
-      const x = e.x + Math.sin(a) * d,
-        z = e.z + Math.cos(a) * d
-      this.stroke(
-        v(x, y, z),
-        v(x - Math.sin(a) * (0.07 + 0.14 * b), y - 0.056, z - Math.cos(a) * (0.07 + 0.14 * b)),
-        0.012 + 0.012 * b,
-        tone(e.hue + b * 16, energy * (0.8 + b))
+    } else if (slashes.has(e.type) || e.type === 'bladeWave') {
+      if (e.cut !== undefined && e.type !== 'bladeWave') {
+        const wind = mat('', false)
+        wind.vertexShader =
+          'uniform float age;void main(){vec3 p=position*vec3(1.3+age*2.8,.18+age*.75,1.6+age*3.);p.z-=age*.51;vec4 mv=modelViewMatrix*vec4(p,1.);gl_PointSize=clamp(32./max(.8,-mv.z),1.,9.);gl_Position=projectionMatrix*mv;}'
+        wind.fragmentShader =
+          'uniform float age;void main(){gl_FragColor=vec4(.58,.62,.64,(1.-smoothstep(.05,.5,length(gl_PointCoord-.5)))*(1.-age)*.55);}'
+        g.add(new T.Points(this.puffGeo, wind))
+      }
+      const cut = e.cut ?? 1,
+        rich = e.cut !== undefined || e.type === 'bladeWave'
+      const grip = rich ? figures.get(e.owner)?.gripMeasurement() : null
+      const slope = grip ? T.MathUtils.clamp((grip.tip[1] - grip.grip[1]) * 0.45, -0.45, 0.45) : 0
+      for (const layer of rich ? ['ink', 'outer', 'inner'] : ['ink', 'outer']) {
+        const under = layer === 'ink',
+          inner = layer === 'inner',
+          material = mat(under ? inkArc : crescent, !under)
+        material.userData.seconds = under ? 0.55 : 0.28
+        if (rich && !under)
+          material.uniforms.tint.value = new T.Color(
+            inner ? 0xe0e7d8 : cut === 0 || cut === 3 ? 0xffbc65 : 0xe5aa62
+          )
+        else if (e.type === 'enemySlash' && !under)
+          material.uniforms.tint.value = new T.Color(e.owner === 'swift' ? 0xbcbab0 : 0xae845e)
+        const mesh = new T.Mesh(rich ? fineArc : arcGeo, material)
+        mesh.renderOrder = under ? 4 : 6
+        mesh.scale.setScalar(
+          e.size * (rich && e.type !== 'bladeWave' ? 0.79 : 1) * (under ? 1.045 : inner ? 0.82 : 1)
+        )
+        mesh.position.y =
+          (grip ? T.MathUtils.clamp(grip.grip[1] - groundY(e.x, e.z), 0.65, 1.2) - 0.38 : 0.44) +
+          (inner ? 0.14 : 0)
+        mesh.rotation.set(
+          -0.08 - slope * 0.42,
+          inner ? 0.1 : 0,
+          (cut === 2 ? -0.38 : cut === 0 ? -0.55 : 0.28) + slope * 0.42
+        )
+        if (e.type === 'bladeWave') {
+          mesh.scale.y *= 0.22
+          mesh.position.y = 0.16
+        }
+        g.add(mesh)
+      }
+    } else if (e.type === 'blink') {
+      const dx = e.x2 === undefined ? 0 : e.x2 - e.x,
+        dz = e.z2 === undefined ? 0 : e.z2 - e.z
+      v.ghosts = []
+      const figure = figures.get(e.owner)
+      for (let i = 0; i < 3; i++) {
+        const ghost = figure?.afterimage()
+        if (!ghost) continue
+        const at = i * 0.33
+        ghost.image.position.set(
+          0,
+          groundY(e.x + dx * at, e.z + dz * at) - groundY(e.x, e.z) - 0.077,
+          Math.hypot(dx, dz) * at
+        )
+        g.add(ghost.image)
+        v.ghosts.push(ghost.mat)
+      }
+    } else if (spellTypes.has(e.type) || e.type === 'judgmentBlades') {
+      const radius = Math.min(e.size, 5.5)
+      if (e.type === 'sword_judgment' || e.type === 'judgmentBlades') g.add(plane(radius * 2, mat(glyph)))
+      for (const [w, h] of [
+        [0.13, 5],
+        [0.46, 4.3],
+        [1.1, 3.75]
+      ])
+        g.add(beam(w, h, mat(beamFrag)))
+      const n = e.type === 'judgmentBlades' ? 3 : 12,
+        material = mat(
+          `float er=texture2D(noiseMap,localP.xz*3.+localP.y*.74).r;if(age>.71&&localP.y+1.<(age-.71)*7.+er*.26)discard;float face=.45+.55*abs(dot(normalize(viewN),normalize(vec3(.6,.7,.35))));vec3 blade=mix(tint*.5,vec3(1.73,1.37,.72),face);if(localP.y>.46)blade*=.65;gl_FragColor=vec4(blade,.98);`,
+          false
+        )
+      material.vertexShader = vertex.replace('modelViewMatrix*vec4', 'modelViewMatrix*instanceMatrix*vec4')
+      const swords = new T.InstancedMesh(swordGeo, material, n)
+      swords.frustumCulled = false
+      g.add(swords)
+      v.swords = swords
+      const tailMat = mat(
+        `float f=pow(1.-u.y,1.48);gl_FragColor=vec4(tint*1.9,f*(1.-smoothstep(.38,.72,age))*.67);`
       )
-    }
-  }
-  private renderEffect(e: Effect) {
-    const p = e.age / e.life,
-      k = (1 - p) ** 0.76,
-      c = tone(e.hue, k * 1.55)
-    if (['slash', 'heavySlash', 'enemySlash', 'execute'].includes(e.type)) {
-      if (e.type === 'enemySlash' && e.owner !== 'master') this.slash(e, p, k)
-      if (e.type === 'execute') this.sparks(e, p, k)
-    } else if (e.type === 'ignition' || e.type === 'waveTell') {
-      this.circle(e.x, e.z, 0.07, 0.42 + e.size * (e.type === 'ignition' ? p : 1 - p) * 0.78, 0.043, c)
+      tailMat.vertexShader = material.vertexShader
+      const tails = new T.InstancedMesh(new T.ConeGeometry(0.105, 2.8, 6, 1, true), tailMat, n)
+      tails.frustumCulled = false
+      g.add(tails)
+      v.tails = tails
+      v.seeds = Array.from({ length: n }, (_, i) => 0.4 + ((i * 7) % 13) / 19)
+    } else if (e.type === 'ignition' || e.type === 'swordWave') {
+      const disc = plane(
+        e.size * 2,
+        mat(`vec2 p=(u-.5)*2.;float r=length(p),a=atan(p.y,p.x);
+        float heat=exp(-abs(r-(.23+.71*age))*54.)+.62*exp(-abs(r-(.16+.69*age))*97.);
+        float cracks=pow(max(0.,cos(a*12.+sin(r*16.)*.64)),20.)*(1.-smoothstep(.15,.9,r));
+        gl_FragColor=vec4(mix(vec3(.80,.074,.012),vec3(1.87,1.12,.34),heat),(.18*cracks+heat)*(1.-age));`)
+      )
+      g.add(disc)
       if (e.type === 'ignition') {
-        for (let j = 0; j < 18; j++) {
-          const phi = j * 2.399,
-            u = (p + hash(j)) % 1,
-            r = 0.56 + 0.32 * u
-          const x = e.x + Math.sin(phi + p * 4) * r,
-            z = e.z + Math.cos(phi + p * 4) * r
-          this.stroke(
-            v(x, 0.12 + u * 2.15, z),
-            v(x + 0.065, 0.3 + u * 2.15, z),
-            0.021 * (1 - u),
-            tone(18 + (j % 22), (1 - u) * 1.9)
-          )
-        }
+        const mist =
+          mat(`float s=sin(u.x*18.85-u.y*11.+clock*4.8);float a=pow(max(0.,s),6.)*(1.-u.y)*sin(age*3.14159);
+          gl_FragColor=vec4(mix(vec3(.96,.081,.018),vec3(1.7,.78,.14),u.y),a*.44);`)
+        const fire = new T.Mesh(new T.CylinderGeometry(0.52, 1.05, 2.6, 32, 1, true), mist)
+        fire.position.y = 1.3
+        g.add(fire)
       }
-    } else if (e.type === 'thrust' || e.type === 'rushTell') {
-      const len = e.size * (e.type === 'thrust' ? 0.5 + p * 0.75 : 0.88),
-        dir = v(Math.sin(e.angle), 0, Math.cos(e.angle))
-      const start = v(e.x, e.type === 'thrust' ? 0.83 : 0.047, e.z)
-      this.stroke(
-        start,
-        start.clone().addScaledVector(dir, len),
-        e.type === 'thrust' ? 0.075 : 0.018,
-        tone(e.hue, 1.1 * (e.type === 'thrust' ? k : 0.48 + p * 0.62))
-      )
-    } else if (['hit', 'parry', 'wound', 'vanish', 'shield', 'orbCast', 'feint'].includes(e.type)) {
-      this.sparks(e, p, k)
-      if (e.type === 'parry' || e.type === 'shield') {
-        this.circle(e.x, e.z, 0.048, 0.27 + p * e.size, 0.023, c)
-        this.circle(e.x, e.z, 0.7, 0.28 + p * e.size * 0.54, 0.022, c, 0, TAU, 0.34)
-      }
-    } else if (['ripple', 'dodge', 'staff', 'perfectDodge', 'recoil', 'frost_nova'].includes(e.type)) {
-      const radius = e.size * (0.14 + 0.86 * p)
-      this.circle(e.x, e.z, 0.035, radius, e.type === 'ripple' ? 0.012 : 0.037, c)
-      if (e.type !== 'ripple') this.circle(e.x, e.z, 0.045, radius * 0.84, 0.014, c)
-      if (e.type === 'frost_nova' || e.type === 'recoil') {
-        for (let j = 0; j < 16; j++) {
-          const a = (j / 16) * TAU
-          const x = e.x + Math.sin(a) * radius,
-            z = e.z + Math.cos(a) * radius
-          this.stroke(
-            v(x, 0.02, z),
-            v(
-              x + Math.sin(a) * 0.24,
-              Math.sin(p * Math.PI) * (0.34 + hash(j) * 0.63),
-              z + Math.cos(a) * 0.24
-            ),
-            0.042,
-            c
-          )
-        }
-      }
-    } else if (e.type === 'wave_triple') {
-      for (let j = 0; j < 3; j++) {
-        const a = e.angle + (j - 1) * 0.49,
-          d = 0.42 + p * e.size
-        const cx = e.x + Math.sin(a) * d,
-          cz = e.z + Math.cos(a) * d,
-          r = 0.7 + p * 0.58
-        const pos = (u: number, inset: number) => {
-          const theta = a + (u - 0.5) * 2.52,
-            w = inset * Math.sin(u * Math.PI)
-          return v(
-            cx + Math.sin(theta) * (r - w),
-            0.45 + j * 0.24 + u * 0.19 + Math.sin(u * Math.PI) * 0.13,
-            cz + Math.cos(theta) * (r - w)
-          )
-        }
-        for (let n = 0; n < 24; n++) {
-          const u = n / 24,
-            v2 = (n + 1) / 24
-          this.quad(pos(u, 0.19), pos(u, 0), pos(v2, 0), pos(v2, 0.19), tone(e.hue, k * 1.24), u, v2)
-          this.quad(
-            pos(u, 0.033),
-            pos(u, 0),
-            pos(v2, 0),
-            pos(v2, 0.033),
-            tone(e.hue + 9, k * 2.03),
-            u,
-            v2
-          )
-        }
-      }
-    } else if (e.type === 'vortex_pull') {
-      for (let j = 0; j < 4; j++)
-        for (let k = 0; k < 28; k++) {
-          const pos = (k: number) => {
-            const f = k / 28,
-              a = e.angle + (j * Math.PI) / 2 + p * 7 + f * 4.7,
-              r = e.size * (1 - f) * (0.52 + 0.3 * Math.sin(p * Math.PI)) + 0.11
-            return v(e.x + Math.sin(a) * r, 0.08 + f * 0.91, e.z + Math.cos(a) * r)
-          }
-          this.stroke(pos(k), pos(k + 1), 0.035 + Math.sin((k / 28) * Math.PI) * 0.04, c)
-        }
-    } else if (e.type === 'phantom_clone') {
-      const x = e.x,
-        z = e.z
-      this.circle(x, z, 0.05, 0.56, 0.039, c)
-      const body = [
-        v(x - 0.3, 0.86, z),
-        v(x - 0.24, 1.39, z),
-        v(x, 1.62, z),
-        v(x + 0.24, 1.39, z),
-        v(x + 0.28, 0.86, z)
-      ]
-      for (let j = 0; j < body.length - 1; j++) this.stroke(body[j], body[j + 1], 0.062, c)
-      this.stroke(v(x - 0.18, 0.9, z), v(x - 0.25, 0.08, z + 0.15), 0.076, c)
-      this.stroke(v(x + 0.13, 0.89, z), v(x + 0.2, 0.08, z - 0.16), 0.075, c)
-      this.circle(x, z, 1.67, 0.15, 0.041, c, 0, TAU, 0.11)
-      this.stroke(v(x - 0.31, 0.97, z), v(x - 0.63, 1.94, z + 0.43), 0.026, c)
-    } else if (e.type === 'arc' || e.type === 'thunder_chain') {
-      const start = v(e.x, 0.93, e.z),
-        end =
-          e.x2 !== undefined
-            ? v(e.x2, 1.08, e.z2!)
-            : v(e.x + Math.sin(e.angle) * e.size, 1.2, e.z + Math.cos(e.angle) * e.size)
-      let last = start
-      for (let j = 1; j <= 12; j++) {
-        const pos = start.clone().lerp(end, j / 12)
-        if (j < 12) {
-          pos.x += (hash(j * 3 + Math.floor(e.age / 4)) - 0.5) * 0.65
-          pos.y += (hash(j * 5 + e.id) - 0.5) * 0.56
-        }
-        this.stroke(last, pos, 0.027, c)
-        last = pos
-      }
-    } else if (e.type === 'meteor_cleave') {
-      const cx = e.x + Math.sin(e.angle) * 1.17,
-        cz = e.z + Math.cos(e.angle) * 1.17
-      this.stroke(v(cx - 0.89, 5.4 * (1 - p) + 0.12, cz - 0.61), v(cx, 0.08, cz), 0.18 * k, c)
-      this.circle(cx, cz, 0.06, e.size * p, 0.07, c)
-      this.sparks(e, p, k)
-    }
-  }
-  update(s: World, figures: Map<string, Figure>, time: number) {
-    if (this.lastStage !== s.stage || s.frame < this.lastFrame || s.frame - this.lastFrame > 10)
-      this.ribbons.clear()
-    this.lastStage = s.stage
-    this.count = 0
-    this.material.uniforms.t.value = time
-    this.ribbons.begin(time)
-    this.emberLight.intensity = 0
-    for (const e of s.effects) this.renderEffect(e)
-    const actors = [s.player, ...s.enemies]
-    for (const a of actors) {
-      if (a.hp <= 0) continue
-      if (a.mode === 'windup') {
-        const p = a.age / a.duration,
-          c = tone(a.feint ? 35 : 350, 0.52 + p * 0.72)
-        this.circle(a.x, a.z, 0.037, 0.6 + 0.17 * p, 0.021, c, a.facing - 0.9, 1.8)
-        for (const d of [-0.57, 0.57]) {
-          const ang = a.facing + d
-          this.stroke(
-            v(a.x + Math.sin(ang) * 0.83, 0.041, a.z + Math.cos(ang) * 0.83),
-            v(a.x + Math.sin(ang) * 1.94, 0.041, a.z + Math.cos(ang) * 1.94),
-            0.015,
-            c
-          )
-        }
-      }
-      if (a.parryWindow > 0 && a.kind !== 'student') {
-        this.circle(a.x, a.z, 0.052, 0.75 + 0.06 * Math.sin(time * 14), 0.044, tone(43, 2.0))
-        this.circle(a.x, a.z, 0.053, 0.91, 0.013, tone(43, 1.3))
-      }
-      if (
-        a.burst > 0 &&
-        a.kind !== 'student' &&
-        (a.kind === 'storm_brute' || (s.stage === 2 && s.ai.law.thornsCounterAura))
-      ) {
-        for (let n = 0; n < a.burst; n++)
-          this.circle(a.x, a.z, 0.62, 0.58, 0.023, tone(264, 1.23), time * 1.8 + n * Math.PI, 1.75, 0.14)
-      }
-      const f = figures.get(a.id)
-      if (!f) continue
-      this.ribbons.draw(s.phase === 'draw' && a.kind === 'master' && f.posedActor ? f.posedActor : a, f)
-      if (a.kind === 'claw' || a.kind === 'storm_brute') this.energyClaws(f, time + a.id.length * 0.31)
-      if (
-        a.kind === 'master' &&
-        s.stage === 3 &&
-        (s.phase === 'battle' || (s.phase === 'draw' && s.sceneTick > 34))
-      ) {
-        this.bladeFire(f, time, s.bossPhase === 2)
-        if (s.bossPhase === 2) {
-          this.emberLight.position.copy(f.blade.localToWorld(v(0, 0.61, 0)))
-          this.emberLight.intensity = 5.0 + 1.05 * Math.sin(time * 17)
-        }
-      }
-    }
-    this.ribbons.finish()
-    for (const w of s.swordWaves) {
-      const r = 0.43 + w.age * 0.16,
-        fade = Math.min(1, (65 - w.age) / 15)
-      this.circle(w.x, w.z, 0.3, r, 0.125, tone(19, 1.65 * fade), 0, TAU, 0.085)
-      this.circle(w.x, w.z, 0.32, r + 0.07, 0.039, tone(44, 2.1 * fade), 0, TAU, 0.085)
-      this.circle(w.x, w.z, 0.044, r - 0.19, 0.033, tone(24, 0.93 * fade))
-    }
-    for (const orb of s.orbs) {
-      const c = tone(270, 1.63)
-      this.circle(orb.x, orb.z, 0.86, 0.17, 0.041, c, 0, TAU, 0.12)
-      this.stroke(v(orb.x, 0.86, orb.z), v(orb.x - orb.dx * 6, 0.89, orb.z - orb.dz * 6), 0.053, c)
-    }
-    this.lastFrame = s.frame
-    this.geo.setDrawRange(0, this.count)
-    for (const a of Object.values(this.geo.attributes) as T.BufferAttribute[]) {
-      a.clearUpdateRanges()
-      a.addUpdateRange(0, this.count * a.itemSize)
-      a.needsUpdate = true
-    }
-  }
-  private energyClaws(f: Figure, t: number) {
-    for (let i = 0; i < 2; i++) {
-      const elbow = (f.forearms[i] || f.arms[i].lower).getWorldPosition(v(0, 0, 0)),
-        wrist = (f.palms[i] || f.arms[i].end).getWorldPosition(v(0, 0, 0))
-      const axis = wrist.clone().sub(elbow).normalize(),
-        side = axis
-          .clone()
-          .cross(v(0, 1, 0))
-          .normalize(),
-        top = side.clone().cross(axis).normalize()
-      for (let l = 0; l < 2; l++) {
-        let last: T.Vector3 | null = null,
-          edge: T.Vector3 | null = null
-        for (let n = 0; n <= 12; n++) {
-          const u = n / 12,
-            ang = u * 3.7 + l * 3.14 + t * 0.63,
-            wound = side.clone().multiplyScalar(Math.sin(ang)).addScaledVector(top, Math.cos(ang))
-          const p = elbow
-            .clone()
-            .lerp(wrist, 0.39 + 0.61 * Math.min(1, u * 1.6))
-            .addScaledVector(axis, Math.max(0, u - 0.58) * 0.62)
-          p.addScaledVector(wound, 0.056 * (1 - u) + 0.017).addScaledVector(top, -0.069 * u * u)
-          const lip = p.clone().addScaledVector(wound, 0.028 * Math.sin(u * Math.PI))
-          if (last && edge)
-            this.quad(last, edge, lip, p, tone(349 + l * 6, 0.59 + 0.46 * u), (n - 1) / 12, u)
-          last = p
-          edge = lip
-        }
-      }
-      for (let k = 0; k < 6; k++) {
-        const u = (t * 0.83 + hash(k + i * 28)) % 1,
-          a = hash(k + 42) * TAU
-        const p = wrist
-          .clone()
-          .addScaledVector(axis, 0.08 + u * 0.16)
-          .addScaledVector(side, Math.sin(a) * (0.048 + 0.08 * u))
-          .addScaledVector(top, Math.cos(a) * (0.05 + 0.08 * u))
-        p.y += u * 0.16
-        this.stroke(p, p.clone().add(v(0.004, 0.022, 0)), 0.008, tone(353, (1 - u) * 1.26))
-      }
-    }
-  }
-  private bladeFire(f: Figure, time: number, awakened: boolean) {
-    f.blade.updateWorldMatrix(true, false)
-    for (let n = 0; n < (awakened ? 5 : 3); n++)
-      for (let j = 0; j < 10; j++) {
-        const point = (k: number) => {
-          const u = k / 10,
-            a = u * 6.9 + time * 5.1 + n * 2.09,
-            r = (0.061 + 0.049 * Math.sin(u * Math.PI)) * (awakened ? 1.55 : 1)
-          return f.blade.localToWorld(
-            v(Math.sin(a) * r, 0.1 + u * (awakened ? 1.38 : 0.91), Math.cos(a) * r)
-          )
-        }
-        this.stroke(
-          point(j),
-          point(j + 1),
-          (0.022 + 0.013 * Math.sin((j / 10) * Math.PI)) * (awakened ? 1.62 : 1),
-          tone((awakened ? 8 : 24) + n * 7, awakened ? 2.08 : 1.65)
+    } else if (e.type === 'footprint' || e.type === 'dodge') {
+      const print = plane(
+        e.type === 'dodge' ? 0.92 : 0.48,
+        mat(
+          `vec2 p=(u-.5)*vec2(3.2,1.65);float sole=length(p-vec2(0.,.105));float toe=length(p*vec2(1.08,1.3)+vec2(.05,.16));float f=(1.-smoothstep(.20,.40,min(sole,toe)))*(1.-age);gl_FragColor=vec4(.055,.084,.12,f*.62);`,
+          false
         )
-      }
-    for (let i = 0; i < (awakened ? 33 : 19); i++) {
-      const k = (time * 1.41 + hash(i)) % 1,
-        p = f.blade.localToWorld(v((hash(i + 4) - 0.5) * 0.13, 0.16 + hash(i + 9) * 1.03, 0.03))
-      p.y += k * 0.31
-      p.x += Math.sin(k * 9 + i) * 0.046
-      this.stroke(
-        p,
-        p.clone().add(v(0.016, 0.055 + k * 0.08, 0)),
-        0.013 + (1 - k) * 0.019,
-        tone(20 + hash(i) * 21, 1.75 * (1 - k))
       )
+      print.position.x = e.size > 0 ? 0.09 : -0.09
+      g.add(print)
+      const m = mat('')
+      m.vertexShader =
+        'uniform float age;void main(){vec3 p=position*(.22+age*6.);p.y+=sin(min(1.,age*5.)*3.14159)*.14;vec4 mv=modelViewMatrix*vec4(p,1.);gl_PointSize=clamp(12./max(1.,-mv.z),1.2,4.);gl_Position=projectionMatrix*mv;}'
+      m.fragmentShader =
+        'uniform float age;void main(){float f=(1.-smoothstep(.1,.5,length(gl_PointCoord-.5)))*(1.-smoothstep(.015,.22,age));gl_FragColor=vec4(.72,.84,.94,f*.68);}'
+      const pts = new T.Points(this.puffGeo, m)
+      g.add(pts)
+      v.particles = pts
+    } else {
+      // Snow scuffed by feet and short ink streaks mark contact on the stone.
+      const scuff = plane(
+        Math.min(3.2, Math.max(1, e.size * 1.36)),
+        mat(
+          `vec2 p=(u-.5)*2.;float n=texture2D(inkMap,vec2(u.x*.8,u.y*1.5)).r;
+        float lines=exp(-abs(p.y+.25*p.x*p.x+.13)*38.)+.49*exp(-abs(p.y-.17*p.x-.17)*61.);
+        float a=(1.-smoothstep(.08,.95,abs(p.x)))*lines*n*(1.-age);
+        gl_FragColor=vec4(.57,.54,.47,a*.49);`,
+          false
+        )
+      )
+      g.add(scuff)
+      if (e.type === 'hit' || e.type === 'parry' || e.type === 'wound') {
+        const m = mat('')
+        m.vertexShader =
+          'uniform float age;void main(){vec3 p=position*vec3(3.,2.1,3.)*age;p.y+=.86-age*age*.61;vec4 mv=modelViewMatrix*vec4(p,1.);gl_PointSize=clamp(19./max(1.,-mv.z),1.,5.);gl_Position=projectionMatrix*mv;}'
+        m.fragmentShader =
+          'uniform float age;uniform vec3 tint;void main(){gl_FragColor=vec4(tint*1.9,(1.-age)*(1.-smoothstep(.06,.5,length(gl_PointCoord-.5))));}'
+        g.add(new T.Points(this.puffGeo, m))
+      }
     }
+    if (e.secondaryHue !== undefined) {
+      const sparks = mat('')
+      sparks.uniforms.tint.value.setHSL(e.secondaryHue / 360, 0.63, 0.61)
+      sparks.vertexShader =
+        'uniform float age;void main(){vec3 p=position*vec3(3.1,1.4,3.1)*age;p.y+=.6+.45*sin(age*3.14);vec4 v=modelViewMatrix*vec4(p,1.);gl_PointSize=clamp(22./max(1.,-v.z),1.,6.);gl_Position=projectionMatrix*v;}'
+      sparks.fragmentShader =
+        'uniform float age;uniform vec3 tint;void main(){gl_FragColor=vec4(tint*1.7,(1.-age)*(1.-smoothstep(.05,.5,length(gl_PointCoord-.5))));}'
+      g.add(new T.Points(this.puffGeo, sparks))
+    }
+    g.position.set(e.x, groundY(e.x, e.z) + 0.077, e.z)
+    if (e.type === 'footprint' || e.type === 'dodge') oriented(g, e.x, e.z)
+    if (v.contact) g.position.fromArray(v.contact.point)
+    g.rotateY(
+      e.type === 'arc' && e.x2 !== undefined && e.z2 !== undefined
+        ? Math.atan2(e.x2 - e.x, e.z2 - e.z)
+        : e.angle
+    )
+    this.root.add(g)
+    return v
   }
-}
-export function paintedShadow() {
-  const g = new T.PlaneGeometry(1, 1)
-  const m = new T.ShaderMaterial({
-    transparent: true,
-    depthWrite: false,
-    vertexShader: `varying vec2 p;void main(){p=uv;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}`,
-    fragmentShader: `varying vec2 p;void main(){float a=1.-smoothstep(.04,.5,length(p-.5));gl_FragColor=vec4(.004,.009,.015,a*.69);}`
-  })
-  const shadow = new T.Mesh(g, m)
-  shadow.rotation.x = -Math.PI / 2
-  shadow.scale.set(1.42, 1.14, 1)
-  return shadow
+  private makeDrop(d: World['drops'][number]): Visual {
+    const v: Visual = { root: new T.Group(), mats: [] },
+      color = palette(d.item === 'L01' ? 155 : 39),
+      src = this.models.get(d.item)
+    const obj =
+      src?.clone(true) || new T.Mesh(new T.OctahedronGeometry(0.2), new T.MeshStandardMaterial({ color }))
+    obj.traverse((n) => {
+      if (n instanceof T.Mesh) n.userData.sharedGeometry = true
+    })
+    const b = new T.Box3().setFromObject(obj),
+      k = (d.item === 'L01' ? 0.55 : 0.6) / Math.max(0.001, b.getSize(new T.Vector3()).y),
+      center = b.getCenter(new T.Vector3())
+    const item = new T.Group()
+    obj.position.sub(center)
+    item.add(obj)
+    item.scale.setScalar(k)
+    v.root.add(item)
+    for (const [w, h] of [
+      [0.055, 3.7],
+      [0.16, 3.15],
+      [0.37, 2.85]
+    ]) {
+      const m = shader(color, beamFrag.replace('f*(1.-age)*.55', 'f*(1.-age)*.32*smoothstep(.025,.23,u.y)'))
+      v.mats.push(m)
+      v.root.add(beam(w, h, m))
+    }
+    const m = shader(
+      color,
+      `vec2 p=(u-.5)*vec2(2.2,2.9);float n=texture2D(noiseMap,u*2.1+vec2(clock*.04,0.)).r;
+        float pool=exp(-dot(p,p)*5.6)*smoothstep(.16,.75,n);gl_FragColor=vec4(tint*.84,pool*.35);`
+    )
+    v.mats.push(m)
+    v.root.add(plane(1.8, m))
+    this.root.add(v.root)
+    return v
+  }
+  private warning() {
+    const arc = plane(
+      5,
+      shader(
+        new T.Color(0x772e27),
+        `vec2 p=(u-.5)*2.;float a=atan(p.x,-p.y),r=length(p);
+      float n=texture2D(noiseMap,vec2(a*2.1,.19)).r;float taper=1.-smoothstep(.29,.72,abs(a));
+      float mark=exp(-abs(r-.79-.046*n)*106.)*taper*smoothstep(.17,.59,n);
+      gl_FragColor=vec4(tint,mark*(.48+.24*age));`,
+        false
+      )
+    )
+    const glint = new T.Mesh(
+      new T.PlaneGeometry(1.66, 1.66),
+      shader(
+        new T.Color(0xb11217),
+        `vec2 p=(u-.5)*2.;float r=length(p);float rays=exp(-abs(p.x)*76.)*exp(-abs(p.y)*4.)+exp(-abs(p.y)*56.)*exp(-abs(p.x)*3.6);
+      float a=(rays+exp(-r*16.)*.6)*(1.-smoothstep(.40,1.,r))*age;
+      gl_FragColor=vec4(mix(vec3(1.52,.028,.016),vec3(2.3,1.15,.68),exp(-r*21.)),a);`
+      )
+    )
+    glint.renderOrder = 8
+    this.root.add(arc, glint)
+    return { arc, glint }
+  }
+  update(s: World, t: number, cam: T.PerspectiveCamera, figures: Map<string, Figure>) {
+    const used = new Set<number>()
+    const showDamage = !document.getElementById('interface')?.classList.contains('review-hidden')
+    this.airPulse.w = 0
+    for (const e of s.effects) {
+      if (
+        (e.type === 'releaseSeal' && s.chapterRevision === 3) ||
+        e.type === 'thunder_chain' ||
+        e.type === 'abyssGateOpen' ||
+        /^b[12]_/.test(e.type) ||
+        e.type === 'ripple' ||
+        (e.type === 'arc' && e.x2 === undefined)
+      )
+        continue
+      let v = this.active.get(e.id)
+      if (!v) {
+        v = this.create(e, figures)
+        this.active.set(e.id, v)
+      }
+      used.add(e.id)
+      const age = e.age / e.life
+      for (const m of v.mats) {
+        m.uniforms.age.value = m.userData.seconds ? Math.min(1, e.age / 60 / m.userData.seconds) : age
+        m.uniforms.clock.value = t
+      }
+      v.ghosts?.forEach((m, i) => (m.opacity = (1 - age) * (0.105 + i * 0.055)))
+      if (v.air) {
+        v.air.quaternion.copy(v.root.quaternion).invert().multiply(cam.quaternion)
+        if (age < 0.52) {
+          const distance = this.projected.copy(v.root.position).applyMatrix4(cam.matrixWorldInverse).z
+          const uv = this.projected.copy(v.root.position).project(cam)
+          const r = ((0.03 + age * 2.35) * 0.66 * cam.projectionMatrix.elements[5]) / Math.max(0.5, -distance)
+          this.airPulse.set(uv.x * 0.5 + 0.5, uv.y * 0.5 + 0.5, r, 1 - age / 0.52)
+        }
+      }
+      if (v.label) {
+        v.label.visible = showDamage
+        v.label.position.set(0.26, 0.4 + age * 0.83, 0)
+        v.label.material.opacity = 1 - T.MathUtils.smoothstep(age, 0.56, 1)
+      }
+      if (e.type === 'bladeWave') {
+        const d = age * 5.4
+        const x = e.x + Math.sin(e.angle) * d,
+          z = e.z + Math.cos(e.angle) * d
+        v.root.position.set(x, groundY(x, z) + 0.075, z)
+      }
+      if (v.particles) v.particles.visible = age < 0.22
+      if (v.swords && v.tails) {
+        for (let i = 0; i < v.swords.count; i++) {
+          const a = (i * TAU) / 12 + 0.27,
+            r = Math.min(4.65, e.size) * v.seeds![i] * 0.76
+          const p = Math.min(1, Math.max(0, (age - 0.08 - (i % 4) * 0.049) * 3.9)),
+            q = p * p
+          const o = this.object
+          o.position.set(
+            Math.sin(a) * (r + (1 - q) * 2),
+            0.69 + (1 - q) * 6.1,
+            Math.cos(a) * (r + (1 - q) * 2)
+          )
+          o.rotation.set(0.26 * Math.cos(a), a, -0.32 * Math.sin(a))
+          o.scale.setScalar(e.type === 'judgmentBlades' ? 1.85 + i * 0.23 : 0.76 + (i % 3) * 0.16)
+          o.updateMatrix()
+          v.swords.setMatrixAt(i, o.matrix)
+          o.translateY(1.41)
+          o.updateMatrix()
+          v.tails.setMatrixAt(i, o.matrix)
+        }
+        v.swords.instanceMatrix.needsUpdate = v.tails.instanceMatrix.needsUpdate = true
+      }
+    }
+    for (const [id, v] of this.active)
+      if (!used.has(id)) {
+        this.release(v)
+        this.active.delete(id)
+      }
+    const anchor = new T.Vector3(this.bag.x, this.bag.y, -0.4).unproject(cam)
+    const validDrops = new Set(s.drops.map((d) => d.id))
+    for (const d of s.drops) {
+      let v = this.drops.get(d.id)
+      if (!v) {
+        v = this.makeDrop(d)
+        this.drops.set(d.id, v)
+      }
+      const p = Math.min(1, d.age / 36),
+        x = d.x + d.dx * p,
+        z = d.z + d.dz * p,
+        y = groundY(x, z)
+      v.root.position.set(x, y + 0.07, z)
+      const item = v.root.children[0]
+      item.position.set(0, 0.36 + Math.sin(p * Math.PI) * 1.46 + (p === 1 ? 0.07 * Math.sin(t * 2.6) : 0), 0)
+      item.rotation.y = t * 2.15
+      for (const m of v.mats) {
+        m.uniforms.age.value = 0
+        m.uniforms.clock.value = t
+      }
+      for (const beam of v.root.children.slice(1)) beam.visible = p >= 1 && d.flight < 0
+      if (d.flight >= 0) {
+        const k = d.flight / 32,
+          origin = new T.Vector3(x, y + 0.31, z),
+          end = anchor,
+          mid = origin
+            .clone()
+            .lerp(end, 0.48)
+            .add(new T.Vector3(-0.7, 2.4, 0))
+        const curve = new T.QuadraticBezierCurve3(origin, mid, end),
+          pos = curve.getPoint(k)
+        if (!v.trail) {
+          const geo = new T.PlaneGeometry(1, 1, 1, 12)
+          const material = shader(
+            palette(d.item === 'L01' ? 152 : 39),
+            'float a=sin(u.x*3.14159)*u.y;gl_FragColor=vec4(tint*1.9,a*.88);'
+          )
+          v.trail = new T.Mesh(geo, material)
+          v.trail.frustumCulled = false
+          this.root.add(v.trail)
+        }
+        const buffer = v.trail.geometry.getAttribute('position')
+        for (let n = 0; n <= 12; n++) {
+          const u = 1 - n / 12,
+            f = Math.max(0, k - (1 - u) * 0.28),
+            center = curve.getPoint(f)
+          const side = curve
+            .getTangent(f)
+            .cross(cam.position.clone().sub(center))
+            .normalize()
+            .multiplyScalar(0.068 * u * (1 - k * 0.82))
+          for (let j = 0; j < 2; j++) {
+            const a = center.clone().addScaledVector(side, j === 0 ? -1 : 1)
+            buffer.setXYZ(n * 2 + j, a.x, a.y, a.z)
+          }
+        }
+        buffer.needsUpdate = true
+        v.root.position.copy(pos)
+        item.position.y = 0
+        v.root.scale.setScalar(Math.max(0.02, 1 - k * 0.98))
+      }
+    }
+    for (const [id, v] of this.drops)
+      if (!validDrops.has(id)) {
+        this.release(v)
+        this.drops.delete(id)
+      }
+    const warns = new Set<string>()
+    for (const a of s.enemies) {
+      if (!perilous(a)) continue
+      let w = this.warnings.get(a.id)
+      if (!w) {
+        w = this.warning()
+        this.warnings.set(a.id, w)
+      }
+      w.arc.position.set(a.x, groundY(a.x, a.z) + 0.082, a.z)
+      w.arc.rotation.set(-Math.PI / 2, 0, -a.facing + Math.PI)
+      const fraction = a.age / Math.max(1, a.duration)
+      w.arc.material.uniforms.age.value = fraction
+      const grip = figures.get(a.id)?.gripMeasurement()
+      if (grip) w.glint.position.fromArray(grip.tip)
+      else w.glint.position.set(a.x, groundY(a.x, a.z) + 1.38, a.z)
+      w.glint.quaternion.copy(cam.quaternion)
+      w.glint.rotateZ(0.39)
+      w.glint.material.uniforms.age.value = Math.exp(-Math.pow((fraction - 0.55) / 0.2, 2))
+      warns.add(a.id)
+    }
+    for (const [id, w] of this.warnings)
+      if (!warns.has(id)) {
+        for (const m of [w.arc, w.glint]) {
+          m.removeFromParent()
+          m.geometry.dispose()
+          m.material.dispose()
+        }
+        this.warnings.delete(id)
+      }
+    spiritClock.value = t
+    const orbs = new Set<number>()
+    for (const orb of s.orbs) {
+      orbs.add(orb.id)
+      let o = this.projectiles.get(orb.id)
+      if (!o) {
+        o = revenantWisp('bolt')
+        this.projectiles.set(orb.id, o)
+        this.root.add(o)
+      }
+      o.position.set(orb.x, groundY(orb.x, orb.z) + 0.86, orb.z)
+      o.rotation.y = Math.atan2(orb.dx, orb.dz)
+    }
+    for (const [id, o] of this.projectiles)
+      if (!orbs.has(id)) {
+        o.removeFromParent()
+        this.projectiles.delete(id)
+      }
+  }
+  bagAnchor(element: Element | null) {
+    if (!element) return
+    const b = element.getBoundingClientRect()
+    if (b.width)
+      this.bag.set(((b.x + b.width / 2) / innerWidth) * 2 - 1, 1 - ((b.y + b.height / 2) / innerHeight) * 2)
+  }
 }

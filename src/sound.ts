@@ -1,177 +1,412 @@
+import { presentationReady, type Presentation } from './cutscenes'
+import { perilous } from './beats'
+import { brotherLines } from './brothers'
+import { catalog, type AssetMap } from './library'
 import type { Effect, World } from './types'
-export class Sound {
-  muted = false
+type VoiceLine = { id: string; text: string; role: string }
+type Loop = { element: HTMLAudioElement; gain: GainNode; pauseTimer?: number }
+const groups: Record<string, RegExp> = {
+  swing: /swing|whoosh|slash|swish/,
+  hit: /hit|impact|strike/,
+  parry: /parry|clang|clash|block/,
+  drop: /loot|jade|chime|bell|drop/,
+  wind: /wind|snow|ambient|blizzard/,
+  step: /step|foot/,
+  magic: /magic|soul|burst|spell|thunder|slam/,
+  drink: /drink|potion|gourd/
+}
+export class AudioDirector {
+  private cinemaOn = false
+  private introFinished = false
+  private warned = new Set<string>()
+  private covered = new Set<string>()
+  private replacements: Presentation['audio'] = { voice: {}, music: {}, sfx: {} }
   private ctx: AudioContext | null = null
-  private out: GainNode | null = null
-  private rain: GainNode | null = null
-  private noise: AudioBuffer | null = null
-  private beat = -1
+  private master: GainNode | null = null
+  private effects: GainNode | null = null
+  private music: GainNode | null = null
+  private voice: GainNode | null = null
+  private samples = new Map<string, Promise<AudioBuffer>>()
+  private bank: Record<string, string[]> = {}
+  private tracks: Record<string, string> = {}
+  private loops = new Map<string, Loop>()
+  private prev = new Map<string, string>()
+  private lines = new Map<string, VoiceLine>()
+  private voices: AssetMap = {}
+  private inputReady = false
+  private loadTask: Promise<void>
   private lastFx = -1
+  private heard = { voice: new Set<string>(), music: new Set<string>(), sfx: new Set<string>() }
+  evidence() {
+    return { voice: [...this.heard.voice], music: [...this.heard.music], sfx: [...this.heard.sfx] }
+  }
+  private scene = ''
+  private queueVersion = 0
+  private speaking: AudioBufferSourceNode | null = null
+  private musicMode = ''
+  private subtitle = document.createElement('div')
+  muted = false
   constructor() {
     try {
       this.muted = localStorage.getItem('zy-muted') === '1'
     } catch {}
+    this.subtitle.className = 'voice-caption'
+    this.subtitle.setAttribute('aria-live', 'polite')
+    document.querySelector('#interface')?.append(this.subtitle)
+    this.loadTask = this.prepare()
+  }
+  private async prepare() {
+    const [lib, pres] = await Promise.all([catalog, presentationReady])
+    this.replacements = pres.audio
+    const a = {
+      voice: { ...lib.audio.voice, ...pres.audio.voice },
+      sfx: { ...lib.audio.sfx, ...pres.audio.sfx },
+      music: { ...lib.audio.music, ...pres.audio.music }
+    }
+    for (const [id, [role, text]] of Object.entries(brotherLines)) this.lines.set(id, { id, role, text })
+    if (a.music.bgm_brothers) this.tracks.brothers = a.music.bgm_brothers
+    this.voices = a.voice
+    for (const [key, re] of Object.entries(groups))
+      this.bank[key] = Object.entries(a.sfx)
+        .filter(([id]) => re.test(id.toLowerCase()))
+        .map(([, url]) => url)
+    for (const [key, re] of Object.entries({
+      explore: /explor|travel|trail|ambient|journey/,
+      combat: /combat|battle|fight/,
+      boss: /boss|master|duel/
+    })) {
+      const track = Object.entries(a.music).find(([id]) => re.test(id.toLowerCase()))
+      if (track) this.tracks[key] = track[1]
+    }
+    const manifest = a.voice['voice-manifest']
+    if (manifest) {
+      const data: VoiceLine[] = await fetch(manifest).then((r) => r.json())
+      data.forEach((line) => this.lines.set(line.id, line))
+    }
+    for (const [id, info] of Object.entries(pres.captions || {})) this.lines.set(id, { id, ...info })
+    this.inputReady = true
+  }
+  overrides(replacement: Presentation['audio']) {
+    this.replacements = replacement
+    Object.assign(this.voices, replacement.voice)
+    for (const [id, url] of Object.entries(replacement.music)) {
+      const key = id.replace(/^bgm_/, '')
+      if (this.tracks[key] !== url) this.musicMode = ''
+      this.tracks[key] = url
+    }
+    for (const [key, re] of Object.entries(groups))
+      if (this.bank[key])
+        for (const [id, url] of Object.entries(replacement.sfx)) {
+          if (!re.test(id)) continue
+          const index = this.bank[key].findIndex((x) => x.split('/').at(-1)?.split('.')[0] === id)
+          if (index >= 0) this.bank[key][index] = url
+          else this.bank[key].push(url)
+        }
+  }
+  coveredScene(phase: string) {
+    this.covered.add(phase)
+  }
+  skipIntro() {
+    this.introFinished = true
+  }
+  cinema(on: boolean) {
+    this.cinemaOn = on
+    if (on) this.stopVoice()
+    if (this.master && this.ctx)
+      this.master.gain.setTargetAtTime(on || this.muted ? 0 : 0.83, this.ctx.currentTime, 0.018)
   }
   unlock() {
     if (!this.ctx) {
-      try {
-        const ctx = new AudioContext()
-        this.ctx = ctx
-        const out = ctx.createGain(),
-          limit = ctx.createDynamicsCompressor()
-        limit.threshold.value = -14
-        limit.ratio.value = 6
-        out.gain.value = this.muted ? 0 : 0.54
-        out.connect(limit).connect(ctx.destination)
-        this.out = out
-        this.noise = ctx.createBuffer(1, ctx.sampleRate * 2, ctx.sampleRate)
-        const arr = this.noise.getChannelData(0)
-        let n = 7841,
-          brown = 0
-        for (let i = 0; i < arr.length; i++) {
-          n = (Math.imul(n, 1664525) + 1013904223) >>> 0
-          const white = (n / 4294967296) * 2 - 1
-          brown = (brown + 0.029 * white) / 1.029
-          arr[i] = white * 0.55 + brown * 2.15
-        }
-        const rain = ctx.createBufferSource(),
-          filter = ctx.createBiquadFilter(),
-          gain = ctx.createGain()
-        rain.buffer = this.noise
-        rain.loop = true
-        filter.type = 'lowpass'
-        filter.frequency.value = 3600
-        gain.gain.value = 0.062
-        rain.connect(filter).connect(gain).connect(out)
-        rain.start()
-        this.rain = gain
-      } catch {
-        return
-      }
+      this.ctx = new AudioContext()
+      this.master = this.ctx.createGain()
+      this.effects = this.ctx.createGain()
+      this.music = this.ctx.createGain()
+      this.voice = this.ctx.createGain()
+      const limiter = this.ctx.createDynamicsCompressor()
+      limiter.threshold.value = -7
+      limiter.ratio.value = 6
+      this.master.connect(limiter).connect(this.ctx.destination)
+      this.effects.connect(this.master)
+      this.music.connect(this.master)
+      this.voice.connect(this.master)
+      this.master.gain.value = this.muted || this.cinemaOn ? 0 : 0.83
+      this.effects.gain.value = 0.86
+      this.music.gain.value = 0.86 / 3
+      this.voice.gain.value = 1
+      void this.loadTask.then(() => {
+        for (const url of new Set(
+          Object.entries(this.bank)
+            .filter(([k]) => k !== 'wind')
+            .flatMap(([, v]) => v)
+        ))
+          void this.buffer(url)
+        const wind = this.bank.wind?.[0]
+        if (wind) this.loop('wind', wind, this.effects!, 0.23)
+      })
     }
-    if (this.ctx.state === 'suspended') void this.ctx.resume().catch(() => {})
+    if (this.ctx.state === 'suspended') void this.ctx.resume()
+  }
+  reset() {
+    this.stopVoice()
+    this.introFinished = false
+    this.warned.clear()
+    this.covered.clear()
+    this.scene = ''
+    this.lastFx = -1
+  }
+  pause(value: boolean) {
+    if (!this.ctx) return
+    if (value && this.ctx.state === 'running') void this.ctx.suspend()
+    else if (!value && this.ctx.state === 'suspended') void this.ctx.resume()
   }
   toggle() {
     this.unlock()
     this.muted = !this.muted
-    if (this.ctx && this.out)
-      this.out.gain.setTargetAtTime(this.muted ? 0 : 0.54, this.ctx.currentTime, 0.024)
+    this.master!.gain.setTargetAtTime(this.muted || this.cinemaOn ? 0 : 0.83, this.ctx!.currentTime, 0.022)
     try {
       localStorage.setItem('zy-muted', this.muted ? '1' : '0')
     } catch {}
   }
-  private tone(
-    freq: number,
-    end: number,
-    dur: number,
-    vol: number,
-    type: OscillatorType = 'sine',
-    delay = 0
-  ) {
-    if (!this.ctx || !this.out || this.muted) return
-    const c = this.ctx,
-      t = c.currentTime + delay,
-      o = c.createOscillator(),
-      g = c.createGain()
-    o.type = type
-    o.frequency.setValueAtTime(freq, t)
-    o.frequency.exponentialRampToValueAtTime(Math.max(12, end), t + dur)
-    g.gain.setValueAtTime(0.0001, t)
-    g.gain.exponentialRampToValueAtTime(vol, t + 0.006)
-    g.gain.exponentialRampToValueAtTime(0.0001, t + dur)
-    o.connect(g).connect(this.out)
-    o.start(t)
-    o.stop(t + dur + 0.015)
-    o.onended = () => {
-      o.disconnect()
-      g.disconnect()
+  private buffer(url: string) {
+    let value = this.samples.get(url)
+    if (!value) {
+      value = fetch(url)
+        .then((r) => {
+          if (!r.ok) throw Error('音频加载失败 ' + url)
+          return r.arrayBuffer()
+        })
+        .then((bytes) => this.ctx!.decodeAudioData(bytes))
+      this.samples.set(url, value)
     }
+    return value
   }
-  private hiss(freq: number, end: number, dur: number, vol: number) {
-    if (!this.ctx || !this.out || !this.noise || this.muted) return
-    const c = this.ctx,
-      t = c.currentTime,
-      n = c.createBufferSource(),
-      f = c.createBiquadFilter(),
-      g = c.createGain()
-    n.buffer = this.noise
-    f.type = 'bandpass'
-    f.Q.value = 0.9
-    f.frequency.setValueAtTime(freq, t)
-    f.frequency.exponentialRampToValueAtTime(end, t + dur)
-    g.gain.setValueAtTime(vol, t)
-    g.gain.exponentialRampToValueAtTime(0.0001, t + dur)
-    n.connect(f).connect(g).connect(this.out)
-    n.start()
-    n.stop(t + dur + 0.02)
-    n.onended = () => {
-      n.disconnect()
-      f.disconnect()
+  private loop(id: string, url: string, out: GainNode, volume: number) {
+    let l = this.loops.get(id)
+    if (!l) {
+      const element = new Audio(url)
+      element.loop = true
+      element.preload = 'auto'
+      const gain = this.ctx!.createGain()
+      gain.gain.value = 0
+      this.ctx!.createMediaElementSource(element).connect(gain).connect(out)
+      l = { element, gain }
+      this.loops.set(id, l)
+    }
+    window.clearTimeout(l.pauseTimer)
+    l.pauseTimer = undefined
+    if (l.element.getAttribute('src') !== url) l.element.src = url
+    if (l.element.paused)
+      void l.element
+        .play()
+        .then(() => {
+          if (id !== 'wind') this.heard.music.add(id)
+        })
+        .catch(() => {})
+    const now = this.ctx!.currentTime
+    l.gain.gain.cancelAndHoldAtTime(now)
+    l.gain.gain.linearRampToValueAtTime(volume, now + 0.75)
+    return l
+  }
+  private async sample(id: string, volume: number) {
+    const direct = this.replacements.sfx[id === 'peril' ? 'parry_clang_heavy' : id]
+    const options = direct ? [direct] : this.bank[id] || []
+    if (!options.length) return
+    const variants = options.length > 1 ? options.filter((x) => x !== this.prev.get(id)) : options
+    const url = variants[Math.floor(Math.random() * variants.length)]
+    this.prev.set(id, url)
+    const ctx = this.ctx!,
+      b = await this.buffer(url),
+      source = ctx.createBufferSource(),
+      g = ctx.createGain()
+    source.buffer = b
+    source.playbackRate.value = 0.94 + Math.random() * 0.12
+    g.gain.value = volume
+    source.connect(g).connect(this.effects!)
+    if (id === 'peril') {
+      source.playbackRate.value = 1.62
+      g.gain.setValueAtTime(volume, ctx.currentTime)
+      g.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.23)
+      source.start(0, 0.035, 0.36)
+    } else source.start()
+    this.heard.sfx.add(id)
+    source.onended = () => {
+      source.disconnect()
       g.disconnect()
     }
   }
   private event(e: Effect) {
-    if (e.type === 'ignition') {
-      this.tone(82, 36, 1.1, 0.52, 'triangle')
-      this.tone(294, 440, 0.84, 0.21, 'sine', 0.12)
-      this.hiss(430, 2500, 0.73, 0.34)
-    } else if (e.type === 'rushTell') {
-      this.tone(720, 540, 0.14, 0.13, 'triangle')
-    } else if (e.type === 'thrust') {
-      this.hiss(3720, 280, 0.23, 0.51)
-    } else if (e.type === 'swordWave') {
-      this.hiss(1950, 88, 0.49, 0.58)
-      this.tone(180, 37, 0.53, 0.53)
-    } else if (e.type === 'parry' || e.type === 'execute') {
-      for (const [i, hz] of [472, 713, 1241, 1921].entries())
-        this.tone(hz, hz * 0.986, 0.67 - i * 0.084, 0.27 / (1 + i * 0.52))
-      this.hiss(6000, 1550, 0.15, 0.42)
-      this.tone(102, 35, 0.33, 0.51)
-    } else if (e.type === 'staff' || e.type === 'meteor_cleave' || e.type === 'recoil') {
-      this.tone(132, 28, 0.58, 0.66)
-      this.hiss(1680, 100, 0.4, 0.49)
-    } else if (e.type === 'hit' || e.type === 'shield') {
-      this.hiss(4300, 760, 0.13, 0.46)
-      this.tone(183, 47, 0.14, 0.36)
-      this.tone(1143, 810, 0.105, 0.12, 'triangle')
-    } else if (e.type.includes('lash') || e.type === 'dodge') {
-      this.hiss(e.type === 'heavySlash' ? 1990 : 3540, 350, 0.19, 0.37)
-    } else if (e.type === 'wound') {
-      this.tone(145, 44, 0.27, 0.34, 'triangle')
-      this.hiss(940, 180, 0.18, 0.34)
-    } else if (
-      ['arc', 'thunder_chain', 'frost_nova', 'vortex_pull', 'wave_triple', 'phantom_clone'].includes(
-        e.type
-      )
-    ) {
-      this.hiss(410, 5600, 0.36, 0.35)
-      this.tone(201, 431, 0.41, 0.18, 'triangle')
-    }
-  }
-  update(s: World) {
-    if (!this.ctx) return
-    if (s.serial < this.lastFx) this.lastFx = -1
-    const newest = s.effects.filter((e) => e.id > this.lastFx && e.age < 4)
-    for (const fx of newest.slice(-6)) this.event(fx)
-    this.lastFx = s.serial
-    this.rain?.gain.setTargetAtTime(s.stage === 3 ? 0.018 : 0.061, this.ctx.currentTime, 0.7)
-    if (s.phase !== 'battle') {
-      this.beat = -1
+    if (e.type in brotherLines) {
+      const id = e.type === 'b1_defeated' ? 'b1_down' : e.type === 'b2_defeated' ? 'b2_down' : e.type
+      void this.say([this.voices[id] ? id : e.type])
       return
     }
-    const period = s.stage === 3 && s.bossPhase === 2 ? 18 : [0, 33, 28, 23][s.stage],
-      beat = Math.floor(s.stageTick / period)
-    if (beat === this.beat) return
-    this.beat = beat
-    if (beat % 4 === 0) {
-      this.tone(98, 32, 0.31, 0.38)
-      this.tone([55, 49, 41.2, 46.25][Math.floor(beat / 4) % 4], 39, 0.82, 0.11, 'triangle')
+    const direct = (
+      {
+        heavySlash: 'heavy_slash_whoosh',
+        bladeImpact: 'hit_flesh_armor',
+        parry: 'parry_clang_heavy',
+        abyssGateOpen: 'abyss_gate_open'
+      } as Record<string, string>
+    )[e.type]
+    if (direct && this.replacements.sfx[direct]) {
+      void this.sample(direct, e.type === 'abyssGateOpen' ? 1.14 : e.type === 'parry' ? 0.98 : 0.68)
+      return
     }
-    if (beat % 4 === 2) this.tone(144, 57, 0.2, 0.22)
-    if (s.stage >= 2 && beat % 2 === 1) this.hiss(1800, 460, 0.11, 0.13)
-    if (s.stage === 3) {
-      this.tone(77, 41, 0.15, 0.16, 'triangle', 0.105)
-      if (beat % 8 === 0) this.tone(220, 207, 0.85, 0.095)
+    const group =
+      (
+        {
+          slash: 'swing',
+          heavySlash: 'swing',
+          enemySlash: 'swing',
+          hit: 'hit',
+          bladeImpact: 'hit',
+          parry: 'parry',
+          shield: 'parry',
+          execute: 'parry',
+          lootLanded: 'drop',
+          pickup: 'drop',
+          drink: 'drink',
+          footprint: 'step',
+          ignition: 'magic',
+          sword_judgment: 'magic',
+          thrust: 'swing',
+          wound: 'hit'
+        } as Record<string, string>
+      )[e.type] || (/nova|cleave|triple|chain|vortex|phantom/.test(e.type) ? 'magic' : '')
+    if (group)
+      void this.sample(
+        group,
+        e.type === 'parry'
+          ? 1.35
+          : group === 'step'
+            ? 0.13
+            : group === 'swing'
+              ? 0.53
+              : group === 'hit'
+                ? 0.69
+                : 0.73
+      )
+  }
+  private stopVoice() {
+    this.queueVersion++
+    if (this.speaking) {
+      this.speaking.stop()
+      this.speaking = null
+    }
+    this.subtitle.replaceChildren()
+    this.subtitle.classList.remove('on')
+    if (this.music && this.ctx) this.music.gain.setTargetAtTime(0.86 / 3, this.ctx.currentTime, 0.22)
+  }
+  private async say(ids: string[]) {
+    this.stopVoice()
+    const version = this.queueVersion,
+      ctx = this.ctx!
+    for (const id of ids) {
+      const url = this.voices[id],
+        line = this.lines.get(id)
+      if (!line) continue
+      const b = url ? await this.buffer(url).catch(() => null) : null
+      if (version !== this.queueVersion) return
+      const role = document.createElement('small')
+      role.textContent = line.role
+      this.subtitle.replaceChildren(role, document.createTextNode(line.text))
+      this.subtitle.classList.add('on')
+      if (!b) {
+        await new Promise<void>((r) =>
+          window.setTimeout(r, Math.max(1500, Math.min(3800, line.text.length * 110)))
+        )
+        if (version !== this.queueVersion) return
+        continue
+      }
+      if (version !== this.queueVersion) return
+      const source = ctx.createBufferSource()
+      this.heard.voice.add(id)
+      source.buffer = b
+      source.connect(this.voice!)
+      this.speaking = source
+      this.music!.gain.setTargetAtTime((0.86 / 3) * 0.4, ctx.currentTime, 0.075)
+      await new Promise<void>((resolve) => {
+        source.onended = () => {
+          source.disconnect()
+          resolve()
+        }
+        source.start()
+      })
+      if (version !== this.queueVersion) return
+    }
+    if (version === this.queueVersion) {
+      this.speaking = null
+      this.subtitle.classList.remove('on')
+      this.music!.gain.setTargetAtTime(0.86 / 3, ctx.currentTime, 0.3)
+    }
+  }
+  update(s: World, playEffects = true) {
+    if (!this.ctx || !this.inputReady || this.cinemaOn) return
+    if (s.serial < this.lastFx) this.lastFx = -1
+    if (playEffects) for (const e of s.effects) if (e.id > this.lastFx && e.age < 5) this.event(e)
+    this.lastFx = s.serial
+    const tells = s.enemies.filter((a) => perilous(a) && a.age >= a.duration * 0.37)
+    for (const a of tells) if (!this.warned.has(a.id) && playEffects) void this.sample('peril', 0.55)
+    this.warned = new Set(tells.map((a) => a.id))
+    const near = s.enemies.some((e) => e.hp > 0 && Math.hypot(e.x - s.player.x, e.z - s.player.z) < 10)
+    const musicMode =
+      s.bossEntered && s.stage === 3 && ['draw', 'battle'].includes(s.phase)
+        ? 'boss'
+        : s.brothers && this.tracks.brothers && ['battle', 'bridgeIntro', 'bridgeYield'].includes(s.phase)
+          ? 'brothers'
+          : s.phase === 'battle' && near
+            ? 'combat'
+            : 'explore'
+    if (musicMode !== this.musicMode) {
+      this.musicMode = musicMode
+      for (const [id, l] of this.loops)
+        if (id !== 'wind' && id !== musicMode && !l.element.paused && l.pauseTimer === undefined) {
+          const now = this.ctx.currentTime
+          l.gain.gain.cancelAndHoldAtTime(now)
+          l.gain.gain.linearRampToValueAtTime(0, now + 0.75)
+          l.pauseTimer = window.setTimeout(() => {
+            l.pauseTimer = undefined
+            if (this.musicMode !== id) {
+              // A suspended context may have stopped its audio clock before the timeout.
+              const end = this.ctx!.currentTime
+              l.gain.gain.cancelScheduledValues(end)
+              l.gain.gain.setValueAtTime(0, end)
+              l.element.pause()
+            }
+          }, 780)
+        }
+      if (this.tracks[musicMode]) this.loop(musicMode, this.tracks[musicMode], this.music!, 1)
+    }
+    const key = [s.stage, s.phase, s.phase === 'interlude' ? s.lastVerdict?.mind.flaw : '', s.bossPhase].join(
+      '/'
+    )
+    if (key !== this.scene) {
+      const prev = this.scene
+      this.scene = key
+      let ids: string[] = []
+      if (s.stage === 1 && s.phase === 'battle' && !prev.startsWith('1/battle/'))
+        ids = this.introFinished
+          ? ['m_intro_2', 'h_determination']
+          : ['m_intro_1', 'm_intro_2', 'h_determination']
+      if (s.phase === 'bridgeIntro' && !this.covered.has('bridgeIntro')) ids = ['b1_intro', 'b2_intro']
+      if (s.phase === 'bridgeYield') {
+        ids = ['b1_yield', 'b2_yield']
+        for (const id of ids) if (this.voices[id]) void this.buffer(this.voices[id]).catch(() => {})
+      }
+      if (s.phase === 'interlude' && s.lastVerdict && !s.brothers) {
+        const f = s.lastVerdict.mind.flaw
+        ids = [f === 'greed' ? 'm_taunt_1' : f === 'roll' ? 'm_taunt_2' : 'm_act1_clear']
+      }
+      if (s.phase === 'draw' && !this.covered.has('draw')) ids = ['m_phase1_start']
+      if (s.phase === 'battle' && s.bossPhase === 2) ids = ['m_phase2_roar']
+      if (s.phase === 'ending' && !this.covered.has('ending')) ids = ['m_defeat_1', 'm_defeat_2']
+      if (ids.length) void this.say(ids)
+      else if (
+        s.phase === 'title' ||
+        s.phase === 'defeat' ||
+        (prev && prev.split('/')[0] !== String(s.stage) && !prev.startsWith('2/interlude/'))
+      )
+        this.stopVoice()
     }
   }
 }

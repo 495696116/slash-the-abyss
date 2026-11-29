@@ -1,8 +1,26 @@
 import { blankStats, initialMind, localJudge, localSoul } from '../shared/rules.mjs'
 import type { Point } from './arena'
 export type Stage = 1 | 2 | 3
-export type Phase = 'title' | 'battle' | 'interlude' | 'draw' | 'ending' | 'victory' | 'defeat'
-export type Kind = 'student' | 'claw' | 'shield_guard' | 'storm_brute' | 'master'
+export type Phase =
+  | 'title'
+  | 'battle'
+  | 'interlude'
+  | 'draw'
+  | 'ending'
+  | 'victory'
+  | 'defeat'
+  | 'bridgeIntro'
+  | 'bridgeYield'
+export type Kind =
+  | 'student'
+  | 'claw'
+  | 'sentinel'
+  | 'shield_guard'
+  | 'storm_brute'
+  | 'caster'
+  | 'master'
+  | 'elder'
+  | 'swift'
 export type Mode =
   | 'idle'
   | 'light'
@@ -19,6 +37,9 @@ export type Mode =
   | 'strike'
   | 'recover'
   | 'stun'
+  | 'cast'
+  | 'yield'
+  | 'cover'
   | 'dead'
 export type Stats = ReturnType<typeof blankStats>
 export type Verdict = ReturnType<typeof localJudge>
@@ -45,6 +66,11 @@ export interface Actor extends Point {
   burst: number
   dx: number
   dz: number
+  tactic?: number
+  lockedTarget?: string
+  recoil?: { angle: number; remaining: number }
+  freezeFrame?: number
+  struckFrame?: number
   swingHit: boolean
   follow: boolean
   feint: boolean
@@ -58,8 +84,13 @@ export interface Effect extends Point {
   life: number
   angle: number
   hue: number
+  secondaryHue?: number
   size: number
   owner: string
+  source?: string
+  damage?: number
+  emphasis?: 'heavy' | 'break' | 'execute' | 'parry'
+  cut?: number
   x2?: number
   z2?: number
 }
@@ -71,7 +102,19 @@ export interface Orb extends Point {
   owner: string
 }
 export interface World {
-  ruleset: '1.0' | '1.1'
+  brothers?: {
+    intro: boolean
+    saluted: boolean
+    firstBreak: string
+    hitsTaken: number
+    covers: number
+    lastLead: string
+    rewards: boolean
+  }
+  chapterRevision?: number
+  impactRevision?: number
+  inputQueue?: { key: string; frame: number }[]
+  ruleset: '1.0' | '1.1' | '2.0'
   seed: number
   rng: number
   frame: number
@@ -90,11 +133,26 @@ export interface World {
   master: Actor
   stats: Stats
   history: Stats[]
+  priorHistory: Stats[]
   ai: Verdict
   souls: Soul[]
   lastVerdict: Verdict | null
   pendingSoul: Soul | null
   effects: Effect[]
+  drops: {
+    id: number
+    item: 'L01' | 'L02'
+    x: number
+    z: number
+    dx: number
+    dz: number
+    age: number
+    flight: number
+  }[]
+  flasks: number
+  gems: number
+  pickupSerial: number
+  bossEntered: boolean
   orbs: Orb[]
   serial: number
   token: string
@@ -104,6 +162,7 @@ export interface World {
   buffer: string
   bufferTime: number
   guardHeld: boolean
+  guardProtection?: boolean
   arenaLimit: number
   freeTrial: boolean
   gateOpen: number
@@ -117,11 +176,14 @@ export interface Input {
   aimZ?: number
   light?: boolean
   heavy?: boolean
+  parryPressed?: boolean
   guard?: boolean
   dodge?: boolean
   q?: boolean
   e?: boolean
-  command?: 'start' | 'judge' | 'forge' | 'continue' | 'retry' | 'trial'
+  ult?: boolean
+  drink?: boolean
+  command?: 'start' | 'judge' | 'forge' | 'continue' | 'retry' | 'trial' | 'filmEnd'
   verdict?: Verdict
   soul?: Soul
 }
@@ -140,3 +202,7 @@ export const distance = (a: Point, b: Point) => Math.hypot(a.x - b.x, a.z - b.z)
 export const direction = (a: Point, b: Point) => Math.atan2(b.x - a.x, b.z - a.z)
 export const wrap = (a: number) => Math.atan2(Math.sin(a), Math.cos(a))
 export const copy = <T>(o: T): T => structuredClone(o)
+
+export function sentinelName(id: string) {
+  return '镇关铜傀 · ' + (['斩锋','守阙','断岳'][Number(id.split('-').at(-1))] || '镇关')
+}

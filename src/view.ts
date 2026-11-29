@@ -1,428 +1,658 @@
 import * as T from 'three'
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js'
 import { AssetRegistry } from './assets'
-import { Landscape } from './landscape'
-import { Effects, paintedShadow } from './effects'
-import { Figure, weapon } from './figures'
-import { direction, type Actor, type World } from './types'
+import { Figure } from './figures'
+import { Film } from './film'
+import { Effects } from './effects'
+import { catalog } from './library'
+import { centerX, groundY, placements, archColumns } from './route'
+import { Scenery } from './scenery'
+import { Terrain, FrostGrass, skyAndRanges } from './terrain'
+import { Weather } from './weather'
+import { gateX, gateZ } from './abyss-gate'
+import { Rift } from './rift'
+import { direction, type World, type Actor, type Kind } from './types'
 
-const V = (x: number, y: number, z: number) => new T.Vector3(x, y, z)
-const cameraIds = ['overview', 'student', 'master', 'gate', 'combat', 'duel'] as const
-export const cameraPresets = cameraIds.map((id, i) => ({
+const v = (x = 0, y = 0, z = 0) => new T.Vector3(x, y, z)
+const clamp = T.MathUtils.clamp
+const smooth = (n: number) => {
+  const k = clamp(n, 0, 1)
+  return k * k * (3 - 2 * k)
+}
+const ids = ['overview', 'student', 'master', 'gate', 'combat', 'duel', 'bridge', 'loot', 'spell'] as const
+export const cameraPresets = ids.map((id, i) => ({
   id,
-  label: ['全景俯视', '主角近景', '师父拄拐', '巨门仰拍', '战斗挥刀', '拔拐对决'][i]
+  label: ['古道远眺', '关门弟子', '独腿宗师', '殿门', '出刀', '拔拐', '石桥', '灵宝', '落剑'][i]
 }))
-const ease = (n: number) => {
-  n = T.MathUtils.clamp(n, 0, 1)
-  return n * n * (3 - 2 * n)
-}
-class Film {
-  private large = new T.WebGLRenderTarget(1, 1, { type: T.HalfFloatType, depthBuffer: true })
-  private bright = new T.WebGLRenderTarget(1, 1, { type: T.HalfFloatType, depthBuffer: false })
-  private scene = new T.Scene()
-  private camera = new T.Camera()
-  private mesh: T.Mesh
-  private pre: T.ShaderMaterial
-  private finish: T.ShaderMaterial
-  constructor() {
-    const triangle = new T.BufferGeometry()
-    triangle.setAttribute('position', new T.Float32BufferAttribute([-1, -1, 0, 3, -1, 0, -1, 3, 0], 3))
-    const vert = `varying vec2 st;void main(){st=position.xy*.5+.5;gl_Position=vec4(position,1.);}`
-    this.pre = new T.ShaderMaterial({
-      depthTest: false,
-      depthWrite: false,
-      uniforms: { src: { value: this.large.texture } },
-      vertexShader: vert,
-      fragmentShader: `uniform sampler2D src;varying vec2 st;void main(){vec3 c=min(texture2D(src,st).rgb,vec3(2.2));float l=max(max(c.r,c.g),c.b);gl_FragColor=vec4(c*smoothstep(.55,1.35,l),1.);}`
-    })
-    this.finish = new T.ShaderMaterial({
-      depthTest: false,
-      depthWrite: false,
-      toneMapped: true,
-      uniforms: {
-        src: { value: this.large.texture },
-        glow: { value: this.bright.texture },
-        px: { value: new T.Vector2() }
-      },
-      vertexShader: vert,
-      fragmentShader: `uniform sampler2D src,glow;uniform vec2 px;varying vec2 st;void main(){
-        vec3 c=texture2D(src,st).rgb,b=texture2D(glow,st).rgb*.16;
-        for(int i=0;i<8;i++){float a=float(i)*.785398;vec2 v=vec2(cos(a),sin(a))*px;b+=texture2D(glow,st+v*2.4).rgb*.070+texture2D(glow,st+v*5.2).rgb*.035;}
-        float vignette=1.-.155*pow(length((st-.5)*1.39),2.);gl_FragColor=vec4(min(vec3(2.2),(c+b*.22)*vignette),1.);
-        #include <tonemapping_fragment>
-        #include <colorspace_fragment>
-      }`
-    })
-    this.mesh = new T.Mesh(triangle, this.pre)
-    this.mesh.frustumCulled = false
-    this.scene.add(this.mesh)
-  }
-  size(w: number, h: number) {
-    this.large.setSize(w, h)
-    this.bright.setSize(Math.max(1, Math.floor(w / 5)), Math.max(1, Math.floor(h / 5)))
-    this.finish.uniforms.px.value.set(5 / w, 5 / h)
-  }
-  render(r: T.WebGLRenderer, scene: T.Scene, camera: T.Camera) {
-    r.setRenderTarget(this.large)
-    r.render(scene, camera)
-    this.mesh.material = this.pre
-    r.setRenderTarget(this.bright)
-    r.render(this.scene, this.camera)
-    this.mesh.material = this.finish
-    r.setRenderTarget(null)
-    r.render(this.scene, this.camera)
-  }
-}
 export class View {
   renderer: T.WebGLRenderer
   scene = new T.Scene()
-  camera = new T.PerspectiveCamera(47, 1, 0.075, 245)
+  camera = new T.PerspectiveCamera(49, 1, 0.09, 320)
   registry = new AssetRegistry()
-  land: Landscape
   effects = new Effects()
-  figures = new Map<string, Figure>()
-  shadows = new Map<string, T.Mesh>()
-  private parked = new Map<string, Figure[]>()
+  private terrain = new Terrain()
+  readonly grass = new FrostGrass()
+  private sky: T.Mesh
+  private scenery: Scenery
+  private weather = new Weather()
+  private rift = new Rift()
   private film = new Film()
-  private staff = weapon('W02')
-  private staffLoaded = false
-  private poseTime = new Map<string, number>()
-  private follow = V(0, 0.75, 0)
+  private moon = new T.DirectionalLight(0xa5c4f7, 1.55)
+  private lanternKey = new T.PointLight(0xffa25d, 0, 5.5, 2)
+  private figures = new Map<string, Figure>()
+  private parked = new Map<string, Figure[]>()
+  private staff = new T.Group()
+  private staffSet = false
+  private ratio = Math.min(devicePixelRatio || 1, 1.18)
+  private renderedFrame = 0
+  private cameraShake = v()
+  private at = v()
   private preset = 'auto'
   private lastCamera = ''
+  private lastTime = 0
   private ray = new T.Raycaster()
-  private ground = new T.Plane(V(0, 1, 0), 0)
-  private ratio = 1
-  private width = 0
-  private height = 0
-  private keyLight: T.DirectionalLight
-  private fill: T.HemisphereLight
+  private loaded = 0
+  loadError = ''
   ready = false
   constructor(private canvas: HTMLCanvasElement) {
     this.renderer = new T.WebGLRenderer({
       canvas,
-      alpha: false,
       antialias: false,
-      powerPreference: 'high-performance',
-      preserveDrawingBuffer: false
+      alpha: false,
+      powerPreference: 'high-performance'
     })
     const r = this.renderer
-    r.setClearColor(0x080a12)
+    r.setClearColor(0x5c7486)
     r.toneMapping = T.ACESFilmicToneMapping
-    r.toneMappingExposure = 1.12
+    r.toneMappingExposure = 0.91
     r.outputColorSpace = T.SRGBColorSpace
-    const generator = new T.PMREMGenerator(r),
-      room = new RoomEnvironment()
-    const env = generator.fromScene(room, 0.035)
+    r.shadowMap.enabled = true
+    r.shadowMap.type = T.PCFShadowMap
+    const gen = new T.PMREMGenerator(r),
+      room = new RoomEnvironment(),
+      env = gen.fromScene(room, 0.05)
     this.scene.environment = env.texture
-    this.scene.environmentIntensity = 0.5
+    this.scene.environmentIntensity = 0.22
     room.dispose()
-    generator.dispose()
-    this.scene.fog = new T.FogExp2(0x192331, 0.0126)
-    this.fill = new T.HemisphereLight(0xc9e3f5, 0x82705d, 1.82)
-    this.scene.add(this.fill)
-    this.keyLight = new T.DirectionalLight(0xffdfac, 2.7)
-    this.keyLight.position.set(-9, 15, 8)
-    this.scene.add(this.keyLight)
-    const rim = new T.DirectionalLight(0x97c8ed, 2.95)
-    rim.position.set(4, 8, -12)
-    this.scene.add(rim)
-    const gateLamp = new T.DirectionalLight(0xc59174, 1.02)
-    gateLamp.position.set(5, 7, 14)
-    this.scene.add(gateLamp)
-    this.land = new Landscape(this.scene)
-    this.scene.add(this.effects.root, this.staff)
-    this.ratio = Math.min(window.devicePixelRatio || 1, 1.26)
+    gen.dispose()
+    this.scene.fog = new T.FogExp2(0x667d98, 0.0105)
+    this.scene.add(new T.HemisphereLight(0xb0c9ec, 0x686879, 1.0))
+    this.moon.castShadow = true
+    this.moon.shadow.mapSize.set(1024, 1024)
+    const sh = this.moon.shadow.camera
+    Object.assign(sh, { left: -16, right: 16, top: 16, bottom: -16, near: 1, far: 72 })
+    this.moon.shadow.bias = -0.00048
+    this.moon.shadow.normalBias = 0.035
+    this.scene.add(this.moon, this.moon.target, this.lanternKey)
+    const edge = new T.DirectionalLight(0xf5ceab, 0.93)
+    edge.position.set(-8, 8, -35)
+    this.scene.add(edge)
+    this.sky = skyAndRanges(this.scene, this.terrain.rockUniforms)
+    this.scenery = new Scenery(this.scene)
+    this.scene.add(
+      this.terrain.root,
+      this.grass.root,
+      this.weather.root,
+      this.rift.root,
+      this.effects.root,
+      this.staff
+    )
     this.resize()
-    this.registry.discover()
+    void this.load().catch((error) => {
+      this.loadError = String(error)
+      console.error('山门素材加载失败', error)
+    })
+  }
+  private async load() {
+    const lib = await catalog
+    const group = async (p: Promise<unknown>) => {
+      await p
+      this.loaded++
+    }
+    await Promise.all([
+      group(this.registry.discover()),
+      group(this.terrain.load(lib.textures)),
+      group(this.scenery.load(lib.props, lib.textures)),
+      group(this.effects.load(lib.textures, this.scenery.models))
+    ])
+    // Decode and bind the first patrol before the player can cross the start seal.
+    const firstPatrol: Kind[] = ['sentinel', 'sentinel', 'sentinel', 'elder', 'swift']
+    for (const kind of firstPatrol) {
+      const figure = new Figure(kind)
+      this.registry.register(figure)
+      this.parked.set(kind, [...(this.parked.get(kind) || []), figure])
+    }
+    await this.renderer.compileAsync(this.scene, this.camera)
     this.ready = true
+    performance.mark('zhanyuan:pass-ready')
+  }
+  progress() {
+    return this.ready
+      ? 1
+      : Math.min(0.97, (this.loaded + this.registry.loaded / Math.max(1, this.registry.total)) * 0.235)
   }
   resize() {
-    this.width = this.canvas.clientWidth || window.innerWidth
-    this.height = this.canvas.clientHeight || window.innerHeight
-    this.camera.aspect = this.width / this.height
+    const w = this.canvas.clientWidth || innerWidth,
+      h = this.canvas.clientHeight || innerHeight
+    this.camera.aspect = w / h
     this.camera.updateProjectionMatrix()
     this.renderer.setPixelRatio(this.ratio)
-    this.renderer.setSize(this.width, this.height, false)
-    this.film.size(
-      Math.max(1, Math.floor(this.width * this.ratio)),
-      Math.max(1, Math.floor(this.height * this.ratio))
-    )
+    this.renderer.setSize(w, h, false)
+    this.film.size(Math.max(1, Math.floor(w * this.ratio)), Math.max(1, Math.floor(h * this.ratio)))
   }
-  tune(frameMs: number) {
-    const max = Math.min(devicePixelRatio || 1, 1.26),
-      next =
-        frameMs > 21
-          ? Math.max(0.68, this.ratio - 0.09)
-          : frameMs < 14
-            ? Math.min(max, this.ratio + 0.035)
-            : this.ratio
-    if (Math.abs(next - this.ratio) > 0.01) {
-      this.ratio = next
+  setCaptureResolution() {
+    this.ratio = 1
+    this.resize()
+  }
+  tune(ms: number) {
+    if (ms > 19 && this.ratio > 0.68) {
+      this.ratio = Math.max(0.68, this.ratio - 0.08)
       this.resize()
     }
   }
-  aim(clientX: number, clientY: number) {
-    const rect = this.canvas.getBoundingClientRect()
+  aim(x: number, y: number) {
+    const rect = this.canvas.getBoundingClientRect(),
+      p = v()
     this.ray.setFromCamera(
-      new T.Vector2(
-        ((clientX - rect.left) / rect.width) * 2 - 1,
-        1 - ((clientY - rect.top) / rect.height) * 2
-      ),
+      new T.Vector2(((x - rect.left) / rect.width) * 2 - 1, 1 - ((y - rect.top) / rect.height) * 2),
       this.camera
     )
-    const p = this.ray.ray.intersectPlane(this.ground, new T.Vector3())
-    return p ? { aimX: p.x, aimZ: p.z } : {}
+    const plane = new T.Plane(v(0, 1, 0), -this.at.y + 0.85)
+    if (!this.ray.ray.intersectPlane(plane, p)) return {}
+    for (let i = 0; i < 3; i++) {
+      plane.constant = -groundY(p.x, p.z)
+      if (!this.ray.ray.intersectPlane(plane, p)) return {}
+    }
+    return { aimX: p.x, aimZ: p.z }
   }
   cameraPreset(id: string | number) {
-    const i = typeof id === 'number' ? cameraIds[id === 0 ? 0 : id - 1] : id
-    this.preset = i === 'auto' || cameraIds.includes(i as (typeof cameraIds)[number]) ? i : 'auto'
+    const k = typeof id === 'number' ? ids[Math.max(0, id - 1)] : id
+    this.preset = ids.includes(k as (typeof ids)[number]) ? k : 'auto'
     this.lastCamera = ''
-    this.land.floor.forceUpdate = true
     return this.preset
   }
-  private positionCamera(s: World, t: number, snap: boolean) {
+  private positionCamera(s: World, t: number, snap: boolean, dt: number) {
     const p = s.player,
-      boss = s.enemies.find((e) => e.kind === 'master') || s.master
-    const portrait = this.camera.aspect < 0.92,
-      wide = this.camera.aspect > 1.5
+      b = s.enemies.find((a) => a.kind === 'master') || s.master,
+      py = groundY(p.x, p.z)
     const mode =
-      this.preset === 'auto'
-        ? s.phase === 'title'
+      this.preset !== 'auto'
+        ? this.preset
+        : s.phase === 'title'
           ? 'title'
-          : s.phase === 'draw' || s.phase === 'ending'
-            ? 'cinematic'
-            : s.phase === 'victory'
-              ? 'gate'
-              : s.phase === 'interlude'
-                ? 'master'
-                : 'play'
-        : this.preset
-    let at = V(0, 0, 0),
-      eye = V(0, 0, 0),
-      fov = 44
-    if (mode === 'title') {
-      eye = V(1.67 + Math.sin(t * 0.12) * 0.13, 2.01, 8.5)
-      at = V(wide ? -3.75 : -0.88, 3.22, -10.4)
-      fov = portrait ? 62 : 53
-    } else if (mode === 'play') {
-      const near = s.enemies
-        .filter((a) => a.hp > 0)
-        .sort((a, b) => Math.hypot(a.x - p.x, a.z - p.z) - Math.hypot(b.x - p.x, b.z - p.z))
-      const lead = near.find((a) => a.id === s.token) || near[0]
-      const dx = lead ? T.MathUtils.clamp(lead.x - p.x, -3.6, 3.6) : 0,
-        dz = lead ? T.MathUtils.clamp(lead.z - p.z, -3.6, 3.6) : 0
-      at = V(p.x + dx * 0.28, 0.82, p.z + dz * 0.28 - 0.42)
-      eye = at.clone().add(V(0.62, 4.26, 5.74))
-      fov = portrait ? 65 : 49
-      if (s.stage === 3 && boss.mode === 'awaken') {
-        const k = ease(boss.age / 17) * (1 - ease((boss.age - 55) / 28))
-        const focus = V(boss.x, 1.04, boss.z)
-        at.lerp(focus, k * 0.74)
-        eye.lerp(focus.clone().add(V(2.6, 1.52, 4.28)), k * 0.73)
-        fov -= k * 3.1
-      }
-      if (s.stage === 1 && s.stageTick < 84) {
-        const u = 1 - ease(s.stageTick / 84)
-        eye.lerp(V(1.56, 2.65, 7.95), u)
-        at.lerp(V(-0.65, 2.28, -9.6), u)
-        fov += 4 * u
-      }
-    } else if (mode === 'overview') {
-      at = V(0, 0.35, -2.55)
-      eye = V(9.65, 15.65, 17.35)
+          : s.phase === 'bridgeIntro' ||
+              s.phase === 'bridgeYield' ||
+              (s.phase === 'interlude' && !!s.brothers)
+            ? 'brothers'
+            : s.phase === 'draw'
+              ? 'draw'
+              : s.phase === 'ending' && s.sceneTick < 135
+                ? 'farewell'
+                : s.phase === 'ending' || s.phase === 'victory'
+                  ? 'gate'
+                  : s.phase === 'interlude'
+                    ? 'forge'
+                    : b.mode === 'awaken' && s.stage === 3
+                      ? 'duel'
+                      : p.mode === 'execute'
+                        ? 'execution'
+                        : 'play'
+    const portrait = this.camera.aspect < 0.92
+    let eye = v(),
+      at = v(),
       fov = 47
-    } else if (mode === 'student') {
-      const f = V(Math.sin(p.facing), 0, Math.cos(p.facing)),
-        side = V(Math.cos(p.facing), 0, -Math.sin(p.facing))
-      at = V(p.x, 1.02, p.z).addScaledVector(f, 0.38)
+    if (mode === 'title') {
+      const drift = 0.055 * Math.sin(t * 0.18)
+      eye = v(p.x + 0.32 + drift, py + 1.13, p.z + (portrait ? 3.65 : 2.63))
+      at = v(p.x + (portrait ? 0.12 : 0.64), py + (portrait ? 1.57 : 1.14), p.z)
+      fov = portrait ? 47 : 35
+    } else if (mode === 'play') {
+      const lead = s.enemies
+        .filter((e) => e.hp > 0)
+        .sort((a, b) => Math.hypot(a.x - p.x, a.z - p.z) - Math.hypot(b.x - p.x, b.z - p.z))[0]
+      const near = lead && Math.hypot(lead.x - p.x, lead.z - p.z) < 6
+      const dx = near ? (lead.x - p.x) * 0.22 : 0,
+        dz = near ? (lead.z - p.z) * 0.19 : -1.0
+      at = v(p.x + dx, py + 1.05, p.z + dz - 0.35)
+      eye = v(at.x + 0.78, py + (near ? 3.95 : 2.88), p.z + (near ? 5.25 : 5.05))
+      fov = portrait ? 64 : 51
+    } else if (mode === 'overview' && s.stage === 1 && s.enemies.some((e) => e.kind === 'sentinel')) {
+      const foe = s.enemies.find((e) => e.hp > 0) || p
+      at = v((p.x + foe.x) / 2, groundY(foe.x, foe.z) + 1.12, (p.z + foe.z) / 2 - 0.8)
+      eye = at.clone().add(v(-2.36, 1.03, 4.63))
+      fov = 44
+    } else if (mode === 'overview' || mode === 'bridge') {
+      const z = mode === 'bridge' ? Math.min(11, p.z + 2) : p.z
+      at = v(centerX(z - 9), groundY(0, z - 9) + 1.38, z - 9)
+      eye = v(centerX(z) + 4.0, groundY(0, z) + 3.25, z + 5.65)
+      fov = 52
+      if (mode === 'bridge' && s.brothers && s.enemies.length === 2) {
+        const [a, b] = s.enemies
+        const z = (a.z + b.z + p.z) / 3,
+          x = (a.x + b.x + p.x) / 3
+        at = v(x, groundY(x, z) + 0.94, z)
+        eye = at.clone().add(v(3.67, 1.21, 4.21))
+        fov = 41
+      } else if (mode === 'bridge') {
+        at = v(centerX(z) - 0.8, groundY(0, z) - 0.65, z - 3)
+        eye = v(centerX(z) + 12.6, groundY(0, z) + 3.75, z + 8.2)
+        fov = 55
+      }
+    } else if (mode === 'brothers') {
+      const [a, b] = s.enemies
+      const mid = v(
+        (a.x + b.x) * 0.5,
+        (groundY(a.x, a.z) + groundY(b.x, b.z)) * 0.5 + 0.98,
+        (a.z + b.z) * 0.5
+      )
+      const pan = smooth(s.sceneTick / 150)
+      if (s.phase === 'bridgeIntro') {
+        at = mid
+        eye = at.clone().add(v(1.5 - pan * 0.55, 0.65, 5.9 - pan * 0.75))
+        fov = 41
+      } else {
+        // Film diagonally down the rail so both silhouettes fit beside the forged scroll.
+        const sideways = v(b.x - a.x, 0, b.z - a.z).normalize()
+        const normal = v(-sideways.z, 0, sideways.x)
+        if (normal.z < 0) normal.negate()
+        const forward = sideways.clone().multiplyScalar(-0.86).addScaledVector(normal, 0.51).normalize()
+        const right = v(forward.z, 0, -forward.x)
+        const panel = s.phase === 'interlude' && !portrait
+        at = mid.clone().addScaledVector(right, panel ? 0 : -0.27 * (1 - pan))
+        eye = at.clone().addScaledVector(forward, panel ? 8.7 : 7.3 - pan * 0.6)
+        eye.y += panel ? 1.92 : 1.52 - pan * 0.22
+        fov = panel ? 43 : 40
+      }
+    } else if (mode === 'forge') {
+      const a = s.master,
+        y = groundY(a.x, a.z)
+      at = v(a.x + 1.48, y + 0.99, a.z - 0.18)
+      eye = v(a.x + 0.96, y + 1.51, a.z + 4.6)
+      fov = 42
+    } else if (mode === 'farewell') {
+      const a = s.master
+      at = v((p.x + a.x) / 2, groundY(a.x, a.z) + 1.24, (p.z + a.z) / 2)
+      eye = at.clone().add(v(-2.95, 0.41, 2.05))
+      fov = 43
+    } else if (mode === 'gate') {
+      const settled = s.phase === 'victory'
+      const k = settled ? 1 : smooth((s.sceneTick - 138) / 260)
+      at = v(gateX + (settled && !portrait ? 7.35 : 0.4), groundY(0, gateZ) + (settled ? 9.85 : 10.8), gateZ)
+      eye = v(gateX + 5.85 - k * 1.8, groundY(0, -30) + 1.89 + k * 0.1, -21.55 - k * 0.55)
+      fov = portrait ? 71 : settled ? 60 : 65
+    } else if (mode === 'draw' || mode === 'master' || mode === 'duel') {
+      const a = s.phase === 'draw' ? s.master : b,
+        y = groundY(a.x, a.z) + a.y
+      at = v(a.x, y + 1.14, a.z)
+      eye = v(
+        a.x - 2.68 + (s.phase === 'draw' ? Math.sin(s.sceneTick / 240) * 0.84 : 0),
+        y + 1.23,
+        a.z + 4.52
+      )
+      fov = mode === 'master' ? 35 : 39
+      if (mode === 'duel' && (b.mode === 'awaken' || Math.hypot(p.x - a.x, p.z - a.z) < 3.1)) {
+        const between = v(p.x - a.x, 0, p.z - a.z).normalize(),
+          side = v(between.z, 0, -between.x)
+        at = v(a.x, y + 1.02, a.z).addScaledVector(
+          between,
+          Math.min(0.75, Math.hypot(p.x - a.x, p.z - a.z) * 0.48)
+        )
+        eye = at
+          .clone()
+          .addScaledVector(side, 3.64)
+          .addScaledVector(between, 1.1)
+          .add(v(0, 0.45, 0))
+        fov = 43
+      }
+      if (s.phase === 'draw' && s.sceneTick > 845) {
+        eye.add(v(-0.55, 0.51, 1.6))
+        fov = 46
+      }
+    } else if (mode === 'loot') {
+      const d = s.drops.find((d) => d.flight < 0) || s.drops[0],
+        x = d ? d.x + d.dx : p.x,
+        z = d ? d.z + d.dz : p.z
+      at = v(x, groundY(x, z) + 0.78, z)
+      eye = at.clone().add(v(1.39, 0.27, 2.12))
+      fov = 40
+    } else if (mode === 'spell') {
+      const event = [...s.effects]
+        .reverse()
+        .find((e) =>
+          [
+            'wave_triple',
+            'sword_judgment',
+            'meteor_cleave',
+            'thunder_chain',
+            'vortex_pull',
+            'frost_nova',
+            'ignition'
+          ].includes(e.type)
+        )
+      const a = event || p
+      at = v(a.x, groundY(a.x, a.z) + 1.12, a.z)
+      eye = at.clone().add(v(4.8, 4.9, 6.3))
+      fov = 48
+    } else {
+      const fwd = v(Math.sin(p.facing), 0, Math.cos(p.facing)),
+        side = v(Math.cos(p.facing), 0, -Math.sin(p.facing))
+      at = v(p.x, py + 1.13, p.z).addScaledVector(fwd, 0.65)
       eye = at
         .clone()
-        .addScaledVector(side, -3.87)
-        .addScaledVector(f, 0.83)
-        .add(V(0, 0.57, 0))
-      fov = 39
-    } else if (mode === 'master') {
-      const observing = s.stage < 3 || s.phase === 'title',
-        a = observing ? s.master : boss,
-        y = observing ? 0.63 : 0
-      at = V(a.x, y + 1.04, a.z)
-      eye = V(a.x - 2.53, y + 1.34, a.z + 3.65)
-      fov = 37
-      if (s.phase === 'interlude' && !portrait) at.add(V(0.57, 0, 0.38))
-    } else if (mode === 'gate') {
-      at = V(0, 22, -59)
-      eye = V(-4.95, 2.1, 3.45)
-      fov = 55
-    } else if (mode === 'combat') {
-      at = V(p.x, 1.0, p.z - 0.16)
-      eye = V(p.x + 3.37, 1.91, p.z + 3.6)
-      fov = 45
-    } else {
-      const draw = s.phase === 'draw',
-        end = s.phase === 'ending'
-      const q = draw ? ease((s.sceneTick - 52) / 65) : 1
-      const mz = draw ? -8.85 + (-2.4 + 8.85) * q : boss.z
-      at = V((p.x + boss.x) * 0.5, 1.07 + (draw ? Math.sin(q * Math.PI) * 0.62 : 0), (p.z + mz) * 0.5)
-      if (end && s.sceneTick > 98) {
-        const k = ease((s.sceneTick - 98) / 99)
-        at.lerp(V(0, 15, -48), k)
-        eye = V(p.x + 3.65, 1.5, p.z + 3.15).lerp(V(-4.2, 2.15, 8), k)
-        fov = 44 + k * 10
-      } else {
-        eye = draw ? V(at.x - 4.85, at.y + 0.65, at.z + 5.1) : V(at.x - 5.0, at.y + 0.91, at.z + 3.95)
-        fov = draw ? 48 : 44
+        .addScaledVector(side, -3.46)
+        .addScaledVector(fwd, 0.36)
+        .add(v(0, 0.48, 0.44))
+      fov = mode === 'student' ? 40 : 47
+    }
+    if (mode === 'combat') {
+      const id = [...s.effects].reverse().find((e) => e.type === 'bladeImpact' && e.source === p.id)?.owner
+      const other = s.enemies.find((e) => e.id === id) || s.enemies.find((e) => e.hp > 0)
+      if (other) {
+        const bearing = v(other.x - p.x, 0, other.z - p.z).normalize()
+        const side = v(bearing.z, 0, -bearing.x)
+        at = v((p.x + other.x) * 0.5, (py + groundY(other.x, other.z)) * 0.5 + 1.02, (p.z + other.z) * 0.5)
+        eye = at
+          .clone()
+          .addScaledVector(side, -3.38)
+          .addScaledVector(bearing, -0.42)
+          .add(v(0, 0.51, 0))
+        fov = 42
       }
     }
-    if (portrait && !['play', 'title'].includes(mode)) fov += 14
-    const cut = snap || this.lastCamera !== mode || this.preset !== 'auto'
-    this.camera.position.lerp(eye, cut ? 1 : 0.115)
-    this.follow.lerp(at, cut ? 1 : 0.115)
+    if (['combat', 'execution', 'duel', 'bridge', 'overview'].includes(mode)) {
+      const offset = eye.clone().sub(at)
+      const blocked = (pos: T.Vector3) => {
+        const from = pos.clone().sub(at),
+          len = from.x * from.x + from.z * from.z
+        const crosses = (x: number, z: number, r: number, h: number) => {
+          const u = T.MathUtils.clamp(
+            ((x - at.x) * from.x + (z - at.z) * from.z) / Math.max(0.001, len),
+            0.1,
+            1.04
+          )
+          const y = at.y + u * from.y - groundY(x, z)
+          return (
+            y > -0.22 && y < h + 0.32 && Math.hypot(at.x + u * from.x - x, at.z + u * from.z - z) < r + 0.29
+          )
+        }
+        return (
+          archColumns.some((p) => crosses(p.x, p.z, 0.62, 7)) ||
+          placements.some(
+            (p) =>
+              p.id !== 'P02' &&
+              crosses(
+                p.x,
+                p.z,
+                p.id === 'P04' ? p.height * 0.32 : p.id === 'P03' ? 6.2 : p.id === 'P06' ? 1.6 : 1.0,
+                p.height
+              )
+          )
+        )
+      }
+      if (blocked(eye)) {
+        for (const rad of [
+          Math.PI,
+          0.32,
+          -0.32,
+          Math.PI - 0.32,
+          Math.PI + 0.32,
+          0.7,
+          -0.7,
+          2.4,
+          -2.4,
+          1.36,
+          -1.36
+        ]) {
+          const alt = offset
+            .clone()
+            .applyAxisAngle(v(0, 1, 0), rad)
+            .add(at)
+          if (!blocked(alt)) {
+            eye = alt
+            break
+          }
+        }
+      }
+    }
+    if (portrait && !['title', 'play'].includes(mode)) fov += 13
+    const blend = snap || mode !== this.lastCamera ? 1 : 1 - Math.exp(-dt * 9.8)
+    this.camera.position.sub(this.cameraShake).lerp(eye, blend)
+    this.cameraShake.set(0, 0, 0)
+    if (mode === 'play' || mode === 'execution' || mode === 'combat') {
+      const hit = [...s.effects].reverse().find((e) => !!e.emphasis && e.age < 16)
+      if (hit) {
+        const k = (1 - hit.age / 16) ** 2 * (hit.emphasis === 'heavy' ? 0.088 : 0.125)
+        this.cameraShake.set(
+          Math.sin(hit.age * 2.5 + 0.9) * k,
+          Math.cos(hit.age * 2.1) * k * 0.63,
+          Math.sin(hit.age * 1.3) * k * 0.32
+        )
+      }
+    }
+    this.camera.position.add(this.cameraShake)
+    this.at.lerp(at, blend)
     this.camera.fov = fov
     this.camera.updateProjectionMatrix()
-    this.camera.lookAt(this.follow)
-    this.camera.updateMatrixWorld(true)
+    this.camera.lookAt(this.at)
+    this.camera.updateMatrixWorld()
+    if (mode === 'brothers' && s.phase === 'interlude' && !portrait) {
+      const xs = s.enemies.map((a) => v(a.x, groundY(a.x, a.z) + 0.93, a.z).project(this.camera).x)
+      const shift = (Math.min(...xs) + Math.max(...xs)) * 0.5 + 0.49
+      this.camera.projectionMatrix.elements[8] += shift
+      this.camera.projectionMatrixInverse.copy(this.camera.projectionMatrix).invert()
+    }
     this.lastCamera = mode
   }
-  private figure(id: string, kind: Actor['kind']) {
-    let g = this.figures.get(id)
-    if (g && g.kind !== kind) {
-      this.release(id)
-      g = undefined
+  private actor(
+    a: Actor,
+    t: number,
+    observer = false,
+    sheathed = false,
+    leaping = false,
+    portraitCarry = false
+  ) {
+    let f = this.figures.get(a.id)
+    if (f && f.kind !== a.kind) {
+      this.release(a.id)
+      f = undefined
     }
-    if (!g) {
-      g = this.parked.get(kind)?.pop()
-      if (!g) {
-        g = new Figure(kind)
-        this.registry.register(g)
-      }
-      this.figures.set(id, g)
-      this.scene.add(g.root)
-      const shadow = paintedShadow()
-      this.shadows.set(id, shadow)
-      this.scene.add(shadow)
+    if (!f) {
+      f = this.parked.get(a.kind)?.pop() || new Figure(a.kind)
+      this.registry.register(f)
+      this.figures.set(a.id, f)
+      this.scene.add(f.root)
     }
-    return g
+    f.pose(a, t, observer, sheathed, leaping, this.renderedFrame, portraitCarry)
   }
   private release(id: string) {
-    const f = this.figures.get(id)
-    if (f) {
-      f.root.removeFromParent()
-      this.parked.set(f.kind, [...(this.parked.get(f.kind) || []), f])
-      this.figures.delete(id)
-    }
-    const shadow = this.shadows.get(id)
-    if (shadow) {
-      shadow.removeFromParent()
-      shadow.geometry.dispose()
-      ;(shadow.material as T.Material).dispose()
-      this.shadows.delete(id)
-    }
+    const f = this.figures.get(id)!
+    f.root.removeFromParent()
+    this.figures.delete(id)
+    this.parked.set(f.kind, [...(this.parked.get(f.kind) || []), f])
   }
-  draw(s: World, time: number, snap = false) {
-    this.positionCamera(s, time, snap)
-    const present = new Set<string>(),
+  draw(s: World, t: number, snap = false) {
+    this.renderedFrame = s.frame
+    const dt = clamp(t - this.lastTime, 1 / 120, 0.12)
+    this.lastTime = t
+    this.positionCamera(s, t, snap, dt)
+    this.sky.position.copy(this.camera.position)
+    const p = s.player,
+      title = s.phase === 'title',
       draw = s.phase === 'draw',
-      end = s.phase === 'ending' || s.phase === 'victory'
-    const cinematic = draw ? s.sceneTick / 138 : 0,
-      closing = end ? (s.phase === 'victory' ? 1 : s.sceneTick / 198) : 0
-    const show = (a: Actor, observer = false) => {
-      present.add(a.id)
-      const f = this.figure(a.id, a.kind)
-      let sample = a
-      if (end && a.kind === 'master') sample = { ...a, mode: 'idle', facing: direction(a, s.player) }
-      if (end && a.kind === 'student') sample = { ...a, mode: 'idle' }
-      if (draw && a.kind === 'master' && cinematic > 0.25)
-        sample = {
-          ...a,
-          mode: 'heavy',
-          duration: 80,
-          age: Math.max(0, (cinematic - 0.27) * 98),
-          facing: direction(a, s.player)
-        }
-      if (draw && a.kind === 'student') sample = { ...a, mode: 'guard', facing: direction(a, s.master) }
-      if (s.phase === 'title' && a.kind === 'student') sample = { ...a, facing: 2.98 }
-      if (!this.poseTime.has(a.id) || a.stop <= 0) this.poseTime.set(a.id, time)
-      f.pose(
-        sample,
-        this.poseTime.get(a.id)!,
-        observer,
-        cinematic,
-        closing,
-        s.phase === 'title' || (s.phase === 'victory' && a.kind === 'student')
+      ending = s.phase === 'ending' || s.phase === 'victory'
+    this.actor(
+      title
+        ? { ...p, facing: 1.08 + 0.025 * Math.sin(t * 0.61) }
+        : ending
+          ? {
+              ...p,
+              facing: Math.PI,
+              mode: 'idle',
+              stride: s.phase === 'ending' && s.sceneTick > 132 && s.sceneTick < 392 ? 0.065 : 0
+            }
+          : p,
+      t,
+      false,
+      s.phase === 'bridgeYield' && s.sceneTick > 30,
+      false,
+      title
+    )
+    this.lanternKey.intensity = title ? 8.2 + 0.24 * Math.sin(t * 4.6) : ending ? 24 : 0
+    if (ending)
+      this.lanternKey.position.set(s.master.x - 1.8, groundY(s.master.x, s.master.z) + 3.3, s.master.z + 2.15)
+    if (title) this.lanternKey.position.set(p.x + 1.35, groundY(p.x, p.z) + 1.93, p.z + 1.25)
+    if (s.phase === 'interlude') this.figures.get(p.id)!.root.visible = false
+    ;(this.sky.material as T.ShaderMaterial).uniforms.moonAxis.value.set(
+      title ? 0.36 : 0.61,
+      title ? 0.222 : 0.3,
+      -1
+    )
+    const filmTick = s.sceneTick - (s.ruleset === '2.0' ? 775 : 0)
+    const seen = new Set([p.id])
+    const watching = s.stage < 3 || draw || (!s.bossEntered && s.stage === 3)
+    if (watching) {
+      this.actor(
+        {
+          ...s.master,
+          mode: draw && filmTick > 32 ? 'heavy' : 'idle',
+          age: Math.max(0, filmTick - 32),
+          duration: 101,
+          facing: s.phase === 'interlude' ? 0.18 : direction(s.master, p)
+        },
+        t,
+        !draw || filmTick < 32,
+        false,
+        draw && filmTick > 52 && filmTick < 118
       )
-      if (observer) f.root.position.y = 0.633
-      if (draw && a.kind === 'master') {
-        const q = ease((s.sceneTick - 52) / 65)
-        f.root.position.set(0.15 * q, 0.633 * (1 - q) + Math.sin(q * Math.PI) * 2.04, -8.85 + 6.45 * q)
-      }
-      const sh = this.shadows.get(a.id)!
-      sh.visible = f.root.visible
-      sh.position.set(f.root.position.x, observer ? 0.641 : 0.032, f.root.position.z)
+      seen.add('master')
     }
-    show(s.player)
-    if (s.stage < 3 || s.phase === 'title') show(s.master, true)
-    for (const e of s.enemies) show(e, draw && s.sceneTick < 35)
-    for (const id of this.figures.keys()) if (!present.has(id)) this.release(id)
-    if (!this.staffLoaded && this.registry.status.W02 === 'glb') {
+    for (const a of s.enemies) {
+      if (a.kind === 'master' && watching) continue
+      this.actor(
+        ending && a.kind === 'master' ? { ...s.master, mode: 'idle', age: 0, stride: 0, stop: 0 } : a,
+        t,
+        ending && a.kind === 'master'
+      )
+      if (this.preset === 'combat' && document.querySelector('.review-hidden'))
+        this.figures.get(a.id)?.hideNameplate()
+      seen.add(a.id)
+    }
+    if (s.impactRevision === 1 && ending) {
+      for (const [i, kind] of (['elder', 'swift'] as const).entries()) {
+        const a = {
+          ...p,
+          id: kind,
+          kind,
+          y: 0,
+          x: (s.chapterRevision === 3 ? s.master.x : centerX(-39)) + (i ? 1.44 : -1.58),
+          z: (s.chapterRevision === 3 ? s.master.z : -39) + (i ? 0.62 : 0.29),
+          mode: 'guard' as const,
+          hp: 1,
+          age: 18,
+          duration: 64,
+          stop: 0,
+          facing: direction(
+            { x: (s.chapterRevision === 3 ? s.master.x : centerX(-39)) + (i ? 1.44 : -1.58), z: -39 },
+            p
+          )
+        }
+        this.actor(a, t)
+        seen.add(kind)
+      }
+    }
+    for (const id of this.figures.keys()) if (!seen.has(id)) this.release(id)
+    if (!this.staffSet) {
       const model = this.registry.looseStaff()
       if (model) {
-        this.staff.clear()
         this.staff.add(model)
-        this.staffLoaded = true
+        this.staffSet = true
       }
     }
-    this.staff.visible = s.stage === 3 && (!draw || s.sceneTick > 31) && (!end || closing < 0.5)
+    this.staff.visible = !ending && s.stage === 3 && s.bossEntered && (!draw || filmTick >= 32)
     if (this.staff.visible) {
-      const q = draw ? ease((s.sceneTick - 32) / 48) : 1
-      this.staff.position.set(
-        -0.43 - 1.48 * q,
-        1.69 * (1 - q) + Math.sin(q * Math.PI) * 2.8 + 0.91 * q,
-        -8.83 + 6.85 * q
-      )
-      this.staff.rotation.set(q * 0.28, q * 3.6, -0.15 + q * (Math.PI * 2 - 0.17))
-      if (end) {
-        const f = this.figures.get('master'),
-          grip = f?.blade.getWorldPosition(new T.Vector3())
-        if (grip) this.staff.position.lerp(grip, ease((closing - 0.33) / 0.17))
-      }
+      const q = draw ? smooth((filmTick - 32) / 48) : 1,
+        z = -46 + 6.5 * q,
+        x = centerX(-46) - 1.4 * q
+      this.staff.position.set(x, groundY(x, z) + 1.21 + Math.sin(q * Math.PI) * 2.8, z)
+      this.staff.rotation.set(q * 0.25, q * 3.8, -0.18 + q * (Math.PI * 2 - 0.12))
     }
-    this.keyLight.color.setHex(s.stage === 3 ? 0xffc88e : 0xffdfb9)
-    this.fill.color.setHex(s.stage === 2 ? 0xd1c7ef : 0xc7dff2)
-    this.land.update(s, time, this.camera)
-    this.effects.update(s, this.figures, time)
-    if (snap) this.land.floor.forceUpdate = true
-    this.film.render(this.renderer, this.scene, this.camera)
+    this.moon.target.position.set(p.x, groundY(p.x, p.z), p.z)
+    this.moon.position.copy(this.moon.target.position).add(v(12, 21, -10))
+    this.rift.update(t)
+    this.grass.update(t)
+    this.weather.update(t, this.camera, title, s.stage === 3 && !ending)
+    this.scenery.update(s, t, this.camera, dt)
+    this.effects.bagAnchor(document.querySelector('.flask-slot'))
+    this.effects.update(s, t, this.camera, this.figures)
+    if (s.stage === 3) this.terrain.reflect(this.renderer, this.scene, this.camera)
+    this.film.render(
+      this.renderer,
+      this.scene,
+      this.camera,
+      this.scenery.lamps,
+      t,
+      this.effects.airPulse,
+      title
+    )
   }
-  assetDetails() {
+  frameSubjects() {
     return Object.fromEntries(
-      [...this.figures.entries()].map(([id, f]) => {
-        let skinnedMeshes = 0,
-          trimmedTriangles = 0,
-          joints = 0
-        f.external?.traverse((o) => {
-          if (o instanceof T.SkinnedMesh) {
-            skinnedMeshes++
-            joints = Math.max(joints, o.skeleton.bones.length)
-            trimmedTriangles += o.userData.trimmedTriangles || 0
-          }
-        })
+      [...this.figures].map(([id, f]) => {
+        const sample = (p: T.Vector3) => {
+          const q = p.project(this.camera)
+          return [(q.x + 1) * 0.5, (1 - q.y) * 0.5]
+        }
+        const root = f.root.getWorldPosition(v()),
+          head = f.external?.getObjectByName('Head')?.getWorldPosition(v())
         return [
           id,
           {
-            body: f.external ? 'glb' : 'procedural',
-            weapon: f.currentWeapon,
-            joints,
-            skinnedMeshes,
-            trimmedTriangles,
-            clips: Object.keys(f.motionActions),
-            socket: f.sheathed ? f.backSocket.parent?.name || 'Spine' : f.externalMount?.name || 'IK',
-            stance: { ...f.stance },
-            articulation: f.measureRig?.(),
-            hand: f.externalMount?.name || 'IK'
+            root: sample(root.clone()),
+            head: head ? sample(head) : null,
+            world: root.toArray(),
+            visible: f.root.visible
           }
         ]
       })
+    )
+  }
+  gateEvidence() {
+    return {
+      ...this.scenery.gate.evidence(),
+      landscapeMaterials: this.scenery.materialEvidence(),
+      snow: {
+        size: this.weather.snow.image.width,
+        linear: this.weather.snow.magFilter === T.LinearFilter,
+        maximumPixels: this.weather.snow.userData.maxPixels
+      }
+    }
+  }
+  measureBridgeStances() {
+    return Object.fromEntries(
+      [...this.figures]
+        .filter(([id]) => id === 'elder' || id === 'swift')
+        .map(([id, f]) => [id, f.measureStance()])
+    )
+  }
+  measureHands() {
+    return Object.fromEntries([...this.figures].map(([id, f]) => [id, f.measureHandSurface()]))
+  }
+  assetDetails() {
+    return Object.fromEntries(
+      [...this.figures].map(([id, f]) => [
+        id,
+        {
+          body: f.external ? 'glb' : 'loading',
+          bodyId: f.bodyId,
+          weapon: f.currentWeapon,
+          socket: f.sheathed ? f.backBone?.name : f.externalMount?.name,
+          grip: f.gripMeasurement(),
+          firstPose: f.animator?.firstPose,
+          clips: [...(f.animator?.actions.keys() || [])],
+          activeClip: f.animator?.current,
+          root: f.root.position.toArray()
+        }
+      ])
     )
   }
 }

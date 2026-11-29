@@ -1,3 +1,15 @@
+import {
+  roadAt,
+  centerX,
+  stageEntry,
+  seals,
+  startZ,
+  roadWidth,
+  stayOnRoute,
+  colliders,
+  masterTerrace
+} from './route'
+import { strikeBeat, strikes } from './beats'
 import { blankStats, localJudge } from '../shared/rules.mjs'
 import { constrain, pillars, playerRadius, type Point } from './arena'
 import {
@@ -20,20 +32,29 @@ const DT = 1 / 60
 const health: Record<Kind, number> = {
   student: 120,
   claw: 188,
+  sentinel: 188,
+  caster: 115,
   shield_guard: 311,
   storm_brute: 308,
+  elder: 345,
+  swift: 265,
   master: 2470
 }
 const originalHealth: Record<Kind, number> = {
   student: 120,
   claw: 58,
+  sentinel: 58,
+  caster: 58,
   shield_guard: 82,
   storm_brute: 100,
+  elder: 80,
+  swift: 65,
   master: 360
 }
 function actor(id: string, kind: Kind, x: number, z: number, ruleset: World['ruleset'] = '1.1'): Actor {
   const hp = (ruleset === '1.0' ? originalHealth : health)[kind],
-    posture = kind === 'master' ? 90 : kind === 'student' ? 100 : 65
+    posture =
+      kind === 'elder' ? 125 : kind === 'swift' ? 68 : kind === 'master' ? 90 : kind === 'student' ? 100 : 65
   return {
     id,
     kind,
@@ -71,10 +92,12 @@ function action(a: Actor, mode: Mode, duration = 0) {
   a.swingHit = false
 }
 function fresh(seed: number, stage: Stage, phase: World['phase']): World {
-  const master = actor('master', 'master', 0, -8.85)
+  const master = actor('master', 'master', centerX(-46), -46)
   master.y = 0.633
   return {
-    ruleset: '1.1',
+    ruleset: '2.0',
+    impactRevision: 1,
+    chapterRevision: 3,
     seed,
     rng: seed || 1,
     frame: 0,
@@ -88,16 +111,22 @@ function fresh(seed: number, stage: Stage, phase: World['phase']): World {
     bossRush: 0,
     bossCycle: 0,
     swordWaves: [],
-    player: actor('student', 'student', 0, 3.6),
+    player: actor('student', 'student', centerX(startZ), startZ),
     enemies: [],
     master,
     stats: blankStats(),
     history: [],
+    priorHistory: [],
     ai: localJudge({}),
     lastVerdict: null,
     pendingSoul: null,
     souls: [],
     effects: [],
+    drops: [],
+    flasks: 1,
+    gems: 0,
+    pickupSerial: 0,
+    bossEntered: false,
     orbs: [],
     serial: 0,
     token: '',
@@ -131,8 +160,10 @@ export class Combat {
       stage = opts.stage ?? opts.initialState?.stage ?? 1
     this.state = fresh(seed, stage, opts.initialState?.phase ?? 'battle')
     this.state.ai.mind = { concern: 85, approval: 12, memory: [], flaw: 'untested' }
-    this.state.ruleset = opts.initialState?.ruleset ?? '1.1'
+    this.state.ruleset = opts.initialState?.ruleset ?? '2.0'
+    this.state.chapterRevision = opts.initialState?.chapterRevision ?? 3
     this.begin(stage, false)
+    if (stage === 3) this.state.bossEntered = true
     if (opts.initialState) {
       const { player, master, ...rest } = copy(opts.initialState)
       Object.assign(this.state, rest)
@@ -158,7 +189,12 @@ export class Combat {
       throw new Error('无效的断刃关回放')
     this.reset({
       seed: bundle.seed,
-      initialState: { ...bundle.initialState, ruleset: bundle.initialState.ruleset ?? '1.0' }
+      initialState: {
+        ...bundle.initialState,
+        chapterRevision: bundle.initialState.chapterRevision ?? 0,
+        impactRevision: bundle.initialState.impactRevision ?? 0,
+        ruleset: bundle.initialState.ruleset ?? '1.0'
+      }
     })
     for (const segment of bundle.actions) {
       if (!Number.isSafeInteger(segment.frames) || segment.frames < 1 || segment.frames > 100000)
@@ -187,15 +223,18 @@ export class Combat {
     for (let i = 0; i < count; i++) this.tick(i === 0 ? input : held)
   }
   private pulse(i: Input) {
-    return i.light || i.heavy || i.dodge || i.q || i.e || i.command
+    return i.parryPressed || i.light || i.heavy || i.dodge || i.ult || i.drink || i.q || i.e || i.command
   }
   private random() {
     const s = this.state
     s.rng = (Math.imul(s.rng, 1664525) + 1013904223) >>> 0
     return s.rng / 4294967296
   }
-  private begin(stage: Stage, cinematic: boolean) {
+  private begin(stage: Stage, cinematic: boolean, continueWalk = false) {
     const s = this.state
+    const mountain = s.ruleset === '2.0',
+      previous = s.player,
+      energy = s.energy
     s.stage = stage
     s.phase = cinematic ? 'draw' : 'battle'
     s.stageTick = 0
@@ -204,8 +243,23 @@ export class Combat {
     s.player = actor('student', 'student', 0, stage === 3 ? 2.8 : 3.5, s.ruleset)
     s.master = actor('master', 'master', 0, -8.85, s.ruleset)
     s.master.y = 0.633
+    if (mountain) {
+      const z = stageEntry[stage],
+        at = continueWalk ? previous : roadAt(z)
+      Object.assign(s.player, at === previous ? { x: previous.x, z: previous.z, hp: previous.hp } : at)
+      const seat = masterTerrace(stage)
+      Object.assign(s.master, seat)
+      s.master.y = stage === 3 ? 2.48 : 0
+      s.bossEntered = stage === 3 && cinematic
+      if (stage === 1 && !continueWalk) {
+        s.flasks = 1
+        s.gems = 0
+        s.pickupSerial = 0
+      }
+    }
+    s.drops = []
     s.wave = 1
-    s.waveCount = stage === 3 ? 1 : s.ruleset === '1.0' ? 2 : 3
+    s.waveCount = mountain || stage === 3 ? 1 : s.ruleset === '1.0' ? 2 : 3
     s.bossPhase = 1
     s.bossRush = 0
     s.bossCycle = 0
@@ -215,11 +269,13 @@ export class Combat {
     s.orbs = []
     s.token = ''
     s.bullet = 0
-    s.energy = 85
-    s.soulCooldowns = [0, 0]
+    s.energy = mountain && continueWalk ? energy : 85
+    s.soulCooldowns = mountain ? [0, 0, 0] : [0, 0]
     s.buffer = ''
     s.bufferTime = 0
+    if (this.modern()) s.inputQueue = []
     s.guardHeld = false
+    s.guardProtection = false
     s.arenaLimit = 20
     s.gateOpen = 0
     s.lastVerdict = null
@@ -243,10 +299,39 @@ export class Combat {
           : [['master', 0.15, -2.4]]
     s.enemies = wave.map(([kind, x, z], i) => {
       const e = actor(kind === 'master' ? 'master' : 'shade-' + i, kind, x, z, s.ruleset)
+      if (mountain) {
+        const zz = stage === 1 ? [36.4, 29.2, 23.6][i] : stage === 2 ? [7, 1, -6.8][i] : -32.8
+        Object.assign(e, roadAt(zz, stage === 3 ? 0.5 : [-1.3, 1.7, 0.15][i]))
+        if (stage === 1 && s.chapterRevision === 3) {
+          e.kind = 'sentinel'
+          e.tactic = i
+          if (i === 2) e.hp = e.maxHp = 150
+        } else if (stage === 1 && i === 2) {
+          e.kind = 'caster'
+          e.hp = e.maxHp = 115
+        }
+      }
       e.cooldown = 15 + 12 * i
       return e
     })
-    if (stage === 3 && !cinematic) s.master = s.enemies[0]
+    if (stage === 2 && this.modern()) {
+      s.brothers = {
+        intro: false,
+        saluted: false,
+        firstBreak: '',
+        hitsTaken: 0,
+        covers: 0,
+        lastLead: '',
+        rewards: false
+      }
+      s.enemies = (['elder', 'swift'] as const).map((kind, i) => {
+        const at = roadAt(1.5, i ? 1.21 : -1.21),
+          a = actor(kind, kind, at.x, at.z)
+        a.cooldown = i ? 53 : 19
+        return a
+      })
+    } else delete s.brothers
+    if (stage === 3 && !cinematic && !mountain) s.master = s.enemies[0]
     this.fx('staff', s.master, 0, 39, 2.4, 45)
   }
   private fx(type: string, p: Point, angle = 0, hue = 40, size = 1, life = 26, owner = '', end?: Point) {
@@ -257,10 +342,62 @@ export class Combat {
       e.z2 = end.z
     }
     s.effects.push(e)
+    return e
+  }
+  private modern() {
+    return this.state.ruleset === '2.0' && this.state.impactRevision === 1
+  }
+  private meleeTarget(input: Input) {
+    const s = this.state,
+      p = s.player
+    const aim =
+      Number.isFinite(input.aimX) && Number.isFinite(input.aimZ)
+        ? direction(p, { x: input.aimX!, z: input.aimZ! })
+        : p.facing
+    return living(s)
+      .filter((e) => distance(p, e) < 5.8 && Math.abs(wrap(direction(p, e) - aim)) < 1.45)
+      .sort((a, b) => distance(p, a) - distance(p, b))[0]
+  }
+  private recoil(a: Actor) {
+    const r = a.recoil
+    if (!r) return
+    const step = r.remaining * 0.26
+    this.move(a, Math.sin(r.angle) * step, Math.cos(r.angle) * step)
+    r.remaining -= step
+    if (r.remaining < 0.012) delete a.recoil
+  }
+  private contact(victim: Actor, attacker: Actor, damage: number, heavy: boolean, broken: boolean) {
+    const attackAngle = direction(attacker, victim),
+      execute = attacker.mode === 'execute'
+    const impact = this.fx(
+      'bladeImpact',
+      victim,
+      attackAngle,
+      heavy ? 36 : 46,
+      heavy ? 1.35 : 1,
+      38,
+      victim.id
+    )
+    impact.source = attacker.id
+    impact.damage = Math.max(1, Math.round(damage))
+    impact.emphasis = execute ? 'execute' : broken ? 'break' : heavy ? 'heavy' : undefined
+    impact.cut = attacker.combo
+    victim.freezeFrame = attacker.freezeFrame = this.state.frame
+    victim.struckFrame = this.state.frame
+    if (victim.mode !== 'cover')
+      victim.recoil = {
+        angle: attackAngle,
+        remaining: (execute ? 1.1 : heavy ? 0.72 : 0.23) * (victim.kind === 'master' ? 0.26 : 1)
+      }
   }
   private notice(message: string) {
     this.state.notice = message
     this.state.noticeTime = 75
+  }
+  private constrain(a: Actor) {
+    const s = this.state
+    if (s.ruleset === '2.0') stayOnRoute(a, a.radius, s.stage, s.stage === 2 && s.ai.law.arenaShrinkLightning)
+    else constrain(a, a.radius, s.arenaLimit)
   }
   private move(a: Actor, dx: number, dz: number) {
     const s = this.state,
@@ -268,12 +405,20 @@ export class Combat {
       oldZ = a.z
     a.x += dx
     a.z += dz
-    constrain(a, a.radius, s.arenaLimit)
+    this.constrain(a)
     const d = Math.hypot(a.x - oldX, a.z - oldZ)
     a.walk += d
     a.stride = Math.max(a.stride, d)
     if (Math.floor(a.walk / 0.98) !== Math.floor((a.walk - d) / 0.98))
-      this.fx('ripple', a, a.facing, a.kind === 'student' ? 204 : 43, 0.75, 32, a.id)
+      this.fx(
+        s.ruleset === '2.0' && a.kind === 'student' ? 'footprint' : 'ripple',
+        a,
+        a.facing,
+        206,
+        Math.floor(a.walk / 0.98) % 2 ? 1 : -1,
+        s.ruleset === '2.0' && a.kind === 'student' ? 210 : 32,
+        a.id
+      )
   }
   private target(i: Input, range = 24) {
     const s = this.state,
@@ -326,24 +471,54 @@ export class Combat {
         if (distance(e, p) < 2.9) this.takeHit(e, 11)
       }
     }
+    if (s.ruleset === '2.0') damage *= 1 + 0.06 * Math.min(9, s.gems)
+    if (e.kind === 'elder' && e.mode === 'guard' && !heavy && !back) {
+      this.fx('shield', e, e.facing, 35, 1.1, 16)
+      attacker.stop = 0.07
+      return false
+    }
+    const actualDamage = Math.min(e.hp, damage * (back ? 1.18 : 1))
     e.hp = Math.max(0, e.hp - damage * (back ? 1.18 : 1))
     e.posture = Math.max(0, e.posture - posture)
-    e.stop = attacker.stop = heavy ? 0.115 : 0.065
+    e.stop = attacker.stop = this.modern() ? (heavy ? 0.125 : 0.07) : heavy ? 0.115 : 0.065
     s.stats.landedCount++
     if (back) s.stats.backHits++
     s.stats.backstabRatio = s.stats.backHits / s.stats.landedCount
     s.energy = Math.min(100, s.energy + (heavy ? 9 : 5))
-    this.fx(
-      'hit',
-      { x: (e.x * 2 + p.x) / 3, z: (e.z * 2 + p.z) / 3 },
-      attacker.facing + (p.combo % 2 ? 1.03 : -1.03),
-      heavy ? 36 : 47,
-      heavy ? 1.4 : 1,
-      26,
-      e.id
-    )
-    if (s.ruleset === '1.1' && e.kind === 'master' && s.bossPhase === 1 && e.hp <= e.maxHp * 0.5) {
+    if (this.modern()) this.contact(e, attacker, actualDamage, heavy, e.posture === 0)
+    else
+      this.fx(
+        'hit',
+        { x: (e.x * 2 + p.x) / 3, z: (e.z * 2 + p.z) / 3 },
+        attacker.facing + (p.combo % 2 ? 1.03 : -1.03),
+        heavy ? 36 : 47,
+        heavy ? 1.4 : 1,
+        26,
+        e.id
+      )
+    if (s.ruleset !== '1.0' && e.kind === 'master' && s.bossPhase === 1 && e.hp <= e.maxHp * 0.5) {
       s.bossPhase = 2
+      if (this.modern()) {
+        s.inputQueue = []
+        s.buffer = ''
+        s.bufferTime = 0
+        action(p, 'guard')
+        p.facing = direction(p, e)
+        p.stride = 0
+      }
+      if (s.ruleset === '2.0')
+        for (const fx of s.effects)
+          if (
+            [
+              'sword_judgment',
+              'wave_triple',
+              'thunder_chain',
+              'vortex_pull',
+              'frost_nova',
+              'meteor_cleave'
+            ].includes(fx.type)
+          )
+            fx.age = Math.max(fx.age, fx.life - 8)
       s.bossRush = 0
       s.token = e.id
       s.bullet = 0
@@ -357,21 +532,58 @@ export class Combat {
       this.notice('断刃二式　·　赤金焚脉')
       return true
     }
+    if (e.posture <= 0 && s.brothers && !s.brothers.firstBreak) s.brothers.firstBreak = e.id
+    if (e.hp <= 0 && (e.kind === 'elder' || e.kind === 'swift')) {
+      action(e, 'yield', 1000)
+      e.stop = 0
+      delete e.recoil
+      e.parryWindow = 0
+      if (s.token === e.id) s.token = ''
+      const zz = Math.max(-9, Math.min(6, e.z))
+      const rail = roadAt(zz, (e.kind === 'elder' ? -1 : 1) * (roadWidth(zz) - 1.06))
+      e.dx = rail.x
+      e.dz = rail.z
+      e.facing = direction(e, p)
+      this.fx(e.kind === 'elder' ? 'b1_defeated' : 'b2_defeated', e, 0, 42, 1, 100, e.id)
+      return true
+    }
     if (e.hp <= 0) {
       action(e, 'dead', 1000)
+      if (s.ruleset === '2.0' && e.kind !== 'master') {
+        const a = this.random() * Math.PI * 2,
+          isFlask = (s.pickupSerial + s.drops.length) % 2 === 0
+        const end = { x: e.x + Math.sin(a) * 0.92, z: e.z + Math.cos(a) * 0.92 }
+        stayOnRoute(end, 0.2, s.stage)
+        s.drops.push({
+          id: ++s.serial,
+          item: isFlask ? 'L01' : 'L02',
+          x: e.x,
+          z: e.z,
+          dx: end.x - e.x,
+          dz: end.z - e.z,
+          age: 0,
+          flight: -1
+        })
+      }
       if (s.token === e.id) s.token = ''
       this.fx('vanish', e, 0, e.kind === 'master' ? 42 : 339, 1.3, 38)
       return true
     }
     if (
-      !['rushAim', 'rush', 'waveAim', 'wave'].includes(e.mode) &&
+      !['rushAim', 'rush', 'waveAim', 'wave', 'cover'].includes(e.mode) &&
       (e.posture <= 0 || (heavy && e.kind !== 'master' && e.kind !== 'storm_brute'))
     ) {
       action(e, 'stun', e.posture <= 0 ? 62 : 27)
       e.cooldown = 36
       if (e.posture <= 0) e.posture = e.maxPosture * 0.65
       if (s.token === e.id) s.token = ''
-    }
+    } else if (
+      s.ruleset === '2.0' &&
+      e.kind !== 'master' &&
+      e.kind !== 'storm_brute' &&
+      (e.mode === 'idle' || (this.modern() && e.mode === 'recover'))
+    )
+      action(e, 'stun', 10)
     return true
   }
   private takeHit(e: Actor, damage: number, guardDamage = 19) {
@@ -392,13 +604,36 @@ export class Combat {
       if (p.age <= 0.24 * 60 && p.parryWindow === 0) {
         s.stats.parrySuccessCount++
         p.parryWindow = 1
-        p.stop = e.stop = 0.115
+        p.stop = e.stop = this.modern() ? 0.125 : 0.115
+        if (this.modern()) p.freezeFrame = e.freezeFrame = s.frame
         if (!['rush', 'wave', 'waveAim'].includes(e.mode)) action(e, 'stun', 75)
         e.parryWindow = 51
+        if (s.ruleset === '2.0') {
+          e.posture = 0
+          s.bullet = 51
+        }
         e.feint = false
         s.token = ''
+        if (s.brothers && !s.brothers.firstBreak) s.brothers.firstBreak = e.id
+        const elder = s.enemies.find((x) => x.kind === 'elder' && x.hp > 0)
+        if (e.kind === 'swift' && elder && distance(elder, e) < 7 && s.brothers) {
+          action(elder, 'cover', 29)
+          delete elder.recoil
+          elder.facing = direction(elder, p)
+          s.token = elder.id
+          s.brothers.covers++
+          this.fx('b1_cover', elder, elder.facing, 38, 1, 38, elder.id)
+        }
         s.energy = Math.min(100, s.energy + 18)
-        this.fx('parry', p, direction(p, e), 46, 2, 34, e.id)
+        const parry = this.fx('parry', p, direction(p, e), 46, 2, 34, e.id)
+        if (this.modern()) {
+          parry.emphasis = 'parry'
+          for (const near of living(s))
+            if (near !== e && near.mode !== 'cover' && distance(near, p) < 3.3) {
+              near.recoil = { angle: direction(p, near), remaining: 0.78 }
+              if (near.kind !== 'master') action(near, 'stun', 20)
+            }
+        }
         this.notice('完美弹反　·　轻击处决')
         this.trigger('on_parry')
         return
@@ -409,9 +644,15 @@ export class Combat {
       action(p, 'stun', 32)
       p.posture = 35
     }
+    if (s.brothers) s.brothers.hitsTaken++
     if (p.mode === 'light' || p.mode === 'heavy') s.stats.greedyHitTaken++
     p.hp = Math.max(0, p.hp - damage)
-    this.fx('wound', p, direction(e, p), 354, 1.1, 26)
+    if (s.ruleset === '2.0' && p.hp > 0 && p.mode === 'idle') action(p, 'stun', 12)
+    if (this.modern()) {
+      const heavy = e.kind === 'storm_brute' || e.mode === 'rush' || e.mode === 'wave'
+      p.stop = e.stop = heavy ? 0.125 : 0.07
+      this.contact(p, e, damage, heavy, p.mode === 'stun' && p.posture === 35)
+    } else this.fx('wound', p, direction(e, p), 354, 1.1, 26)
     if (p.hp <= 0) {
       action(p, 'dead')
       s.phase = 'defeat'
@@ -433,7 +674,7 @@ export class Combat {
       foes = living(s),
       front = this.target({})
     if (front) p.facing = direction(p, front)
-    this.fx(soul.shape, origin, p.facing, soul.hue, soul.radius, 43, p.id)
+    this.fx(soul.shape, origin, p.facing, soul.hue, soul.radius, 43, p.id).secondaryHue = soul.secondaryHue
     this.notice(soul.name)
     if (soul.shape === 'phantom_clone') {
       const shadow = s.effects.at(-1)!
@@ -454,7 +695,8 @@ export class Combat {
       if (soul.shape === 'phantom_clone') continue
       const force = soul.knockback - soul.pull
       if (!this.hurt(e, soul.shape === 'meteor_cleave' ? 35 : 24, 30, p, true)) continue
-      const weight = e.kind === 'master' && s.ruleset === '1.1' ? 0.18 : 0.55
+      if (e.mode === 'cover') continue
+      const weight = e.kind === 'master' && s.ruleset !== '1.0' ? 0.18 : 0.55
       this.move(e, Math.sin(theta) * force * weight, Math.cos(theta) * force * weight)
       if (soul.shape === 'frost_nova' && e.hp > 0 && (e.kind !== 'master' || s.ruleset === '1.0'))
         action(e, 'stun', 51)
@@ -466,7 +708,46 @@ export class Combat {
     const mx = Number.isFinite(input.x) ? Math.max(-1, Math.min(1, input.x!)) : 0,
       mz = Number.isFinite(input.z) ? Math.max(-1, Math.min(1, input.z!)) : 0
     const n = Math.hypot(mx, mz)
-    if (input.dodge) {
+    if (s.ruleset === '2.0' && input.ult && s.energy >= 80 && s.soulCooldowns[2] === 0) {
+      s.energy -= 80
+      s.soulCooldowns[2] = 520
+      const foe = this.target(input, 6),
+        at = foe || p
+      this.fx('sword_judgment', at, p.facing, 43, 4.1, 95, p.id)
+      for (const e of living(s)) if (distance(e, at) < 4.1) this.hurt(e, 65, 65, p, true, true)
+      this.notice('镇魂刀阵')
+    }
+    if (s.ruleset === '2.0' && input.drink && s.flasks > 0 && p.hp < p.maxHp) {
+      p.hp = Math.min(p.maxHp, p.hp + 45)
+      s.flasks--
+      this.fx('drink', p, 0, 163, 1.3, 36)
+      this.notice('饮露回元')
+    }
+    if (this.modern()) {
+      const queue = (s.inputQueue ??= [])
+      for (const [key, pressed] of [
+        ['dodge', input.dodge],
+        ['q', input.q],
+        ['e', input.e],
+        ['heavy', input.heavy],
+        ['light', input.light],
+        [input.parryPressed ? 'parry' : 'guard', input.parryPressed || (input.guard && !s.guardHeld)]
+      ] as const) {
+        if (!pressed) continue
+        const last = queue.at(-1)
+        if (key === 'parry' || !last || last.key !== key || s.frame - last.frame > 5)
+          queue.push({ key, frame: s.frame })
+      }
+      if (input.dodge && p.cooldown <= 0 && p.mode !== 'execute' && s.buffer !== 'dodge') {
+        if (s.buffer) queue.unshift({ key: s.buffer, frame: s.frame })
+        const i = queue.findIndex((e) => e.key === 'dodge')
+        if (i >= 0) queue.splice(i, 1)
+        s.buffer = 'dodge'
+      }
+      while (queue.length && s.frame - queue[0].frame > 72) queue.shift()
+      if (!s.buffer && queue.length) s.buffer = queue.shift()!.key
+      s.bufferTime = 72
+    } else if (input.dodge) {
       s.buffer = 'dodge'
       s.bufferTime = 14
     } else if (input.q || input.e) {
@@ -475,22 +756,29 @@ export class Combat {
     } else if (input.heavy || input.light) {
       s.buffer = input.heavy ? 'heavy' : 'light'
       s.bufferTime = 16
-    } else if (input.guard && !s.guardHeld && !s.buffer) {
-      s.buffer = 'guard'
+    } else if ((input.parryPressed || (input.guard && !s.guardHeld)) && !s.buffer) {
+      s.buffer = input.parryPressed ? 'parry' : 'guard'
       s.bufferTime = 12
     }
     s.guardHeld = !!input.guard
     if (p.stop > 0) {
-      p.stop = Math.max(0, p.stop - DT)
+      if (p.freezeFrame !== s.frame) p.stop = Math.max(0, p.stop - DT)
       return
     }
+    this.recoil(p)
     p.age++
     p.cooldown = Math.max(0, p.cooldown - 1)
     p.chain = Math.max(0, p.chain - 1)
     p.posture = Math.min(p.maxPosture, p.posture + (p.mode === 'guard' ? 0.05 : 0.17))
     p.stride = 0
-    if (p.mode !== 'guard') p.parryWindow = 0
-    if (p.mode === 'guard' && !input.guard) action(p, 'idle')
+    if (p.mode !== 'guard') {
+      p.parryWindow = 0
+      s.guardProtection = false
+    }
+    if (p.mode === 'guard' && !input.guard && (!s.guardProtection || p.age >= Math.ceil(0.24 * 60))) {
+      action(p, 'idle')
+      s.guardProtection = false
+    }
     if (p.duration && p.age >= p.duration) action(p, 'idle')
     if (s.buffer === 'dodge' && p.cooldown <= 0 && p.mode !== 'execute') {
       const angle = n > 0.1 ? Math.atan2(mx, mz) : p.facing + Math.PI
@@ -511,8 +799,16 @@ export class Combat {
       s.buffer = ''
     }
     const available = movingModes.includes(p.mode)
-    if (input.guard && available && p.mode !== 'guard') {
+    const queuedParry = s.buffer === 'parry'
+    if (
+      (input.guard || s.buffer === 'guard' || queuedParry) &&
+      available &&
+      (p.mode !== 'guard' || queuedParry) &&
+      (!this.modern() || !s.buffer || s.buffer === 'guard' || queuedParry)
+    ) {
       action(p, 'guard')
+      p.parryWindow = 0
+      s.guardProtection = queuedParry
       s.stats.parryAttemptCount++
       s.buffer = ''
       const t = this.target(input)
@@ -521,22 +817,29 @@ export class Combat {
       (s.buffer === 'light' || s.buffer === 'heavy') &&
       (available || (p.mode === 'light' && p.age >= p.duration - 6))
     ) {
-      const target = this.target(input)
+      const target = this.modern() ? this.meleeTarget(input) : this.target(input)
       const marked =
         s.buffer === 'light' ? living(s).find((e) => e.parryWindow > 0 && distance(p, e) < 6) : null
       if (marked) {
         p.facing = direction(p, marked)
+        if (this.modern()) this.fx('blink', p, p.facing, 45, 1, 22, p.id, marked)
         const gap = distance(p, marked) - p.radius - marked.radius - 0.12
         this.move(p, Math.sin(p.facing) * gap, Math.cos(p.facing) * gap)
         action(p, 'execute', 35)
         this.fx('execute', p, p.facing, 43, 2.4, 39)
         s.bullet = 28
         marked.parryWindow = 0
-        this.hurt(marked, 63, 80, p, true, true)
+        if (s.ruleset === '2.0') {
+          p.follow = true
+          s.token = marked.id
+          this.fx('executionSeal', marked, p.facing, 43, 1.55, 28, p.id)
+          if (this.modern()) this.fx('judgmentBlades', marked, p.facing, 43, 1.8, 44, p.id)
+        } else this.hurt(marked, 63, 80, p, true, true)
         if (marked.mode !== 'awaken') this.notice('一闪　·　断金')
         s.stats.lightAttackCount++
       } else {
         const heavy = s.buffer === 'heavy'
+        if (this.modern()) p.lockedTarget = target?.id
         if (target) p.facing = direction(p, target)
         p.combo = heavy ? 0 : p.chain > 0 ? (p.combo % 3) + 1 : 1
         p.chain = 63
@@ -546,10 +849,26 @@ export class Combat {
       }
       s.buffer = ''
     }
+    if (s.ruleset === '2.0' && p.mode === 'execute' && p.age === strikes.judgment.impact && p.follow) {
+      const marked = living(s).find((e) => e.id === s.token) || this.target(input, 3)
+      if (marked) this.hurt(marked, 63, 80, p, true, true)
+      p.follow = false
+    }
     if (p.mode === 'light' || p.mode === 'heavy') {
       const heavy = p.mode === 'heavy',
-        hit = heavy ? 25 : 9 + (p.combo === 3 ? 2 : 0)
-      if (p.age <= hit + 2) {
+        hit = strikeBeat(p).impact
+      if (this.modern() && p.age <= hit) {
+        const e = living(s).find((a) => a.id === p.lockedTarget)
+        if (e) {
+          p.facing = direction(p, e)
+          const slide = Math.max(0, Math.min(heavy ? 0.15 : 0.21, distance(p, e) - 1.25))
+          this.move(p, Math.sin(p.facing) * slide, Math.cos(p.facing) * slide)
+        }
+      } else if (
+        !this.modern() &&
+        p.age <= hit + 2 &&
+        (s.ruleset !== '2.0' || p.age >= strikeBeat(p).slideStart)
+      ) {
         const e = this.target(input, 4.5)
         if (e) {
           p.facing += wrap(direction(p, e) - p.facing) * 0.45
@@ -561,15 +880,19 @@ export class Combat {
         }
       }
       if (p.age === hit) {
-        this.fx(
+        const slash = this.fx(
           heavy ? 'heavySlash' : 'slash',
           p,
           p.facing,
-          heavy ? 37 : p.combo === 3 ? 351 : 202,
+          heavy ? 35 : p.combo === 3 ? 351 : s.ruleset === '2.0' ? 44 : 202,
           heavy ? 2.4 : 1.9,
-          heavy ? 25 : 17,
+          this.modern() ? 33 : heavy ? 25 : 17,
           p.id
         )
+        if (this.modern()) {
+          slash.cut = heavy ? 0 : p.combo
+          if (heavy || p.combo === 3) this.fx('bladeWave', p, p.facing, heavy ? 35 : 193, 1.8, 28, p.id)
+        }
         for (const e of living(s)) {
           if (
             distance(p, e) <= (heavy ? 2.7 : 2.18) &&
@@ -595,6 +918,7 @@ export class Combat {
       this.move(p, (mx / Math.max(1, n)) * speed, (mz / Math.max(1, n)) * speed)
       if (p.mode === 'idle') p.facing += wrap(Math.atan2(mx, mz) - p.facing) * 0.36
     }
+    if (this.modern() && s.buffer === 'guard' && !input.guard && p.mode === 'guard') s.buffer = ''
     if (s.bufferTime > 0) s.bufferTime--
     else s.buffer = ''
   }
@@ -602,19 +926,55 @@ export class Combat {
     const s = this.state,
       p = s.player
     if (e.hp <= 0) {
+      if (e.mode === 'yield') this.retireBrother(e)
       e.age++
       return
     }
     if (e.stop > 0) {
-      e.stop = Math.max(0, e.stop - DT)
+      if (e.freezeFrame !== s.frame) e.stop = Math.max(0, e.stop - DT)
       return
     }
     e.stride = 0
+    this.recoil(e)
     e.cooldown = Math.max(0, e.cooldown - mult)
     const old = e.age
     e.age += mult
     const d = distance(p, e),
       angle = direction(e, p)
+    if (e.kind === 'elder' || e.kind === 'swift') {
+      this.brotherTurn(e, mult, angle, d)
+      return
+    }
+    if (s.ruleset === '2.0' && d > 10.75 && s.stage < 3) return
+    if (e.kind === 'caster' && e.mode !== 'stun') {
+      e.facing += wrap(angle - e.facing) * 0.14
+      if (e.mode === 'cast') {
+        if (!e.swingHit && e.age >= 32) {
+          e.swingHit = true
+          for (const offset of [-0.16, 0, 0.16])
+            s.orbs.push({
+              id: ++s.serial,
+              x: e.x,
+              z: e.z,
+              dx: Math.sin(e.facing + offset) * 0.105,
+              dz: Math.cos(e.facing + offset) * 0.105,
+              age: 0,
+              owner: e.id
+            })
+          this.fx('orbCast', e, e.facing, 274, 1.6, 25)
+        }
+        if (e.age >= e.duration) {
+          action(e, 'idle')
+          e.cooldown = 100
+        }
+      } else if (e.cooldown <= 0 && d < 12) {
+        action(e, 'cast', 53)
+      } else if (d > 8 || d < 3.6) {
+        const k = d > 8 ? 0.043 : -0.032
+        this.move(e, Math.sin(angle) * k, Math.cos(angle) * k)
+      }
+      return
+    }
     if (e.kind === 'master' && s.bossPhase === 2) {
       s.bossCycle = Math.max(0, s.bossCycle - mult)
       if (e.mode === 'awaken') {
@@ -756,19 +1116,21 @@ export class Combat {
               ? 42
               : 32
       )
-      e.follow = e.kind === 'claw' || (e.kind === 'master' && e.hp < e.maxHp * 0.51)
+      if (e.kind === 'sentinel' && e.tactic === 2) e.duration = 46
+      e.follow =
+        (e.kind === 'sentinel' && e.tactic === 0) ||
+        e.kind === 'claw' ||
+        (e.kind === 'master' && e.hp < e.maxHp * 0.51)
       return
     }
     const side = e.id.endsWith('1') ? -1 : 1
-    const wish = leader
-      ? Math.max(0, Math.min(1, d - 1.5))
-      : Math.max(-0.7, Math.min(0.7, (d - 4.7) * 0.55))
+    const wish = leader ? Math.max(0, Math.min(1, d - 1.5)) : Math.max(-0.7, Math.min(0.7, (d - 4.7) * 0.55))
     const orbit = leader ? 0 : side * 0.56,
       speed = (e.kind === 'master' ? 0.09 : e.kind === 'shield_guard' ? 0.04 : 0.064) * mult
     let vx = Math.sin(angle) * wish + Math.cos(angle) * orbit,
       vz = Math.cos(angle) * wish - Math.sin(angle) * orbit
     // Tangent steering around broken columns keeps chasing enemies on the navigable side.
-    for (const col of pillars) {
+    for (const col of s.ruleset === '2.0' ? colliders : pillars) {
       const cx = col.x - e.x,
         cz = col.z - e.z,
         gap = Math.hypot(cx, cz)
@@ -780,6 +1142,7 @@ export class Combat {
     }
     this.move(e, vx * speed, vz * speed)
     if (
+      s.ruleset !== '2.0' &&
       !leader &&
       d > 3.4 &&
       Math.floor((s.stageTick + Number(e.id.slice(-1)) * 89) / 240) !==
@@ -797,6 +1160,116 @@ export class Combat {
       })
       this.fx('orbCast', e, angle, 270, 1, 27, e.id)
     }
+  }
+  private retireBrother(e: Actor) {
+    const dx = e.dx - e.x,
+      dz = e.dz - e.z,
+      d = Math.hypot(dx, dz)
+    if (d > 0.01) {
+      const step = Math.min(0.11, d)
+      this.move(e, (dx / d) * step, (dz / d) * step)
+    }
+    const student =
+      this.state.chapterRevision === 3 && this.state.phase === 'bridgeYield'
+        ? roadAt((e.dz || 0) + 5.8, -1.6)
+        : this.state.player
+    e.facing += wrap(direction(e, student) - e.facing) * 0.07
+  }
+  private brotherTurn(a: Actor, rate: number, angle: number, d: number) {
+    const s = this.state,
+      p = s.player,
+      elder = a.kind === 'elder',
+      moveAlong = (side: number, forward: number) => {
+        this.move(
+          a,
+          (Math.sin(angle) * forward + Math.cos(angle) * side) * rate,
+          (Math.cos(angle) * forward - Math.sin(angle) * side) * rate
+        )
+      }
+    const closeTurn = (delay: number) => {
+      action(a, 'recover', delay)
+      if (s.token === a.id) s.token = ''
+      if (s.brothers) s.brothers.lastLead = a.id
+    }
+    if (a.mode === 'stun' || a.mode === 'recover' || a.mode === 'guard') {
+      if (a.mode === 'recover' && !elder && a.age < 13) moveAlong(0.02, -0.085)
+      if (a.age >= a.duration) {
+        action(a, 'idle')
+        a.cooldown = elder ? 32 : 25
+      }
+      return
+    }
+    a.facing += wrap(angle - a.facing) * 0.22
+    if (a.mode === 'cover') {
+      if (a.age < 15) moveAlong(0, Math.min(0.29, Math.max(0, d - 1.28)))
+      if (a.age >= 15 && !a.swingHit) {
+        a.swingHit = true
+        this.fx('enemySlash', a, a.facing, 43, 2.1, 20, a.id)
+        if (d < 2.65 && p.mode !== 'dodge' && p.mode !== 'execute')
+          p.recoil = { angle: direction(a, p), remaining: 1.1 }
+      }
+      if (a.age >= a.duration) closeTurn(25)
+      return
+    }
+    if (a.mode === 'windup') {
+      if (a.age >= a.duration) {
+        action(a, 'strike', elder ? 27 : 36)
+        a.burst = 0
+      }
+      return
+    }
+    if (a.mode === 'strike') {
+      const times = elder ? [7] : [5, 15, 27],
+        n = a.burst
+      if (!elder && a.age < 27) moveAlong(0.014, Math.min(0.19, Math.max(0, d - 1.16)))
+      if (elder && a.tactic === 2 && a.age < 7) {
+        moveAlong(0, Math.min(0.16, Math.max(0, d - 1.24)))
+        a.y = Math.sin((a.age / 7) * Math.PI) * 0.56
+      }
+      if (n < times.length && a.age >= times[n]) {
+        a.burst++
+        a.y = 0
+        this.fx(
+          elder && a.tactic === 2 ? 'swordWave' : 'enemySlash',
+          a,
+          a.facing,
+          elder ? 38 : 185,
+          elder ? 2.25 : 1.75,
+          20,
+          a.id
+        )
+        if (!elder && a.tactic === 2 && n === 2) {
+          moveAlong(0, -0.37)
+          s.orbs.push({
+            id: ++s.serial,
+            owner: a.id,
+            x: a.x,
+            z: a.z,
+            dx: Math.sin(a.facing) * 0.104,
+            dz: Math.cos(a.facing) * 0.104,
+            age: 0
+          })
+          this.fx('b2_taunt', a, 0, 180, 1, 36, a.id)
+        }
+        if (d < (elder ? 2.65 : 2.05) && Math.abs(wrap(angle - a.facing)) < 1.32)
+          this.takeHit(a, elder ? 13 : 6, elder ? 27 : 11)
+      }
+      if (a.mode === 'strike' && a.age >= a.duration) closeTurn(elder ? 37 : 27)
+      return
+    }
+    if (d > 12 && !s.brothers?.intro) return
+    if (s.token === a.id && d < (elder ? 3.25 : 3.65) && a.cooldown <= 0) {
+      a.tactic = ((a.tactic || 0) + 1) % 3
+      if (elder && a.tactic === 0) {
+        action(a, 'guard', 29)
+        if (s.brothers) s.brothers.lastLead = a.id
+        s.token = ''
+        return
+      }
+      action(a, 'windup', elder ? 43 : 28)
+    } else if (s.token === a.id)
+      moveAlong(elder ? 0 : 0.021, Math.max(-0.03, Math.min(elder ? 0.071 : 0.099, (d - 1.65) * 0.09)))
+    else moveAlong(elder ? 0.011 : 0.045, Math.max(-0.07, Math.min(0.067, (d - (elder ? 3.3 : 3.8)) * 0.065)))
   }
   private aimRush(e: Actor) {
     const s = this.state
@@ -823,8 +1296,8 @@ export class Combat {
         a.z -= nz * over * share
         b.x += nx * over * (1 - share)
         b.z += nz * over * (1 - share)
-        constrain(a, a.radius, s.arenaLimit)
-        constrain(b, b.radius, s.arenaLimit)
+        this.constrain(a)
+        this.constrain(b)
       }
   }
   private tick(i: Input) {
@@ -851,20 +1324,63 @@ export class Combat {
     if (i.command === 'forge' && i.soul && s.phase === 'interlude') s.pendingSoul = copy(i.soul)
     if (i.command === 'continue' && s.phase === 'interlude' && s.pendingSoul && s.lastVerdict) {
       s.souls[s.stage - 1] = s.pendingSoul
-      this.begin((s.stage + 1) as Stage, s.stage === 2)
+      this.begin((s.stage + 1) as Stage, s.stage === 2 && s.ruleset !== '2.0', s.ruleset === '2.0')
       return
     }
     for (const e of s.effects) e.age++
     s.effects = s.effects.filter((e) => e.age < e.life)
+    if (i.command === 'filmEnd' && this.modern()) {
+      if (s.phase === 'bridgeIntro') s.sceneTick = 218
+      else if (s.phase === 'draw') s.sceneTick = s.chapterRevision === 3 ? 804 : 913
+      else if (s.phase === 'ending') s.sceneTick = s.chapterRevision === 3 ? 116 : 574
+    }
+    if (s.phase === 'bridgeIntro' || s.phase === 'bridgeYield') {
+      if (s.phase === 'bridgeYield') {
+        s.player.age++
+        s.bullet = Math.max(0, s.bullet - 1)
+        for (const d of s.drops) {
+          d.age++
+          if (d.age === 37)
+            this.fx('lootLanded', { x: d.x + d.dx, z: d.z + d.dz }, 0, d.item === 'L01' ? 150 : 43, 1.3, 31)
+        }
+      }
+      for (const e of s.enemies)
+        if (e.mode === 'yield') {
+          this.retireBrother(e)
+          e.age++
+        }
+      if (s.phase === 'bridgeYield' && s.chapterRevision === 3 && s.sceneTick >= 150) {
+        for (const d of s.drops) {
+          if (d.item === 'L01') s.flasks++
+          else s.gems++
+          s.pickupSerial++
+        }
+        s.drops = []
+        s.history[1] = copy(s.stats)
+        s.phase = 'interlude'
+        s.sceneTick = 0
+      } else if (s.sceneTick >= (s.phase === 'bridgeIntro' ? 218 : 244)) {
+        s.phase = 'battle'
+        s.sceneTick = 0
+      }
+      return
+    }
     if (s.phase === 'draw') {
-      const n = Math.max(0, Math.min(1, (s.sceneTick - 52) / 65)),
+      const filmTick = s.sceneTick - (s.ruleset === '2.0' ? 775 : 0)
+      const n = Math.max(0, Math.min(1, (filmTick - 52) / 65)),
         q = n * n * (3 - 2 * n)
       s.master.x = 0.15 * q
       s.master.z = -8.85 + 6.45 * q
       s.master.y = 0.633 * (1 - q) + Math.sin(q * Math.PI) * 2.04
-      if (s.sceneTick === 32) this.fx('staff', { x: -1.7, z: -1.6 }, 0, 44, 2.3, 40)
-      if (s.sceneTick === 81) this.fx('heavySlash', s.enemies[0], Math.PI, 36, 2.8, 32, 'master')
-      if (s.sceneTick >= 138) {
+      if (s.ruleset === '2.0') {
+        s.master.x = centerX(-46) * (1 - q) + s.enemies[0].x * q
+        s.master.z = -46 * (1 - q) + s.enemies[0].z * q
+        s.master.y = (1 - q) * 2.48 + Math.sin(q * Math.PI) * 3.25
+      }
+      if (filmTick === 32)
+        this.fx('staff', s.ruleset === '2.0' ? roadAt(-39.5, -1.4) : { x: -1.7, z: -1.6 }, 0, 44, 2.3, 40)
+      if (filmTick === 81) this.fx('heavySlash', s.enemies[0], Math.PI, 36, 2.8, 32, 'master')
+      if (filmTick >= 138) {
         s.phase = 'battle'
         s.sceneTick = 0
         s.master = s.enemies[0]
@@ -882,10 +1398,29 @@ export class Combat {
       const retreat = Math.max(0, Math.min(1, (s.sceneTick - 64) / 47))
       a.x = a.dx + Math.sin(f) * retreat * 0.72
       a.z = a.dz + Math.cos(f) * retreat * 0.72
-      s.gateOpen = Math.min(1, Math.max(0, (s.sceneTick - 74) / 112))
-      if (s.sceneTick >= 198) {
+      s.gateOpen = Math.min(
+        1,
+        Math.max(0, s.ruleset === '2.0' ? (s.sceneTick - 133) / 170 : (s.sceneTick - 74) / 112)
+      )
+      if (s.chapterRevision === 3) {
+        const travel = Math.max(0, Math.min(1, (s.sceneTick - 132) / 260))
+        a.x = a.dx + (-10.65 - a.dx) * travel
+        a.z = a.dz + (-35.7 - a.dz) * travel
+        a.y = 0
+        a.facing = Math.PI
+        const fromX = a.dx - Math.sin(f) * 1.43,
+          fromZ = a.dz - Math.cos(f) * 1.43
+        if (travel > 0) {
+          p.x = fromX + (-11.7 - fromX) * travel
+          p.z = fromZ + (-52.7 - fromZ) * travel
+          p.y = Math.max(0, (-p.z - 45) / 11) * 2.05
+        }
+        if (s.sceneTick === 134) this.fx('abyssGateOpen', a, 0, 32, 1, 35)
+      }
+      if (s.sceneTick >= (s.ruleset === '2.0' ? 574 : 198)) {
         s.phase = 'victory'
         s.sceneTick = 0
+        if (s.ruleset === '2.0') this.fx('releaseSeal', roadAt(-40, -2.45), 0, 39, 3.15, 200, 'master')
       }
       return
     }
@@ -897,14 +1432,56 @@ export class Combat {
     s.soulCooldowns = s.soulCooldowns.map((v) => Math.max(0, v - 1))
     s.arenaLimit =
       s.stage === 2 && s.ai.law.arenaShrinkLightning ? Math.max(5.45, 9.6 - s.stageTick * 0.0018) : 20
-    constrain(s.player, s.player.radius, s.arenaLimit)
+    this.constrain(s.player)
     for (const e of s.enemies) e.parryWindow = Math.max(0, e.parryWindow - 1)
-    this.playerTurn(i)
+    if (this.modern() && s.stage === 3 && s.enemies[0]?.mode === 'awaken') {
+      s.player.age++
+      s.player.stop = Math.max(0, s.player.stop - DT)
+    } else this.playerTurn(i)
+    if (s.ruleset === '2.0') {
+      for (const d of s.drops) {
+        d.age++
+        const land = { x: d.x + d.dx, z: d.z + d.dz }
+        if (d.age === 37) this.fx('lootLanded', land, 0, d.item === 'L01' ? 150 : 43, 1.3, 31)
+        if (d.age >= 52 && d.flight < 0 && distance(s.player, land) < 3.15) d.flight = 0
+        if (d.flight >= 0 && ++d.flight === 32) {
+          if (d.item === 'L01') s.flasks++
+          else {
+            s.gems++
+            s.energy = Math.min(100, s.energy + 25)
+          }
+          s.pickupSerial++
+          this.fx('pickup', s.player, 0, d.item === 'L01' ? 150 : 43, 1, 18)
+          this.notice(d.item === 'L01' ? '灵丹入囊　·　饮药 +1' : '赤金魂玉　·　刀势增强')
+        }
+      }
+      s.drops = s.drops.filter((d) => d.flight < 32)
+      if (s.brothers && !s.brothers.intro) {
+        if (s.player.z < 12.6) {
+          s.brothers.intro = true
+          s.phase = 'bridgeIntro'
+          s.sceneTick = 0
+        }
+        return
+      }
+      if (s.stage === 3 && !s.bossEntered) {
+        if (s.player.z <= -23) {
+          s.phase = 'draw'
+          s.sceneTick = 0
+          s.bossEntered = true
+        }
+        return
+      }
+    }
     if (s.phase !== 'battle') return
     if (!s.token) {
       const next = living(s)
-        .filter((e) => e.mode === 'idle' && e.cooldown < 35)
-        .sort((a, b) => distance(a, s.player) - distance(b, s.player))[0]
+        .filter((e) => e.kind !== 'caster' && e.mode === 'idle' && e.cooldown < 35)
+        .sort(
+          (a, b) =>
+            Number(s.brothers?.lastLead === a.id) - Number(s.brothers?.lastLead === b.id) ||
+            distance(a, s.player) - distance(b, s.player)
+        )[0]
       if (next) s.token = next.id
     }
     const mult = s.bullet > 0 ? 0.35 : 1
@@ -947,6 +1524,14 @@ export class Combat {
         return w.age < 64
       })
     }
+    if (s.ruleset === '2.0' && s.stage === 2 && s.ai.law.arenaShrinkLightning) {
+      for (const [idx, z] of [4, -6].entries()) {
+        if ((s.stageTick + idx * 101) % 196 === 145 && Math.abs(s.player.z - z) < 0.72) {
+          const source = s.enemies.find((e) => e.hp > 0)
+          if (source) this.takeHit(source, 8, 12)
+        }
+      }
+    }
     this.separate()
     if (s.stage === 3) s.master = s.enemies[0]
     s.stats.clearTimeSec = Math.round((s.stageTick / 60) * 100) / 100
@@ -958,9 +1543,7 @@ export class Combat {
         s.orbs = []
         const primary: Kind = s.ai.law.primaryEnemy === 'storm_brute' ? 'storm_brute' : 'shield_guard'
         const kinds: Kind[] =
-          s.stage === 1
-            ? ['claw', 'claw']
-            : [primary, primary === 'shield_guard' ? 'storm_brute' : 'claw']
+          s.stage === 1 ? ['claw', 'claw'] : [primary, primary === 'shield_guard' ? 'storm_brute' : 'claw']
         if (s.wave === 3) kinds.push(s.stage === 1 ? 'claw' : primary)
         s.enemies = kinds.map((kind, j) => {
           const a = actor(
@@ -981,6 +1564,33 @@ export class Combat {
         this.notice(s.wave === 2 ? '封印再动　·　第二阵' : '余烬醒转　·　终阵')
         return
       }
+      if (s.brothers && !s.brothers.saluted) {
+        action(s.player, 'idle')
+        s.player.stride = 0
+        s.player.stop = 0
+        s.buffer = ''
+        s.inputQueue = []
+        s.brothers.saluted = true
+        s.phase = 'bridgeYield'
+        if (s.chapterRevision === 3) {
+          const z = Math.max(-8, Math.min(5, s.player.z))
+          for (const brother of s.enemies) {
+            const side = brother.kind === 'elder' ? -1 : 1
+            const railZ = z - side * 0.4
+            brother.dx = centerX(railZ) + side * (roadWidth(railZ) - 1.1)
+            brother.dz = railZ
+          }
+        }
+        s.sceneTick = 0
+        s.bullet = 40
+        s.orbs = []
+        const gift = roadAt(Math.min(3, Math.max(-9, s.player.z - 0.9)))
+        for (const [i, item] of (['L02', 'L01'] as const).entries())
+          s.drops.push({ id: ++s.serial, item, ...gift, dx: i ? 0.42 : -0.42, dz: 0, age: 21, flight: -1 })
+        s.brothers.rewards = true
+        return
+      }
+      if (s.ruleset === '2.0' && s.stage < 3 && s.player.z > seals[s.stage] + 1.9) return
       s.history[s.stage - 1] = copy(s.stats)
       s.phase = s.stage === 3 ? 'ending' : 'interlude'
       s.sceneTick = 0

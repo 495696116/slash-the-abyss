@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict'
 export async function verifyMechanics(page) {
   const results = await page.evaluate(() => {
-    const d = window.__ZHANYUAN_DEBUG__,
+    const api = window.__ZHANYUAN_DEBUG__
+    const d = {
+        ...api,
+        reset: (opts) => api.reset({ ...opts, initialState: { ...opts.initialState, ruleset: '1.1' } })
+      },
       base = d.reset({ seed: 174, stage: 1 })
     const player = { ...base.player, x: 0, z: 0, facing: Math.PI },
       enemy = { ...base.enemies[0], x: 0, z: -1.17, facing: 0, cooldown: 200 }
@@ -142,4 +146,122 @@ export async function verifyMechanics(page) {
   assert.equal(results.contracted.stuckPoints, 0)
   assert.ok(results.contracted.sampledCells < 1200)
   return results
+}
+
+export async function verifyMountainCombat(page) {
+  const result = await page.evaluate(() => {
+    const game = window.__ZHANYUAN_DEBUG__
+    const initial = game.reset({ seed: 174, stage: 1 })
+    const player = { ...initial.player, x: 3, z: 37, facing: Math.PI }
+    const foe = { ...initial.enemies[0], x: 3, z: 35.83, facing: 0, cooldown: 220 }
+    const observer = { ...initial.enemies[1], x: 5.8, z: 39.4, cooldown: 220 }
+    const start = (enemy = {}, world = {}) =>
+      game.reset({
+        seed: 174,
+        stage: 1,
+        initialState: {
+          player: { ...player },
+          enemies: [{ ...foe, ...enemy }, { ...observer }],
+          token: foe.id,
+          ...world
+        }
+      })
+    start({}, { orbs: [{ id: 777, owner: 'caster', x: 2.1, z: 35.7, dx: 0, dz: 0.005, age: 0 }] })
+    const light = game.step(10, { light: true })
+    start()
+    const heavy = game.step(26, { heavy: true })
+    start({ mode: 'strike', age: 4, duration: 17 })
+    const parry = game.step(1, { guard: true })
+    const buffered = game.step(1, { light: true })
+    const finisher = game.step(8, {})
+    const drops = ['L01', 'L02'].map((item, i) => ({
+      id: 998 + i,
+      item,
+      x: 3,
+      z: 37,
+      dx: 0,
+      dz: 0,
+      age: 52,
+      flight: -1
+    }))
+    const probe = game.reset({ stage: 2 })
+    const brothers = probe.enemies.map((a, i) => ({
+      ...a,
+      x: probe.player.x + (i ? 0 : 2.1),
+      z: probe.player.z - 1.12 - (i ? 0 : 1.2),
+      mode: i ? 'strike' : 'idle',
+      age: i ? 4 : 0,
+      duration: 36,
+      burst: 0,
+      cooldown: 200
+    }))
+    game.reset({
+      stage: 2,
+      initialState: {
+        player: { ...probe.player, facing: Math.PI },
+        enemies: brothers,
+        brothers: { ...probe.brothers, intro: true },
+        token: 'swift'
+      }
+    })
+    const cover = game.step(1, { guard: true })
+    const continues = game.step(32, {})
+    const queued = start()
+    game.step(10, { light: true })
+    game.step(1, { heavy: true })
+    const queuedLight = game.step(1, { light: true })
+    const replay = game.exportReplayBundle()
+    const again = game.loadReplayBundle(replay)
+    const old = game.reset({ stage: 1, initialState: { ...queued, impactRevision: 0 } })
+    const archived = game.step(10, { light: true })
+    start({}, { drops, energy: 20, flasks: 0, player: { ...player, hp: 50 } })
+    const picked = game.step(32, {})
+    const healed = game.step(1, { drink: true })
+    return {
+      cover: {
+        covers: cover.brothers.covers,
+        elder: cover.enemies[0].mode,
+        swift: cover.enemies[1].mode,
+        firstBreak: cover.brothers.firstBreak,
+        after: continues.enemies[0].mode
+      },
+      queuedInputs: [queuedLight.buffer, ...queuedLight.inputQueue.map((e) => e.key)],
+      queueReplay: JSON.stringify(again.inputQueue) === JSON.stringify(queuedLight.inputQueue),
+      archivedLightStop: archived.player.stop,
+      lightHitStop: light.player.stop,
+      heavyHitStop: heavy.player.stop,
+      parryHitStop: parry.player.stop,
+      finisherFrames: parry.enemies[0].parryWindow,
+      orbDestroyed: !light.orbs.length,
+      buffered: buffered.buffer,
+      finisher: finisher.player.mode,
+      nearbyEnemyContinued: buffered.enemies[1].walk > parry.enemies[1].walk,
+      victimHeld: buffered.enemies[0].age === parry.enemies[0].age,
+      gems: picked.gems,
+      flasks: picked.flasks,
+      pickups: picked.pickupSerial,
+      afterHealing: healed.player.hp,
+      consumedFlask: healed.flasks === 0,
+      energyGain: picked.energy - 20
+    }
+  })
+  assert.equal(result.cover.covers, 1)
+  assert.equal(result.cover.elder, 'cover')
+  assert.equal(result.cover.swift, 'stun')
+  assert.equal(result.cover.firstBreak, 'swift')
+  assert.deepEqual(result.queuedInputs, ['heavy', 'light'])
+  assert.ok(result.queueReplay)
+  assert.equal(result.archivedLightStop, 0.065)
+  assert.equal(result.lightHitStop, 0.07)
+  assert.equal(result.heavyHitStop, 0.125)
+  assert.equal(result.parryHitStop, 0.125)
+  assert.equal(result.finisherFrames, 51)
+  assert.equal(result.buffered, 'light')
+  assert.equal(result.finisher, 'execute')
+  assert.ok(result.orbDestroyed && result.nearbyEnemyContinued && result.victimHeld)
+  assert.equal(result.pickups, 2)
+  assert.equal(result.gems, 1)
+  assert.equal(result.flasks, 1)
+  assert.ok(result.consumedFlask && result.afterHealing > 50 && result.energyGain >= 25)
+  return result
 }

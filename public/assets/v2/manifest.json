@@ -1,0 +1,113 @@
+{
+  "props": {
+    "P01": "/assets/v2/props/P01.glb",
+    "P02": "/assets/v2/props/P02.glb",
+    "P03": "/assets/v2/props/P03.glb",
+    "P04": "/assets/v2/props/P04.glb",
+    "P05": "/assets/v2/props/P05.glb",
+    "P06": "/assets/v2/props/P06.glb",
+    "L01": "/assets/v2/props/L01.glb",
+    "L02": "/assets/v2/props/L02.glb"
+  },
+  "mocap": {
+    "C01": {
+      "combat_idle": "Armature|Combat_Stance|baselayer",
+      "slash_right": "Right_Hand_Sword_Slash",
+      "slash_left": "Left_Slash",
+      "combo_triple": "Triple_Combo_Attack",
+      "heavy_slash": "Charged_Slash",
+      "sword_judgment": "Sword_Judgment",
+      "sword_parry": "Sword_Parry",
+      "roll_dodge": "Roll_Dodge",
+      "hit_react": "Hit_Reaction",
+      "dead": "Fall_Dead_from_Abdominal_Injury"
+    },
+    "C02": {
+      "combat_idle": "Combat_Stance",
+      "heavy_slash": "Charged_Slash",
+      "overhead_crush": "Heavy_Hammer_Swing",
+      "jump_attack": "Basic_Jump",
+      "ground_slam": "Charged_Ground_Slam",
+      "thrust_slash": "Thrust_Slash",
+      "two_hand_parry": "Two_Handed_Parry",
+      "hit_react": "Hit_Reaction"
+    },
+    "C03": {
+      "combat_idle": "Combat_Stance",
+      "attack": "Attack",
+      "double_combo": "Double_Combo_Attack",
+      "spell_cast": "Charged_Spell_Cast",
+      "shield_block": "Block1",
+      "hit_react": "Hit_Reaction",
+      "dead": "Dead"
+    }
+  },
+  "mocapPacks": {
+    "C01": "/assets/v2/mocap/C01/C01-83373137a1877.glb",
+    "C02": "/assets/v2/mocap/C02/C02_mocap_pack.glb",
+    "C03": "/assets/v2/mocap/C03/C03_mocap_pack.glb"
+  },
+  "textures": {
+    "floor_diff": "/assets/v2/textures/floor_diff.jpg",
+    "floor_nor": "/assets/v2/textures/floor_nor.jpg",
+    "floor_rough": "/assets/v2/textures/floor_rough.jpg",
+    "ink_streak": "/assets/v2/textures/ink_streak.png",
+    "noise_erosion": "/assets/v2/textures/noise_erosion.png",
+    "rock_diff": "/assets/v2/textures/rock_diff.jpg",
+    "rock_nor": "/assets/v2/textures/rock_nor.jpg",
+    "rock_rough": "/assets/v2/textures/rock_rough.jpg",
+    "trail_diff": "/assets/v2/textures/trail_diff.jpg",
+    "trail_nor": "/assets/v2/textures/trail_nor.jpg",
+    "trail_rough": "/assets/v2/textures/trail_rough.jpg"
+  },
+  "ui": {
+    "icon_dodge": "/assets/v2/ui/icon_dodge.jpg",
+    "icon_gourd": "/assets/v2/ui/icon_gourd.jpg",
+    "icon_heavy": "/assets/v2/ui/icon_heavy.jpg",
+    "icon_parry": "/assets/v2/ui/icon_parry.jpg",
+    "icon_slash": "/assets/v2/ui/icon_slash.jpg",
+    "icon_soul1": "/assets/v2/ui/icon_soul1.jpg",
+    "icon_soul2": "/assets/v2/ui/icon_soul2.jpg",
+    "icon_ult": "/assets/v2/ui/icon_ult.jpg",
+    "title-zhanyuan": "/assets/v2/ui/title-zhanyuan.png"
+  },
+  "audio": {
+    "voice": {
+      "d_intro": "/assets/v2/audio/voice/d_intro.mp3",
+      "d_outro": "/assets/v2/audio/voice/d_outro.mp3",
+      "m_boss_intro_1": "/assets/v2/audio/voice/m_boss_intro_1.mp3",
+      "m_boss_intro_2": "/assets/v2/audio/voice/m_boss_intro_2.mp3",
+      "m_boss_phase2": "/assets/v2/audio/voice/m_boss_phase2.mp3",
+      "m_intro_1": "/assets/v2/audio/voice/m_intro_1.mp3",
+      "m_intro_2": "/assets/v2/audio/voice/m_intro_2.mp3",
+      "m_outro_1": "/assets/v2/audio/voice/m_outro_1.mp3",
+      "m_outro_2": "/assets/v2/audio/voice/m_outro_2.mp3",
+      "m_s1_balanced": "/assets/v2/audio/voice/m_s1_balanced.mp3",
+      "m_s1_greedy": "/assets/v2/audio/voice/m_s1_greedy.mp3",
+      "m_s1_passive": "/assets/v2/audio/voice/m_s1_passive.mp3",
+      "m_s2_improved": "/assets/v2/audio/voice/m_s2_improved.mp3",
+      "m_s2_stubborn": "/assets/v2/audio/voice/m_s2_stubborn.mp3",
+      "voice-manifest": "/assets/v2/audio/voice/voice-manifest.json"
+    },
+    "sfx": {
+      "gourd_heal": "/assets/v2/audio/sfx/gourd_heal.wav",
+      "heavy_slam": "/assets/v2/audio/sfx/heavy_slam.wav",
+      "loot_chime": "/assets/v2/audio/sfx/loot_chime.wav",
+      "parry_clang_1": "/assets/v2/audio/sfx/parry_clang_1.wav",
+      "parry_clang_2": "/assets/v2/audio/sfx/parry_clang_2.wav",
+      "parry_clang_3": "/assets/v2/audio/sfx/parry_clang_3.wav",
+      "sword_hit_1": "/assets/v2/audio/sfx/sword_hit_1.wav",
+      "sword_hit_2": "/assets/v2/audio/sfx/sword_hit_2.wav",
+      "sword_hit_3": "/assets/v2/audio/sfx/sword_hit_3.wav",
+      "sword_swing_1": "/assets/v2/audio/sfx/sword_swing_1.wav",
+      "sword_swing_2": "/assets/v2/audio/sfx/sword_swing_2.wav",
+      "sword_swing_3": "/assets/v2/audio/sfx/sword_swing_3.wav",
+      "wind_snow_loop": "/assets/v2/audio/sfx/wind_snow_loop.ogg"
+    },
+    "music": {
+      "bgm_boss": "/assets/v2/audio/music/bgm_boss.ogg",
+      "bgm_combat": "/assets/v2/audio/music/bgm_combat.ogg",
+      "bgm_explore": "/assets/v2/audio/music/bgm_explore.ogg"
+    }
+  }
+}

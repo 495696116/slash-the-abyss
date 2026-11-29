@@ -1,0 +1,128 @@
+[
+  {
+    "id": "m_intro_1",
+    "filename": "m_intro_1.mp3",
+    "role": "独腿师父",
+    "text": "十年前大渊崩裂，为师把一条腿和半截命留在了山门外。",
+    "voice": "zh-CN-YunjianNeural",
+    "rate": "-12%",
+    "pitch": "-10Hz"
+  },
+  {
+    "id": "m_intro_2",
+    "filename": "m_intro_2.mp3",
+    "role": "独腿师父",
+    "text": "想替我下山斩渊？连我这残躯布下的三道杀劫都闯不过，出了这道门，你活不过三息！",
+    "voice": "zh-CN-YunjianNeural",
+    "rate": "-12%",
+    "pitch": "-10Hz"
+  },
+  {
+    "id": "m_s1_greedy",
+    "filename": "m_s1_greedy.mp3",
+    "role": "独腿师父",
+    "text": "出刀太急，只顾贪功不留余地！下一阵披上雷暴反甲，看你还敢不敢乱砍第三刀！",
+    "voice": "zh-CN-YunjianNeural",
+    "rate": "-12%",
+    "pitch": "-10Hz"
+  },
+  {
+    "id": "m_s1_passive",
+    "filename": "m_s1_passive.mp3",
+    "role": "独腿师父",
+    "text": "脚下倒快，满山乱滚，刀上却没半分胆气！锁魂桥上紫电封路，不破盾，休想过桥！",
+    "voice": "zh-CN-YunjianNeural",
+    "rate": "-12%",
+    "pitch": "-10Hz"
+  },
+  {
+    "id": "m_s1_balanced",
+    "filename": "m_s1_balanced.mp3",
+    "role": "独腿师父",
+    "text": "刀路尚算沉稳，但山下的邪祟不会等你喘气。往刀里铭刻你的破邪执念，往前走！",
+    "voice": "zh-CN-YunjianNeural",
+    "rate": "-12%",
+    "pitch": "-10Hz"
+  },
+  {
+    "id": "m_s2_improved",
+    "filename": "m_s2_improved.mp3",
+    "role": "独腿师父",
+    "text": "哼，总算听进去几分，知道收刀看破绽了。再铸一道杀招，来殿前见我！",
+    "voice": "zh-CN-YunjianNeural",
+    "rate": "-12%",
+    "pitch": "-10Hz"
+  },
+  {
+    "id": "m_s2_stubborn",
+    "filename": "m_s2_stubborn.mp3",
+    "role": "独腿师父",
+    "text": "旧病未除，全靠一股蛮劲硬撑！来镇渊殿前，为师亲自替你松松筋骨！",
+    "voice": "zh-CN-YunjianNeural",
+    "rate": "-12%",
+    "pitch": "-10Hz"
+  },
+  {
+    "id": "m_boss_intro_1",
+    "filename": "m_boss_intro_1.mp3",
+    "role": "独腿师父",
+    "text": "山下那头东西，当年废我一腿、吞我同袍……",
+    "voice": "zh-CN-YunjianNeural",
+    "rate": "-12%",
+    "pitch": "-10Hz"
+  },
+  {
+    "id": "m_boss_intro_2",
+    "filename": "m_boss_intro_2.mp3",
+    "role": "独腿师父",
+    "text": "今日你若劈不倒只剩一条腿的我，我就亲手打断你的腿，把你留在山上活着！拔刀！",
+    "voice": "zh-CN-YunjianNeural",
+    "rate": "-12%",
+    "pitch": "-10Hz"
+  },
+  {
+    "id": "m_boss_phase2",
+    "filename": "m_boss_phase2.mp3",
+    "role": "独腿师父",
+    "text": "好小子，接得住我七分刀意！再看这一剑——断山河！",
+    "voice": "zh-CN-YunjianNeural",
+    "rate": "-12%",
+    "pitch": "-10Hz"
+  },
+  {
+    "id": "m_outro_1",
+    "filename": "m_outro_1.mp3",
+    "role": "独腿师父",
+    "text": "好刀……比为师当年，快了半寸。",
+    "voice": "zh-CN-YunjianNeural",
+    "rate": "-12%",
+    "pitch": "-10Hz"
+  },
+  {
+    "id": "m_outro_2",
+    "filename": "m_outro_2.mp3",
+    "role": "独腿师父",
+    "text": "下山之后，莫回头，替为师看看太平人间。",
+    "voice": "zh-CN-YunjianNeural",
+    "rate": "-12%",
+    "pitch": "-10Hz"
+  },
+  {
+    "id": "d_intro",
+    "filename": "d_intro.mp3",
+    "role": "徒弟",
+    "text": "师父守了十年断刃关，今日弟子定破三劫，替师父斩尽山下邪祟！",
+    "voice": "zh-CN-YunxiNeural",
+    "rate": "-5%",
+    "pitch": "-4Hz"
+  },
+  {
+    "id": "d_outro",
+    "filename": "d_outro.mp3",
+    "role": "徒弟",
+    "text": "弟子……领命！",
+    "voice": "zh-CN-YunxiNeural",
+    "rate": "-5%",
+    "pitch": "-4Hz"
+  }
+]

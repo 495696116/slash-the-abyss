@@ -1,0 +1,553 @@
+{
+  "license_url": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "assets": [
+    {
+      "id": "sword_swing_1",
+      "file": "sfx/sword_swing_1.wav",
+      "license": "CC0-1.0",
+      "sources": [
+        {
+          "author": "qubodup",
+          "source_page": "https://opengameart.org/content/swish-bamboo-stick-weapon-swhoshes",
+          "download_url": "https://opengameart.org/sites/default/files/swoshes.7z",
+          "license": "CC0-1.0",
+          "archive_member": "swosh-02.flac"
+        }
+      ],
+      "processing": "Trimmed and level-matched bamboo rod pass.",
+      "loop": false,
+      "bytes": 17876,
+      "seconds": 0.202,
+      "sample_rate": 44100,
+      "channels": 1,
+      "sha256": "d74973814ac9cec3093faa898c26317c74913e9aa449fbff65466e04893878c4"
+    },
+    {
+      "id": "sword_swing_2",
+      "file": "sfx/sword_swing_2.wav",
+      "license": "CC0-1.0",
+      "sources": [
+        {
+          "author": "qubodup",
+          "source_page": "https://opengameart.org/content/swish-bamboo-stick-weapon-swhoshes",
+          "download_url": "https://opengameart.org/sites/default/files/swoshes.7z",
+          "license": "CC0-1.0",
+          "archive_member": "swosh-14.flac"
+        }
+      ],
+      "processing": "Trimmed and level-matched bamboo rod pass.",
+      "loop": false,
+      "bytes": 35750,
+      "seconds": 0.405,
+      "sample_rate": 44100,
+      "channels": 1,
+      "sha256": "53ec0262acebbe21d7958d0133ff98b722e218e4891afb598c70815bdaa34bb8"
+    },
+    {
+      "id": "sword_swing_3",
+      "file": "sfx/sword_swing_3.wav",
+      "license": "CC0-1.0",
+      "sources": [
+        {
+          "author": "qubodup",
+          "source_page": "https://opengameart.org/content/swish-bamboo-stick-weapon-swhoshes",
+          "download_url": "https://opengameart.org/sites/default/files/swoshes.7z",
+          "license": "CC0-1.0",
+          "archive_member": "swosh-32.flac"
+        }
+      ],
+      "processing": "Trimmed and level-matched bamboo rod pass.",
+      "loop": false,
+      "bytes": 122978,
+      "seconds": 1.394,
+      "sample_rate": 44100,
+      "channels": 1,
+      "sha256": "d2486767e1115840d42bcbdf616030db52926af4dfb022d5e4346df50e9e788b"
+    },
+    {
+      "id": "sword_hit_1",
+      "file": "sfx/sword_hit_1.wav",
+      "license": "CC0-1.0",
+      "sources": [
+        {
+          "author": "StarNinjas",
+          "source_page": "https://opengameart.org/content/20-sword-sound-effects-attacks-and-clashes",
+          "download_url": "https://opengameart.org/sites/default/files/sword_-_starninjas_1.zip",
+          "license": "CC0-1.0",
+          "archive_member": "sword - StarNinjas/sword.1.ogg"
+        },
+        {
+          "author": "BMacZero (Brian MacIntosh)",
+          "source_page": "https://opengameart.org/content/metal-impact-sounds",
+          "download_url": "https://opengameart.org/sites/default/files/thud2.wav",
+          "license": "CC0-1.0"
+        }
+      ],
+      "processing": "Knife attack layered with a close metallic thud.",
+      "loop": false,
+      "bytes": 73026,
+      "seconds": 0.827,
+      "sample_rate": 44100,
+      "channels": 1,
+      "sha256": "08172d1e9cc9353621e3c4b4cffda50094b012ecf197147ea660ca4d91c3278d"
+    },
+    {
+      "id": "sword_hit_2",
+      "file": "sfx/sword_hit_2.wav",
+      "license": "CC0-1.0",
+      "sources": [
+        {
+          "author": "StarNinjas",
+          "source_page": "https://opengameart.org/content/20-sword-sound-effects-attacks-and-clashes",
+          "download_url": "https://opengameart.org/sites/default/files/sword_-_starninjas_1.zip",
+          "license": "CC0-1.0",
+          "archive_member": "sword - StarNinjas/sword.4.ogg"
+        },
+        {
+          "author": "BMacZero (Brian MacIntosh)",
+          "source_page": "https://opengameart.org/content/metal-impact-sounds",
+          "download_url": "https://opengameart.org/sites/default/files/thud2.wav",
+          "license": "CC0-1.0"
+        }
+      ],
+      "processing": "Knife attack layered with a close metallic thud.",
+      "loop": false,
+      "bytes": 47668,
+      "seconds": 0.54,
+      "sample_rate": 44100,
+      "channels": 1,
+      "sha256": "8c655ba33d4de841bf8731dba86f01dce6067748efa35f1b4e7e58c0a67f5fed"
+    },
+    {
+      "id": "sword_hit_3",
+      "file": "sfx/sword_hit_3.wav",
+      "license": "CC0-1.0",
+      "sources": [
+        {
+          "author": "StarNinjas",
+          "source_page": "https://opengameart.org/content/20-sword-sound-effects-attacks-and-clashes",
+          "download_url": "https://opengameart.org/sites/default/files/sword_-_starninjas_1.zip",
+          "license": "CC0-1.0",
+          "archive_member": "sword - StarNinjas/sword.8.ogg"
+        },
+        {
+          "author": "BMacZero (Brian MacIntosh)",
+          "source_page": "https://opengameart.org/content/metal-impact-sounds",
+          "download_url": "https://opengameart.org/sites/default/files/thud2.wav",
+          "license": "CC0-1.0"
+        }
+      ],
+      "processing": "Knife attack layered with a close metallic thud.",
+      "loop": false,
+      "bytes": 44198,
+      "seconds": 0.501,
+      "sample_rate": 44100,
+      "channels": 1,
+      "sha256": "27c23c9c3d6d2da9f29eca044759e2d16976747bcb714721dda67142ad6eac6d"
+    },
+    {
+      "id": "parry_clang_1",
+      "file": "sfx/parry_clang_1.wav",
+      "license": "CC0-1.0",
+      "sources": [
+        {
+          "author": "StarNinjas",
+          "source_page": "https://opengameart.org/content/20-sword-sound-effects-attacks-and-clashes",
+          "download_url": "https://opengameart.org/sites/default/files/sword_clash_-_starninjas_0.zip",
+          "license": "CC0-1.0",
+          "archive_member": "sword_clash.2.ogg"
+        },
+        {
+          "author": "BMacZero (Brian MacIntosh)",
+          "source_page": "https://opengameart.org/content/metal-impact-sounds",
+          "download_url": "https://opengameart.org/sites/default/files/bing1.wav",
+          "license": "CC0-1.0"
+        }
+      ],
+      "processing": "Distinct real knife clash and metallic strike, with a short reflection.",
+      "loop": false,
+      "bytes": 56970,
+      "seconds": 0.645,
+      "sample_rate": 44100,
+      "channels": 1,
+      "sha256": "e8aae8b389e9d1e6a96bd7e29af441817a0338f21bb50a1d09c31c982178c53d"
+    },
+    {
+      "id": "parry_clang_2",
+      "file": "sfx/parry_clang_2.wav",
+      "license": "CC0-1.0",
+      "sources": [
+        {
+          "author": "StarNinjas",
+          "source_page": "https://opengameart.org/content/20-sword-sound-effects-attacks-and-clashes",
+          "download_url": "https://opengameart.org/sites/default/files/sword_clash_-_starninjas_0.zip",
+          "license": "CC0-1.0",
+          "archive_member": "sword_clash.6.ogg"
+        },
+        {
+          "author": "BMacZero (Brian MacIntosh)",
+          "source_page": "https://opengameart.org/content/metal-impact-sounds",
+          "download_url": "https://opengameart.org/sites/default/files/clink2.wav",
+          "license": "CC0-1.0"
+        }
+      ],
+      "processing": "Distinct real knife clash and metallic strike, with a short reflection.",
+      "loop": false,
+      "bytes": 29224,
+      "seconds": 0.331,
+      "sample_rate": 44100,
+      "channels": 1,
+      "sha256": "44ccfa91675e05243c96fcfb58f28c7b569cc71ef09ab7b668ee715ab13884e8"
+    },
+    {
+      "id": "parry_clang_3",
+      "file": "sfx/parry_clang_3.wav",
+      "license": "CC0-1.0",
+      "sources": [
+        {
+          "author": "StarNinjas",
+          "source_page": "https://opengameart.org/content/20-sword-sound-effects-attacks-and-clashes",
+          "download_url": "https://opengameart.org/sites/default/files/sword_clash_-_starninjas_0.zip",
+          "license": "CC0-1.0",
+          "archive_member": "sword_clash.9.ogg"
+        },
+        {
+          "author": "BMacZero (Brian MacIntosh)",
+          "source_page": "https://opengameart.org/content/metal-impact-sounds",
+          "download_url": "https://opengameart.org/sites/default/files/clink3.wav",
+          "license": "CC0-1.0"
+        }
+      ],
+      "processing": "Distinct real knife clash and metallic strike, with a short reflection.",
+      "loop": false,
+      "bytes": 55082,
+      "seconds": 0.624,
+      "sample_rate": 44100,
+      "channels": 1,
+      "sha256": "326fa95d53b02f1b8d030b8f90929e30b5191ef3559626c55c1f639e59d87515"
+    },
+    {
+      "id": "heavy_slam",
+      "file": "sfx/heavy_slam.wav",
+      "license": "CC0-1.0",
+      "sources": [
+        {
+          "author": "Spring Spring (Julie Damsgaard)",
+          "source_page": "https://opengameart.org/content/various-sound-effects-0",
+          "download_url": "https://opengameart.org/sites/default/files/break_stone.wav",
+          "license": "CC0-1.0"
+        },
+        {
+          "author": "BMacZero (Brian MacIntosh)",
+          "source_page": "https://opengameart.org/content/metal-impact-sounds",
+          "download_url": "https://opengameart.org/sites/default/files/thud2.wav",
+          "license": "CC0-1.0"
+        }
+      ],
+      "processing": "Fracturing stone layered with pitched-down thud and a short reflection.",
+      "loop": false,
+      "bytes": 122070,
+      "seconds": 1.384,
+      "sample_rate": 44100,
+      "channels": 1,
+      "sha256": "91eccfd36148f75e080e8da97de22d231db89719fbaef8d6bd9da94e5273a949"
+    },
+    {
+      "id": "loot_chime",
+      "file": "sfx/loot_chime.wav",
+      "license": "CC0-1.0",
+      "sources": [
+        {
+          "author": "PWL",
+          "source_page": "https://opengameart.org/content/bell-dingschimes",
+          "download_url": "https://opengameart.org/sites/default/files/bell_ding1.wav",
+          "license": "CC0-1.0"
+        }
+      ],
+      "processing": "Trimmed bell with natural decay.",
+      "loop": false,
+      "bytes": 63062,
+      "seconds": 0.714,
+      "sample_rate": 44100,
+      "channels": 1,
+      "sha256": "21eee4b267dc59417b82cf94f51250bf76c722eb4194090a6e1b97952471f876"
+    },
+    {
+      "id": "gourd_heal",
+      "file": "sfx/gourd_heal.wav",
+      "license": "CC0-1.0",
+      "sources": [
+        {
+          "author": "qubodup",
+          "source_page": "https://opengameart.org/content/liquid-bottle-drink-set",
+          "download_url": "https://opengameart.org/sites/default/files/qubodup-bottle-and-drink-sounds.7z",
+          "license": "CC0-1.0",
+          "archive_member": "qubodup-bottle-and-drink-sounds/bottle-open-03.flac"
+        },
+        {
+          "author": "qubodup",
+          "source_page": "https://opengameart.org/content/liquid-bottle-drink-set",
+          "download_url": "https://opengameart.org/sites/default/files/qubodup-bottle-and-drink-sounds.7z",
+          "license": "CC0-1.0",
+          "archive_member": "qubodup-bottle-and-drink-sounds/swallow-02.flac"
+        }
+      ],
+      "processing": "Real opening and swallowing foley, sequenced.",
+      "loop": false,
+      "bytes": 122330,
+      "seconds": 1.386,
+      "sample_rate": 44100,
+      "channels": 1,
+      "sha256": "5ce3178dbb230a53b54059c6bcf0e84bc81caf81921d447c4045be242eb8d837"
+    },
+    {
+      "id": "wind_snow_loop",
+      "file": "sfx/wind_snow_loop.ogg",
+      "license": "CC0-1.0",
+      "sources": [
+        {
+          "author": "Thimras",
+          "source_page": "https://opengameart.org/content/park-ambiences",
+          "download_url": "https://opengameart.org/sites/default/files/park_ambience_wind.wav",
+          "license": "CC0-1.0"
+        }
+      ],
+      "processing": "Excerpt from original winter field recording with low-cut and two-second wraparound crossfade.",
+      "loop": true,
+      "bytes": 254160,
+      "seconds": 17.0,
+      "sample_rate": 44100,
+      "channels": 2,
+      "sha256": "414ebd23f58bc6656bd5f6184269198e54a0c6a6f54260282c1412433306b486"
+    },
+    {
+      "id": "bgm_explore",
+      "file": "music/bgm_explore.ogg",
+      "license": "CC0-1.0",
+      "sources": [
+        {
+          "author": "Tozan",
+          "source_page": "https://opengameart.org/content/shangri-river",
+          "download_url": "https://opengameart.org/sites/default/files/Shangririver.ogg",
+          "license": "CC0-1.0"
+        }
+      ],
+      "processing": "Level-matched Shangri River with overlapping tail and opening.",
+      "loop": true,
+      "bytes": 837394,
+      "seconds": 53.48,
+      "sample_rate": 44100,
+      "channels": 2,
+      "sha256": "54f572ca8e166e7e8f4d05b46a934c3ea6075df24f5368aa5ae70ce43cbee454"
+    },
+    {
+      "id": "bgm_combat",
+      "file": "music/bgm_combat.ogg",
+      "license": "CC0-1.0",
+      "sources": [
+        {
+          "author": "William Hector",
+          "title": "Horde War Drums loop",
+          "source_page": "https://opengameart.org/content/horde-war-drums-loop",
+          "download_url": "https://opengameart.org/sites/default/files/horde_war_drums_by_william_hector.wav",
+          "license": "CC0-1.0"
+        }
+      ],
+      "processing": "Original 130 BPM drum loop preserved at native sample rate and length, peak normalized and encoded to Ogg Vorbis.",
+      "loop": true,
+      "bytes": 214663,
+      "seconds": 14.769,
+      "sample_rate": 44100,
+      "channels": 2,
+      "sha256": "a95f0bfee25feea0040d71cd3144a1db7dd6bcf835632ef8e5b7402a43fc0284"
+    },
+    {
+      "id": "bgm_boss",
+      "file": "music/bgm_boss.ogg",
+      "license": "CC0-1.0",
+      "sources": [
+        {
+          "author": "Emma_MA",
+          "source_page": "https://opengameart.org/content/determined-pursuit-epic-orchestra-loop",
+          "download_url": "https://opengameart.org/sites/default/files/determined_pursuit_loop.wav",
+          "license": "CC0-1.0"
+        }
+      ],
+      "processing": "Original authored loop length preserved, converted to Vorbis.",
+      "loop": true,
+      "bytes": 1773107,
+      "seconds": 108.0,
+      "sample_rate": 44100,
+      "channels": 2,
+      "sha256": "dc3692b862a68ad1a5ba99e2108b4dfc696b98b37ec1adc751c9ea3f0474ded1"
+    },
+    {
+      "id": "m_intro_1",
+      "file": "voice/m_intro_1.mp3",
+      "source": "Microsoft Edge neural speech service via edge-tts",
+      "voice": "zh-CN-YunjianNeural",
+      "license": "Synthetic voice output; no CC0 claim",
+      "bytes": 41328,
+      "seconds": 6.888,
+      "sample_rate": 24000,
+      "channels": 1,
+      "sha256": "d093eec82121ed004e4854f6f94f55aae1ae795570268a6cff4fee14f30df4c0"
+    },
+    {
+      "id": "m_intro_2",
+      "file": "voice/m_intro_2.mp3",
+      "source": "Microsoft Edge neural speech service via edge-tts",
+      "voice": "zh-CN-YunjianNeural",
+      "license": "Synthetic voice output; no CC0 claim",
+      "bytes": 59040,
+      "seconds": 9.84,
+      "sample_rate": 24000,
+      "channels": 1,
+      "sha256": "6695c695e8f4957dd330abcbb5d0035795a6125448308694020346b0b405453a"
+    },
+    {
+      "id": "m_s1_greedy",
+      "file": "voice/m_s1_greedy.mp3",
+      "source": "Microsoft Edge neural speech service via edge-tts",
+      "voice": "zh-CN-YunjianNeural",
+      "license": "Synthetic voice output; no CC0 claim",
+      "bytes": 54000,
+      "seconds": 9.0,
+      "sample_rate": 24000,
+      "channels": 1,
+      "sha256": "ffdbed99f0ac0c13eebe1af4013008ad8373032cd90da68d7f1ac8329ae1f87e"
+    },
+    {
+      "id": "m_s1_passive",
+      "file": "voice/m_s1_passive.mp3",
+      "source": "Microsoft Edge neural speech service via edge-tts",
+      "voice": "zh-CN-YunjianNeural",
+      "license": "Synthetic voice output; no CC0 claim",
+      "bytes": 63216,
+      "seconds": 10.536,
+      "sample_rate": 24000,
+      "channels": 1,
+      "sha256": "bb6145ad12fd95a0ad0f6cb926eb144af3330642397b060111f491c2b7cb5229"
+    },
+    {
+      "id": "m_s1_balanced",
+      "file": "voice/m_s1_balanced.mp3",
+      "source": "Microsoft Edge neural speech service via edge-tts",
+      "voice": "zh-CN-YunjianNeural",
+      "license": "Synthetic voice output; no CC0 claim",
+      "bytes": 57600,
+      "seconds": 9.6,
+      "sample_rate": 24000,
+      "channels": 1,
+      "sha256": "e8b753f6180eb6075d705d43faee95115aa9c7ded66def2c60aef829aaf4d468"
+    },
+    {
+      "id": "m_s2_improved",
+      "file": "voice/m_s2_improved.mp3",
+      "source": "Microsoft Edge neural speech service via edge-tts",
+      "voice": "zh-CN-YunjianNeural",
+      "license": "Synthetic voice output; no CC0 claim",
+      "bytes": 52848,
+      "seconds": 8.808,
+      "sample_rate": 24000,
+      "channels": 1,
+      "sha256": "3062cbf905d7f04a052b491af2fcd9c5842633fa3e63229318c6f8a0256c6aec"
+    },
+    {
+      "id": "m_s2_stubborn",
+      "file": "voice/m_s2_stubborn.mp3",
+      "source": "Microsoft Edge neural speech service via edge-tts",
+      "voice": "zh-CN-YunjianNeural",
+      "license": "Synthetic voice output; no CC0 claim",
+      "bytes": 54288,
+      "seconds": 9.048,
+      "sample_rate": 24000,
+      "channels": 1,
+      "sha256": "85a4ca9593ae00658746817f62de22ff437f02af586b986d446df8b62f536f7e"
+    },
+    {
+      "id": "m_boss_intro_1",
+      "file": "voice/m_boss_intro_1.mp3",
+      "source": "Microsoft Edge neural speech service via edge-tts",
+      "voice": "zh-CN-YunjianNeural",
+      "license": "Synthetic voice output; no CC0 claim",
+      "bytes": 33408,
+      "seconds": 5.568,
+      "sample_rate": 24000,
+      "channels": 1,
+      "sha256": "91e77ff31cc8069932c439002c44417b483ec935a36582eaaab7381f417433ef"
+    },
+    {
+      "id": "m_boss_intro_2",
+      "file": "voice/m_boss_intro_2.mp3",
+      "source": "Microsoft Edge neural speech service via edge-tts",
+      "voice": "zh-CN-YunjianNeural",
+      "license": "Synthetic voice output; no CC0 claim",
+      "bytes": 56736,
+      "seconds": 9.456,
+      "sample_rate": 24000,
+      "channels": 1,
+      "sha256": "f7e6b6f57b545ff5bbbaace944ae993767d33ef4e4311ca383e88b1182f8b68c"
+    },
+    {
+      "id": "m_boss_phase2",
+      "file": "voice/m_boss_phase2.mp3",
+      "source": "Microsoft Edge neural speech service via edge-tts",
+      "voice": "zh-CN-YunjianNeural",
+      "license": "Synthetic voice output; no CC0 claim",
+      "bytes": 43776,
+      "seconds": 7.296,
+      "sample_rate": 24000,
+      "channels": 1,
+      "sha256": "ac718c99f7d51e9d100c730b455596dce6b93cef052a5feda3224cf7354d2616"
+    },
+    {
+      "id": "m_outro_1",
+      "file": "voice/m_outro_1.mp3",
+      "source": "Microsoft Edge neural speech service via edge-tts",
+      "voice": "zh-CN-YunjianNeural",
+      "license": "Synthetic voice output; no CC0 claim",
+      "bytes": 25056,
+      "seconds": 4.176,
+      "sample_rate": 24000,
+      "channels": 1,
+      "sha256": "c8e20659f1cc2f77968a2a69db816483d5c62a8c8080faf2798adc4e8488278b"
+    },
+    {
+      "id": "m_outro_2",
+      "file": "voice/m_outro_2.mp3",
+      "source": "Microsoft Edge neural speech service via edge-tts",
+      "voice": "zh-CN-YunjianNeural",
+      "license": "Synthetic voice output; no CC0 claim",
+      "bytes": 32688,
+      "seconds": 5.448,
+      "sample_rate": 24000,
+      "channels": 1,
+      "sha256": "6bdfaffc9dc10ae38d9f9b06940540185d4e777bc8238cfcf09b67fff7e62ff7"
+    },
+    {
+      "id": "d_intro",
+      "file": "voice/d_intro.mp3",
+      "source": "Microsoft Edge neural speech service via edge-tts",
+      "voice": "zh-CN-YunxiNeural",
+      "license": "Synthetic voice output; no CC0 claim",
+      "bytes": 42768,
+      "seconds": 7.128,
+      "sample_rate": 24000,
+      "channels": 1,
+      "sha256": "ecbb4566ca498b3f3c9a45ae462d25b3b5c285165980d51427fddaae3e170612"
+    },
+    {
+      "id": "d_outro",
+      "file": "voice/d_outro.mp3",
+      "source": "Microsoft Edge neural speech service via edge-tts",
+      "voice": "zh-CN-YunxiNeural",
+      "license": "Synthetic voice output; no CC0 claim",
+      "bytes": 14400,
+      "seconds": 2.4,
+      "sample_rate": 24000,
+      "channels": 1,
+      "sha256": "5344b1f511af015bb8dddc54395339620915a361fff7c79f9df09e883aeb6fcb"
+    }
+  ]
+}

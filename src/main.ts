@@ -1,16 +1,27 @@
 import './style.css'
+import { CLIENT_ORACLE_TIMEOUT_MS } from '../shared/oracle-policy.mjs'
+import { CutsceneManager, presentationReady, refreshPresentation } from './cutscenes'
 import { fullstack } from './deployment'
 import { Combat } from './combat'
-import { scanWalkableGrid, pillars, shoreline } from './arena'
+import { scanWalkableGrid } from './arena'
 import { cameraPresets, View } from './view'
 import { UI } from './ui'
-import { Sound } from './sound'
+import { AudioDirector } from './sound'
+import { scanRoute, roadWidth, centerX, groundY, archColumns, bridgeNorth } from './route'
 import { copy, type Input, type Replay, type Soul, type Stage, type Verdict, type World } from './types'
-import { localJudge, localSoul } from '../shared/rules.mjs'
+import { localJudge, localSoul, cleanStats } from '../shared/rules.mjs'
 
 let canvas = document.querySelector<HTMLCanvasElement>('#world')!
 const combat = new Combat(),
-  sound = new Sound()
+  sound = new AudioDirector()
+const films = new CutsceneManager(
+  (active) => {
+    clearInput()
+    sound.cinema(active)
+  },
+  () => sound.muted,
+  toggleSound
+)
 let view: View | null = null,
   flat: CanvasRenderingContext2D | null = null
 try {
@@ -19,7 +30,8 @@ try {
     canvas.getContext('webgl2', { alpha: false, antialias: false, powerPreference: 'high-performance' })
   )
     view = new View(canvas)
-} catch {
+} catch (error) {
+  console.error('三维场景初始化失败', error)
   /* The same simulation can be played on a two-dimensional surface. */
 }
 if (!view) {
@@ -36,17 +48,24 @@ let edges: Input = {},
 let mouseDown = -1,
   charged = false,
   mouseGuard = false,
+  parryPressedLatch = false,
   manual = false,
   snap = true,
   epoch = 0,
   judgeKey = '',
   forgeSequence = 0
+let soundPaused = false
 let lastTs = 0,
   acc = 0,
   playedTime = 0,
   samples: number[] = [],
   sampleFrame = 0,
   frameStats = { fps: 0, medianMs: 0, p95Ms: 0, maxMs: 0, samples: 0 }
+function toggleSound() {
+  sound.toggle()
+  ui.soundIcon()
+  films.syncMute()
+}
 function clearInput() {
   held.clear()
   touch.clear()
@@ -54,13 +73,14 @@ function clearInput() {
   mouseDown = -1
   charged = false
   mouseGuard = false
+  parryPressedLatch = false
   aim = {}
 }
-function oracle<T>(route: string, payload: unknown, fallback: T, budget: number): Promise<T> {
+function oracle<T>(route: string, payload: unknown, fallback: T): Promise<T> {
   if (!fullstack) return Promise.resolve(fallback)
   return (async () => {
     const abort = new AbortController(),
-      timer = window.setTimeout(() => abort.abort(), budget)
+      timer = window.setTimeout(() => abort.abort(), CLIENT_ORACLE_TIMEOUT_MS)
     try {
       const res = await fetch('/api/' + route, {
         method: 'POST',
@@ -70,7 +90,7 @@ function oracle<T>(route: string, payload: unknown, fallback: T, budget: number)
       })
       if (!res.ok) return fallback
       const data = await res.json()
-      return data?.source === 'local' || data?.source === 'modelscope' ? data : fallback
+      return ['local', 'modelscope', 'dashscope', 'openai'].includes(data?.source) ? data : fallback
     } catch {
       return fallback
     } finally {
@@ -93,17 +113,27 @@ async function judge() {
     version = epoch,
     payload = {
       stage,
+      brothers: s.brothers,
       stats: copy(s.stats),
-      history: copy(s.history.slice(0, stage - 1)),
+      history: copy([...s.priorHistory, ...s.history.slice(0, stage - 1)].slice(-2)),
       mind: copy(s.ai.mind)
     }
-  const verdict = await oracle<Verdict>('master-judge', payload, localJudge(payload), 2750)
+  const verdict = await oracle<Verdict>('master-judge', payload, localJudge(payload))
   if (
     epoch === version &&
     combat.state.stage === stage &&
     ['interlude', 'ending', 'victory'].includes(combat.state.phase)
-  )
+  ) {
     submit({ command: 'judge', verdict })
+    if (stage === 3 && !manual) {
+      try {
+        localStorage.setItem(
+          'zy-master-memory-v2',
+          JSON.stringify({ mind: verdict.mind, history: s.history.slice(-2) })
+        )
+      } catch {}
+    }
+  }
 }
 async function forge(intent: string) {
   const s = combat.state
@@ -112,21 +142,45 @@ async function forge(intent: string) {
     seq = ++forgeSequence,
     stage = s.stage
   ui.setCraft(true)
-  const soul = await oracle<Soul>('forge-soul', { intent }, localSoul(intent), 790)
+  const soul = await oracle<Soul>('forge-soul', { intent }, localSoul(intent))
   if (version !== epoch || seq !== forgeSequence || s.stage !== stage || s.phase !== 'interlude') return
   submit({ command: 'forge', soul })
   ui.setCraft(false)
 }
+function restoreMasterMind() {
+  try {
+    const saved = JSON.parse(localStorage.getItem('zy-master-memory-v2') || 'null')
+    if (saved && Array.isArray(saved.mind?.memory) && Array.isArray(saved.history)) {
+      const m = saved.mind
+      combat.state.ai.mind = {
+        concern: Math.min(100, Math.max(0, Number(m.concern) || 85)),
+        approval: Math.min(100, Math.max(0, Number(m.approval) || 12)),
+        flaw: String(m.flaw || 'untested').slice(0, 20),
+        memory: m.memory.filter((x: unknown) => typeof x === 'string').slice(-3)
+      }
+      combat.state.priorHistory = saved.history.slice(-2).map(cleanStats)
+    }
+  } catch {}
+}
 function start() {
+  if (!ui.canStart) return
   sound.unlock()
   clearInput()
   if (combat.state.phase === 'title') {
+    restoreMasterMind()
+    // Capture the same inherited memory at the start of an exported input replay.
+    combat.reset({ seed: combat.state.seed, initialState: copy(combat.state) })
     manual = false
     submit({ command: 'start' })
+    void films.playLatest('intro', () => {
+      sound.skipIntro()
+    })
     snap = true
   }
 }
 function newRun() {
+  films.reset()
+  sound.reset()
   epoch++
   judgeKey = ''
   forgeSequence++
@@ -150,29 +204,50 @@ const ui = new UI({
       judgeKey = ''
       epoch++
     }
+    if (c === 'continue') void refreshPresentation().then((x) => sound.overrides(x.audio))
     submit({ command: c })
     snap = true
   },
   forge,
-  mute: () => sound.toggle(),
+  mute: toggleSound,
   muted: () => sound.muted,
   replay: newRun,
   camera: (id) => view?.cameraPreset(id),
   hold: (act, down) => {
     sound.unlock()
     if (down) {
+      if (act === 'guard' && !touch.has(act)) parryPressedLatch = true
       touch.add(act)
-      if (['light', 'heavy', 'dodge', 'q', 'e'].includes(act)) edges = { ...edges, [act]: true }
+      if (['light', 'heavy', 'dodge', 'q', 'e', 'drink', 'ult'].includes(act))
+        edges = { ...edges, [act]: true }
     } else touch.delete(act)
   }
 })
+let presentationLoaded = false
+void presentationReady.then(() => {
+  presentationLoaded = true
+  updateUI()
+})
 function updateUI() {
   const s = combat.state
+  ui.setLoading(Math.min(view ? view.progress() : 1, presentationLoaded ? 1 : 0.97), view?.loadError)
   ui.draw(s)
   ui.drawProbe(s, frameStats, lastInput)
   void judge()
 }
 window.addEventListener('keydown', (e) => {
+  if (films.playing) {
+    if (e.code === 'KeyM' && !e.repeat) {
+      e.preventDefault()
+      toggleSound()
+    } else if (e.code === 'Space' && !e.repeat) {
+      if (document.activeElement instanceof HTMLElement && document.activeElement.closest('.film-mute'))
+        return
+      e.preventDefault()
+      films.skip()
+    }
+    return
+  }
   if (e.code === 'Escape' && !e.repeat) {
     if (ui.paused) return
     ui.help()
@@ -191,8 +266,7 @@ window.addEventListener('keydown', (e) => {
   }
   if (e.code === 'KeyM') {
     if (!e.repeat) {
-      sound.toggle()
-      ui.soundIcon()
+      toggleSound()
     }
     return
   }
@@ -218,18 +292,24 @@ window.addEventListener('keydown', (e) => {
     'ShiftLeft',
     'ShiftRight',
     'KeyQ',
-    'KeyE'
+    'KeyE',
+    'KeyF',
+    'KeyR',
+    'KeyV'
   ]
   if (!allowed.includes(e.code) || combat.state.phase !== 'battle') return
   e.preventDefault()
   sound.unlock()
+  if (e.code === 'KeyK' && !held.has(e.code) && !e.repeat) parryPressedLatch = true
   held.add(e.code)
   if (e.repeat) return
   if (e.code === 'KeyJ') edges.light = true
   if (e.code === 'KeyU') edges.heavy = true
   if (['Space', 'ShiftLeft', 'ShiftRight'].includes(e.code)) edges.dodge = true
   if (e.code === 'KeyQ') edges.q = true
-  if (e.code === 'KeyE') edges.e = true
+  if (e.code === 'KeyF') edges.e = true
+  if (e.code === 'KeyV') edges.ult = true
+  if (e.code === 'KeyE' || e.code === 'KeyR') edges.drink = true
 })
 window.addEventListener('keyup', (e) => held.delete(e.code))
 window.addEventListener('blur', clearInput)
@@ -245,6 +325,7 @@ canvas.addEventListener('pointerdown', (e) => {
   aim = view?.aim(e.clientX, e.clientY) || {}
   canvas.setPointerCapture(e.pointerId)
   if (e.button === 2) {
+    if (!mouseGuard) parryPressedLatch = true
     mouseGuard = true
     e.preventDefault()
     return
@@ -252,10 +333,7 @@ canvas.addEventListener('pointerdown', (e) => {
   if (e.button === 0) {
     mouseDown = performance.now()
     charged = false
-    if (combat.state.enemies.some((a) => a.parryWindow > 0)) {
-      edges.light = true
-      charged = true
-    }
+    edges.light = true
   }
 })
 canvas.addEventListener('pointermove', (e) => {
@@ -267,7 +345,6 @@ canvas.addEventListener('pointerup', (e) => {
   if (e.button === 0 && mouseDown >= 0) {
     if (!charged) {
       if (performance.now() - mouseDown >= 300) edges.heavy = true
-      else edges.light = true
     }
     mouseDown = -1
     charged = false
@@ -284,11 +361,13 @@ function input(): Input {
     z = Number(any('KeyS', 'ArrowDown', 'down')) - Number(any('KeyW', 'ArrowUp', 'up'))
   const i = {
     ...edges,
+    ...(parryPressedLatch ? { parryPressed: true } : {}),
     ...(x ? { x } : {}),
     ...(z ? { z } : {}),
     ...(mouseGuard || any('KeyK', 'guard') ? { guard: true } : {})
   }
-  if (i.light || i.heavy || i.guard) Object.assign(i, aim)
+  parryPressedLatch = false
+  if (i.light || i.heavy || i.guard || i.parryPressed) Object.assign(i, aim)
   edges = {}
   return i
 }
@@ -306,21 +385,21 @@ function flatDraw(s: World) {
   c.fillStyle = '#283946'
   c.strokeStyle = '#af9270'
   c.lineWidth = 0.06
+  c.translate(-s.player.x, -s.player.z)
   c.beginPath()
-  for (let k = 0; k <= 96; k++) {
-    const p = shoreline((k / 96) * Math.PI * 2)
-    if (!k) c.moveTo(p.x, p.z)
-    else c.lineTo(p.x, p.z)
+  for (let k = -18; k <= 18; k++) {
+    const z = s.player.z + k,
+      x = centerX(z) - roadWidth(z)
+    if (k === -18) c.moveTo(x, z)
+    else c.lineTo(x, z)
+  }
+  for (let k = 18; k >= -18; k--) {
+    const z = s.player.z + k
+    c.lineTo(centerX(z) + roadWidth(z), z)
   }
   c.closePath()
   c.fill()
   c.stroke()
-  for (const p of pillars) {
-    c.fillStyle = '#53606a'
-    c.beginPath()
-    c.arc(p.x, p.z, p.r, 0, Math.PI * 2)
-    c.fill()
-  }
   for (const a of [s.master, ...s.enemies, s.player]) {
     if (a.hp <= 0) continue
     c.save()
@@ -373,7 +452,16 @@ function loop(ts: number) {
       if (!manual && a.length >= 60) view?.tune(frameStats.medianMs)
     }
   }
-  if (!manual && !ui.paused) {
+  if (ui.paused !== soundPaused) {
+    soundPaused = ui.paused
+    sound.pause(soundPaused)
+  }
+  if (!manual)
+    films.observe(combat.state.phase, () => {
+      sound.coveredScene(combat.state.phase)
+      submit({ command: 'filmEnd' })
+    })
+  if (!manual && !ui.paused && !films.playing) {
     const dt = Math.min(0.1, ms / 1000)
     acc += dt
     playedTime += dt
@@ -382,10 +470,10 @@ function loop(ts: number) {
       combat.advance(1, lastInput)
       acc -= 1 / 60
     }
-    sound.update(combat.state)
   } else acc = 0
+  if (!ui.paused && !films.playing) sound.update(combat.state, !manual)
   updateUI()
-  render()
+  if (!films.opaque) render()
 }
 window.addEventListener('resize', () => {
   view?.resize()
@@ -400,16 +488,38 @@ function state() {
     frameTime: copy(frameStats),
     renderer: view ? 'WebGL2' : 'Canvas2D',
     assets: view ? { ...view.registry.status } : {},
-    assetDetails: view?.assetDetails() || {}
+    assetDetails: view?.assetDetails() || {},
+    ready: (view?.ready ?? true) && presentationLoaded,
+    presentation: films.assets,
+    audioPlayback: { ...sound.evidence(), cinema: [...films.heard] },
+    cinematicVideo: films.playing,
+    gateRig: view?.gateEvidence(),
+    grassInstances: view?.grass.count || 0,
+    grassPlacement: view?.grass.placement,
+    terracePillars:
+      out.stage === 1
+        ? archColumns
+        : [-1, 1].map((side) => ({
+            x: centerX(bridgeNorth) + side * (roadWidth(bridgeNorth) - 0.05),
+            z: bridgeNorth
+          })),
+    altitude: groundY(out.player.x, out.player.z)
   }
 }
 const api = {
   getState: state,
+  setCaptureResolution: () => view?.setCaptureResolution(),
+  impactEvidence: (id: number) => view?.effects.impactEvidence(id),
+  frameSubjects: () => view?.frameSubjects(),
+  measureBridgeStances: () => view?.measureBridgeStances(),
+  measureHands: () => view?.measureHands(),
   reset: (opts: { seed?: number; stage?: Stage; initialState?: Partial<World> } = {}) => {
     epoch++
     judgeKey = ''
     forgeSequence++
     manual = true
+    films.reset()
+    sound.reset()
     clearInput()
     ui.invalidate()
     view?.effects.clear()
@@ -432,6 +542,8 @@ const api = {
     judgeKey = ''
     forgeSequence++
     manual = true
+    films.reset()
+    sound.reset()
     clearInput()
     ui.invalidate()
     view?.effects.clear()
@@ -440,7 +552,10 @@ const api = {
     updateUI()
     return state()
   },
-  scanWalkableGrid: () => scanWalkableGrid(combat.state.arenaLimit),
+  scanWalkableGrid: (stage: Stage | 0 = 0) =>
+    combat.state.ruleset === '2.0'
+      ? scanRoute(stage, stage === 2 && combat.state.ai.law.arenaShrinkLightning)
+      : scanWalkableGrid(combat.state.arenaLimit),
   cameraPresets,
   setCameraPreset: (id: string | number) => {
     const p = view?.cameraPreset(id) || 'auto'
@@ -450,6 +565,7 @@ const api = {
   },
   setReviewHUD: (visible: boolean) => {
     ui.review = !visible
+    document.getElementById('interface')!.classList.toggle('review-hidden', !visible)
     updateUI()
   },
   resume: () => {

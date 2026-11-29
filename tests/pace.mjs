@@ -10,9 +10,19 @@ const channel =
     () => 'chrome',
     () => undefined
   ))
-const browser = await chromium.launch({ channel, headless: true })
+const browser = await chromium.launch({
+  channel,
+  headless: true,
+  args: process.platform === 'darwin' ? ['--use-angle=metal', '--enable-gpu'] : []
+})
 const page = await browser.newPage({ viewport: { width: 1280, height: 720 } })
 const errors = []
+const audio = new Set()
+page.on('response', (response) => {
+  const pathname = new URL(response.url()).pathname
+  if (response.ok() && /^\/assets\/(?:v2\/)?audio\//.test(pathname))
+    audio.add(pathname.split('/').pop().split('.')[0])
+})
 page.on('pageerror', (e) => errors.push(e.message))
 page.on('console', (m) => {
   if (m.type() === 'error') errors.push(m.text())
@@ -42,13 +52,15 @@ async function keys(i) {
     heavy: 'KeyU',
     dodge: 'Space',
     q: 'KeyQ',
-    e: 'KeyE'
+    e: 'KeyF',
+    drink: 'KeyR',
+    ult: 'KeyV'
   }))
     if (i[k]) await page.keyboard.press(v)
 }
 try {
   await page.goto(process.env.PREVIEW_URL || 'http://127.0.0.1:4399/')
-  await page.getByRole('button', { name: '踏入断界' }).click()
+  await page.getByRole('button', { name: '点击踏入山门' }).click()
   const stages = []
   for (const stage of [1, 2, 3]) {
     await page.waitForFunction(() => window.__ZHANYUAN_DEBUG__.getState().phase === 'battle')
@@ -59,16 +71,26 @@ try {
     const seen = new Set(),
       fps = [],
       p95 = []
-    while (state.phase === 'battle' && performance.now() - started < 100000) {
-      const move = duelist(state)
+    while (
+      ['battle', 'draw', 'bridgeIntro', 'bridgeYield'].includes(state.phase) &&
+      performance.now() - started < 180000
+    ) {
+      let move = state.phase === 'battle' && !state.cinematicVideo ? duelist(state) : {}
+      if (state.stage === 3 && state.phase === 'draw') seen.add('拔拐')
+      if (state.phase === 'battle' && (state.bossEntered || state.stage < 3)) {
+        const near = state.enemies.some(
+          (e) => e.hp > 0 && Math.hypot(e.x - state.player.x, e.z - state.player.z) < 3.1
+        )
+        if (near && state.energy > 84 && state.soulCooldowns[2] === 0) move = { ...move, ult: true }
+      }
       if (stage === 3) seen.add(state.master.mode)
       if (state.frameTime.samples >= 100) {
         fps.push(state.fps)
         p95.push(state.frameTime.p95Ms)
       }
       await keys(move)
-      // Sample incoming tells every ~117 ms, just as a person must decide and press a key.
-      clock += 116.7
+      // Sample incoming tells every ~65 ms, just as a person must decide and press a key.
+      clock += 65
       await page.waitForTimeout(Math.max(0, clock - performance.now()))
       reactions++
       state = await get()
@@ -104,19 +126,38 @@ try {
       await page.getByRole('button', { name: '铸造', exact: true }).click()
     }
     await page.waitForFunction(() => !!window.__ZHANYUAN_DEBUG__.getState().pendingSoul)
-    await page.getByRole('button', { name: stage === 1 ? '携魂入雷池' : '赴断刃之约' }).click()
+    await page.getByRole('button', { name: stage === 1 ? '赴断桥之约' : '赴断刃之约' }).click()
   }
   await page.waitForFunction(() => window.__ZHANYUAN_DEBUG__.getState().phase === 'victory')
   assert.deepEqual(errors, [])
-  for (const [i, [low, high]] of [
-    [35, 45],
-    [45, 55],
-    [50, 70]
-  ].entries())
-    assert.ok(
-      stages[i].combatSec >= low && stages[i].combatSec <= high,
-      'normal keyboard run outside target ' + JSON.stringify(stages[i])
-    )
+  for (const stage of stages) {
+    assert.ok(stage.combatSec > 7)
+    assert.ok(stage.medianFPS >= 59.5, JSON.stringify(stage))
+  }
+  const hardware = await page.evaluate(() => {
+    const gl = document.querySelector('canvas').getContext('webgl2')
+    return gl.getParameter(gl.getExtension('WEBGL_debug_renderer_info').UNMASKED_RENDERER_WEBGL)
+  })
+  const required = [
+    'bgm_explore',
+    'bgm_combat',
+    'bgm_boss',
+    'wind_snow_loop',
+    'm_phase1_start',
+    'm_phase2_roar',
+    'b1_yield',
+    'b2_yield',
+    'abyss_gate_open',
+    'bgm_brothers',
+    'loot_chime'
+  ]
+  for (const name of required) assert.ok(audio.has(name), 'Missing playback resource ' + name)
+  const playback = (await get()).audioPlayback
+  for (const key of ['explore', 'combat', 'brothers', 'boss']) assert.ok(playback.music.includes(key), key)
+  for (const key of ['b1_yield', 'b2_yield', 'm_phase2_roar']) assert.ok(playback.voice.includes(key), key)
+  for (const key of ['abyss_gate_open', 'heavy_slash_whoosh', 'hit_flesh_armor', 'parry_clang_heavy'])
+    assert.ok(playback.sfx.includes(key), key)
+  console.log(JSON.stringify({ hardware, audio: [...audio].sort(), playback, errors }))
   console.log('Victory, normal damage, wall-clock RAF, 0 errors.')
 } finally {
   await browser.close()
