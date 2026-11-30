@@ -59,7 +59,7 @@ try {
   for (const [leftX, rightX, z] of [[2.4, 4.3, 35.2], [1.65, 4.4, 36.7], [2.2, 4.55, 35.65]]) {
     const targets = foes.map((e, i) => ({ ...e, x: i ? rightX : leftX, z, hp: 1000, maxHp: 1000 }))
     for (const mode of ['idle', 'light', 'heavy']) {
-      const player = { ...p, facing: Math.atan2(leftX - p.x, z - p.z), mode, age: 0,
+      const player = { ...p, facing: Math.atan2(leftX - p.x, z - p.z), mode, age: { idle: 0, light: 16, heavy: 31 }[mode],
         combo: 1, duration: { idle: 0, light: 27, heavy: 53 }[mode], lockedTarget: mode === 'idle' ? undefined : targets[0].id }
       await load({ ...quiet, player, enemies: targets }, true)
       await page.mouse.click(...await foot(targets[1].id))
