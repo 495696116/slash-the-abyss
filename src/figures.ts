@@ -1,13 +1,14 @@
 import * as T from 'three'
 import { clone as skeletonClone } from 'three/addons/utils/SkeletonUtils.js'
-import { sentinelName, type Actor, type Kind } from './types'
-import { CharacterAnimator, type HeroBladeState } from './animator'
+import { sentinelName, type Kind } from './types'
+import { CharacterAnimator, type FigurePose, type HeroBladeState } from './animator'
 import { HeroClothSpring, reachBackGrip } from './hero-motion'
 import { bladeFlame, offHand } from './equipment'
 import { YieldStance } from './brothers'
 import { bladeRadianceLimit, edgeEmbers } from './impact'
 import { groundY } from './route'
-import { WeaponSocket, type Weapon } from './sockets'
+import { WeaponSocket, thumbAxis, type Weapon } from './sockets'
+
 export class Figure {
   root = new T.Group()
   private shadow = new T.Mesh(
@@ -43,6 +44,9 @@ export class Figure {
   edgeMaterials: Partial<Record<Weapon, T.MeshStandardMaterial[]>> = {}
   private edgeSparks = edgeEmbers()
   private stance = new YieldStance()
+  private leftCrutch?: T.Group
+  private crutchLength = 0
+  private farewellArms = new Map<T.Object3D, T.Quaternion>()
   private lastPoseTime?: number
   private clothSpring?: HeroClothSpring
   private lastBladeLocal = new T.Matrix4()
@@ -103,7 +107,7 @@ export class Figure {
     this.shadow.renderOrder = 1
   }
   pose(
-    a: Actor,
+    a: FigurePose,
     t: number,
     observer = false,
     forceBack = false,
@@ -112,6 +116,8 @@ export class Figure {
     nearFoe = false,
     guardHeld = false
   ) {
+    if (forceBack && this.kind === 'student' && (a.mode !== 'idle' || a.stop))
+      a = { ...a, mode: 'idle', stop: 0 }
     const elapsed = this.lastPoseTime === undefined ? 1 / 60 : Math.max(0, t - this.lastPoseTime)
     this.lastPoseTime = t
     const wasSheathed = this.sheathed
@@ -137,7 +143,7 @@ export class Figure {
       heading = dashYaw + T.MathUtils.lerp(entry, turn, T.MathUtils.smoothstep(a.age, 14, 21))
     }
     this.root.rotation.y = heading
-    this.shadow.position.y = 0.056 - a.y
+    this.shadow.position.y = 0.056 - (forceBack ? 0 : a.y)
     this.root.visible = a.hp > 0 || a.age < 68 || observer || a.mode === 'yield'
     if (a.kind === 'sentinel' && this.nameplate?.name !== a.id) {
       if (this.nameplate) {
@@ -169,7 +175,9 @@ export class Figure {
       this.root.add(this.nameplate)
     }
     if (this.nameplate) this.nameplate.visible = a.hp > 0
-    const override = leaping
+    const override = a.farewell && observer
+      ? this.kind === 'master' ? 'rest' : this.kind === 'swift' ? 'sheathed_idle_alt' : 'sheathed_idle'
+      : leaping
       ? 'jump_attack'
       : ['sentinel', 'elder', 'swift'].includes(this.kind) && (a.mode === 'windup' || a.mode === 'strike')
         ? this.kind === 'swift'
@@ -190,6 +198,8 @@ export class Figure {
             : undefined
     if (this.kind !== 'student') this.socket?.restoreCarry()
     this.stance.restore()
+    for (const [joint, rotation] of this.farewellArms) joint.quaternion.copy(rotation)
+    if (!a.farewell && this.farewellArms.size) this.farewellArms.clear()
     this.animator?.update(a, t, observer, override, {
       forceBack, nearFoe, guardHeld, ground: groundY, socketPose: this.heroSocketPose
     })
@@ -317,8 +327,10 @@ export class Figure {
         this.socket.handSocket.updateWorldMatrix(true, true)
         this.lastBladeLocal.copy(this.root.matrixWorld).invert().multiply(this.blade.matrixWorld)
       }
+    } else if (a.farewell && wid === 'W02' && this.external && this.leftHand) {
+      this.plantCrutch(this.external, this.leftHand)
     } else if (wid && this.socket)
-      this.socket.pose(this.blade, wid, sheathed, a.mode === 'yield' ? this.root.position.y : undefined)
+      this.socket.pose(this.blade, wid, sheathed, a.mode === 'yield' || a.farewell ? this.root.position.y : undefined)
     const tip = !sheathed && this.blade.getObjectByName('tipPoint')
     if (tip && frame !== this.tipFrame) {
       tip.getWorldPosition(this.pivot)
@@ -340,6 +352,50 @@ export class Figure {
       this.clothSpring ??= new HeroClothSpring(this.external)
       this.clothSpring.update(a.x, a.z, heading, frame, t)
     }
+  }
+  // C02 lost his left leg. Plant the ferrule once in character space and bring
+  // his supporting wrist to the handle, while the free arm hangs at his side.
+  private plantCrutch(rig: T.Group, leftHand: T.Object3D) {
+    if (!this.leftCrutch) {
+      const tip = this.blade.getObjectByName('tipPoint')
+      if (!tip) return
+      this.crutchLength = -this.blade.worldToLocal(tip.getWorldPosition(new T.Vector3())).y
+      this.leftCrutch = new T.Group()
+      this.leftCrutch.name = 'leftCrutchSocket'
+      this.leftCrutch.matrixAutoUpdate = false
+      leftHand.add(this.leftCrutch)
+    }
+    const aim = (joint: T.Object3D, end: T.Object3D, target: T.Vector3) => {
+      const origin = joint.getWorldPosition(new T.Vector3())
+      const from = end.getWorldPosition(new T.Vector3()).sub(origin).normalize()
+      const turn = new T.Quaternion().setFromUnitVectors(from, target.clone().sub(origin).normalize())
+      const posed = joint.getWorldQuaternion(new T.Quaternion()).premultiply(turn)
+      if (!this.farewellArms.has(joint)) this.farewellArms.set(joint, new T.Quaternion())
+      this.farewellArms.get(joint)!.copy(joint.quaternion)
+      joint.quaternion.copy(joint.parent!.getWorldQuaternion(new T.Quaternion()).invert().multiply(posed))
+    }
+    for (const side of ['Left', 'Right']) {
+      const supporting = side === 'Left', sign = supporting ? 1 : -1
+      const upper = rig.getObjectByName(side + 'Arm')!, elbow = rig.getObjectByName(side + 'ForeArm')!
+      const hand = rig.getObjectByName(side + 'Hand')!, shoulder = upper.getWorldPosition(new T.Vector3())
+      const bend = elbow.getWorldPosition(new T.Vector3()), wrist = hand.getWorldPosition(new T.Vector3())
+      const upperLength = shoulder.distanceTo(bend), foreLength = wrist.distanceTo(bend)
+      const target = this.root.localToWorld(new T.Vector3(sign * .35, supporting ? this.crutchLength + .048 : .89,
+        supporting ? .16 : .04))
+      const axis = target.clone().sub(shoulder)
+      const d = T.MathUtils.clamp(axis.length(), Math.abs(upperLength - foreLength) + .001, upperLength + foreLength - .001)
+      axis.normalize()
+      const along = (upperLength ** 2 - foreLength ** 2 + d ** 2) / (2 * d)
+      const pole = this.root.localToWorld(new T.Vector3(sign * .48, 1.12, -.26)).sub(shoulder).projectOnPlane(axis).normalize()
+      aim(upper, elbow, bend.copy(shoulder).addScaledVector(axis, along)
+        .addScaledVector(pole, Math.sqrt(Math.max(0, upperLength ** 2 - along ** 2))))
+      aim(elbow, hand, target)
+    }
+    if (this.blade.parent !== this.leftCrutch) this.leftCrutch.add(this.blade)
+    leftHand.updateWorldMatrix(true, false)
+    this.leftCrutch.matrix.copy(leftHand.matrixWorld).invert().multiply(this.root.matrixWorld)
+      .multiply(new T.Matrix4().makeTranslation(.35, this.crutchLength, .16))
+    this.leftCrutch.matrixWorldNeedsUpdate = true
   }
   hideNameplate() {
     if (this.nameplate) this.nameplate.visible = false
@@ -386,7 +442,7 @@ export class Figure {
     }
   }
   measureHandSurface() {
-    const bone = this.externalMount,
+    const bone = this.leftCrutch && this.blade.parent === this.leftCrutch ? this.leftHand : this.externalMount,
       grip = this.blade.getObjectByName('gripPoint')
     if (!bone || !grip || !this.graspMeshes.length) return null
     this.root.updateMatrixWorld(true)
@@ -400,10 +456,10 @@ export class Figure {
       const g = mesh.geometry,
         w = g.getAttribute('skinWeight'),
         idx = g.getAttribute('skinIndex'),
-        right = mesh.skeleton.bones.indexOf(bone as T.Bone)
+        handIndex = mesh.skeleton.bones.indexOf(bone as T.Bone)
       for (let i = 0; i < w.count; i++) {
         let weight = 0
-        for (let j = 0; j < 4; j++) if (idx.getComponent(i, j) === right) weight += w.getComponent(i, j)
+        for (let j = 0; j < 4; j++) if (idx.getComponent(i, j) === handIndex) weight += w.getComponent(i, j)
         if (weight < 0.8) continue
         mesh.localToWorld(mesh.getVertexPosition(i, vertex))
         nearest = Math.min(nearest, vertex.distanceTo(handle))
@@ -455,6 +511,22 @@ export class Figure {
     }
   }
   gripMeasurement() {
-    return this.currentWeapon ? this.socket?.measure(this.blade, this.currentWeapon) : null
+    const grip = this.currentWeapon ? this.socket?.measure(this.blade, this.currentWeapon) : null
+    if (!grip || !this.leftHand || !this.leftCrutch || this.blade.parent !== this.leftCrutch) return grip
+    const wrist = this.leftHand.getWorldPosition(new T.Vector3())
+    const forearm = wrist.clone().sub(this.leftHand.parent!.getWorldPosition(new T.Vector3())).normalize()
+    const handle = new T.Vector3().fromArray(grip.grip), tip = new T.Vector3().fromArray(grip.tip)
+    const axis = tip.clone().sub(handle).normalize()
+    const thumb = thumbAxis(true)
+    thumb.x *= -1
+    thumb.transformDirection(this.leftHand.matrixWorld).projectOnPlane(forearm).normalize()
+    const edge = this.blade.getObjectByName('cuttingEdge'), center = this.blade.getObjectByName('bladeCenter')
+    const edgeAxis = edge && center
+      ? edge.getWorldPosition(new T.Vector3()).sub(center.getWorldPosition(new T.Vector3())).projectOnPlane(axis).normalize()
+      : undefined
+    return {
+      ...grip, wrist: wrist.toArray(), distance: wrist.distanceTo(handle), tipHeightAboveWrist: tip.y - wrist.y,
+      axisForearmDot: axis.dot(forearm), tipThumbDot: axis.dot(thumb), edgeForearmDot: edgeAxis?.dot(forearm)
+    }
   }
 }

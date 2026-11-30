@@ -3,6 +3,8 @@ import { strikeBeat } from './beats'
 import { fitHeroGuards, HeroDashPose, HeroFooting, HeroGuardLimits } from './hero-motion'
 import type { Actor, Mode } from './types'
 
+export type FigurePose = Actor & { farewell?: true }
+
 const V = new T.Vector3()
 type RootMotion = 'relativeHeight' | 'strike' | 'stance' | 'inplace'
 export function inPlaceClip(clip: T.AnimationClip, rig: T.Object3D, motion: RootMotion = 'relativeHeight') {
@@ -127,35 +129,41 @@ export class HeroBladeState {
     const stride = moving ? Math.max(0, a.stride) : 0
     const previousStride = this.smoothStride
     const halfLife = stride > this.smoothStride ? .052 : .082
-    this.smoothStride += (stride - this.smoothStride) * (1 - .5 ** (dt / halfLife))
+    this.smoothStride = forceBack ? stride : this.smoothStride + (stride - this.smoothStride) * (1 - .5 ** (dt / halfLife))
     const u = Math.min(1, this.smoothStride / .094)
     this.weights.idle = 1 - smooth(u, 0, .38)
-    this.weights.run = smooth(u, .38, 1)
+    this.weights.run = forceBack ? 0 : smooth(u, .38, 1)
     this.weights.walk = 1 - this.weights.idle - this.weights.run
     const turn = this.lastFacing === undefined ? 0 : a.facing - this.lastFacing
     this.lastFacing = a.facing
     const rate = dt > 0 && moving ? Math.atan2(Math.sin(turn), Math.cos(turn)) / dt : 0
     const follow = 1 - .5 ** (dt / .075)
-    this.yawRate += (rate - this.yawRate) * follow
+    this.yawRate = forceBack ? 0 : this.yawRate + (rate - this.yawRate) * follow
     this.bankRoll = T.MathUtils.clamp(-this.yawRate * .022 * u, -radians(6.8), radians(6.8))
     this.lookYaw = T.MathUtils.clamp(this.yawRate * .035 * u, -radians(8), radians(8))
 
+    if (forceBack) {
+      this.sheathed = true
+      this.drawAge = Infinity
+      this.resheathePhase = -1
+      this.combatLinger = this.running = 0
+      return
+    }
     this.drawAge += dt
-    if (!forceBack && drawModes.has(a.mode)) {
+    if (drawModes.has(a.mode)) {
       if (this.sheathed) this.drawAge = 0
       this.sheathed = false
       this.resheathePhase = -1
       this.combatLinger = this.running = 0
       return
     }
-    if (this.resheathePhase >= 0 && !forceBack && (!moving || guardHeld)) {
+    if (this.resheathePhase >= 0 && (!moving || guardHeld)) {
       this.resheathePhase = -1
       this.combatLinger = this.running = 0
     } else if (this.resheathePhase >= 0) {
       this.resheathePhase += dt
     } else if (!this.sheathed) {
-      if (forceBack) this.resheathePhase = 0
-      else if (!moving || guardHeld) this.combatLinger = this.running = 0
+      if (!moving || guardHeld) this.combatLinger = this.running = 0
       else {
         this.combatLinger += dt
         if (this.smoothStride > .068) {
@@ -244,6 +252,11 @@ export class BoneInertializer {
   hold() {
     for (const j of this.joints) j.velocity.set(0, 0, 0)
     this.hipVelocity.set(0, 0, 0)
+  }
+  cutToPose() {
+    this.hasPose = false
+    this.age = Infinity
+    this.hold()
   }
   private approachContact(q: T.Quaternion, shown: T.Quaternion, contact: T.Quaternion, step: number, radius: number) {
     // Stay inside both reachable arcs: this frame's angular budget and the
@@ -425,6 +438,7 @@ export class CharacterAnimator {
   private semantic = new Map<string, string>()
   private active: T.AnimationAction | null = null
   private signature = ''
+  private forcedBack = false
   private lastAge = -1
   private clock = -1
   private fadeFrom = new Map<T.AnimationAction, number>()
@@ -508,6 +522,7 @@ export class CharacterAnimator {
     if (!this.hero) return
     this.hero = new HeroBladeState()
     this.signature = ''
+    this.forcedBack = false
     this.clock = -1
     this.cycles = 0
     this.lastMode = undefined
@@ -515,7 +530,7 @@ export class CharacterAnimator {
     this.inertia = new BoneInertializer(this.rig)
     this.footing = new HeroFooting(this.rig)
   }
-  update(a: Actor, t: number, observer = false, override?: string, context: HeroPoseContext = {}) {
+  update(a: FigurePose, t: number, observer = false, override?: string, context: HeroPoseContext = {}) {
     if (this.hero) {
       if (this.clock > t) this.resetHero()
       this.updateHero(a, t, override, context)
@@ -590,7 +605,7 @@ export class CharacterAnimator {
     this.lastAge = a.age
     if (this.fadeFrom.size) {
       this.fadeTime += elapsed
-      const mix = T.MathUtils.smoothstep(this.fadeTime, 0, this.fadeDuration)
+      const mix = a.farewell ? 1 : T.MathUtils.smoothstep(this.fadeTime, 0, this.fadeDuration)
       for (const [action, weight] of this.fadeFrom) {
         if (action === act) continue
         if (mix === 1) action.stop()
@@ -632,7 +647,9 @@ export class CharacterAnimator {
     const state = this.hero!, inertia = this.inertia!
     const dt = this.clock < 0 ? 0 : Math.max(0, t - this.clock)
     this.clock = t
-    if (a.stop > 0 && this.lastMode === a.mode && this.lastAge === a.age) {
+    if (context.forceBack && !this.forcedBack) inertia.cutToPose()
+    this.forcedBack = !!context.forceBack
+    if (!this.forcedBack && a.stop > 0 && this.lastMode === a.mode && this.lastAge === a.age) {
       inertia.hold()
       return
     }
