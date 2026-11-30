@@ -1,10 +1,59 @@
 import { presentationReady, type Presentation } from './cutscenes'
+import { PaintedScene } from './painted-scene'
 import { perilous } from './beats'
 import { brotherLines } from './brothers'
 import { catalog, type AssetMap } from './library'
 import type { Effect, World } from './types'
 type VoiceLine = { id: string; text: string; role: string }
 type Loop = { element: HTMLAudioElement; gain: GainNode; pauseTimer?: number }
+const effectsGain = 0.86
+const musicGain = effectsGain / 3
+const impactLevel = 0.69
+const dialogueBed = 0.45
+const duckAttack = 0.065, duckRelease = 0.4
+
+// The painted interludes own detached media elements outside the gameplay mixer.
+// Bind their actual playback events during this cutscene, including skips and audio-only lines.
+function mixPaintedDialogue() {
+  const play = PaintedScene.prototype.play
+  let release: (() => void) | undefined
+  function bind(this: PaintedScene, ...args: Parameters<PaintedScene['play']>) {
+    PaintedScene.prototype.play = play
+    const bed = this['bed']
+    if (bed) {
+      const full = bed.volume, listeners = new AbortController()
+      const active = new Set<HTMLAudioElement>()
+      let target = full, fade = 0
+      const change = () => {
+        const next = full * (active.size ? dialogueBed : 1)
+        if (next === target) return
+        target = next
+        cancelAnimationFrame(fade)
+        const from = bed.volume, start = performance.now(), duration = 1000 * (active.size ? duckAttack : duckRelease)
+        const ramp = (now: number) => {
+          const k = Math.min(1, Math.max(0, (now - start) / duration))
+          bed.volume = from + (next - from) * k
+          if (k < 1) fade = requestAnimationFrame(ramp)
+        }
+        fade = requestAnimationFrame(ramp)
+      }
+      for (const { element } of this['voices']) {
+        if (!element) continue
+        element.addEventListener('playing', () => { active.add(element); change() }, { signal: listeners.signal })
+        const ended = () => { active.delete(element); change() }
+        for (const event of ['ended', 'pause', 'waiting', 'error'])
+          element.addEventListener(event, ended, { signal: listeners.signal })
+      }
+      release = () => { listeners.abort(); cancelAnimationFrame(fade); bed.volume = full }
+    }
+    return play.apply(this, args)
+  }
+  PaintedScene.prototype.play = bind
+  return () => {
+    if (PaintedScene.prototype.play === bind) PaintedScene.prototype.play = play
+    release?.()
+  }
+}
 const groups: Record<string, RegExp> = {
   swing: /swing|whoosh|slash|swish/,
   hit: /hit|impact|strike/,
@@ -17,6 +66,7 @@ const groups: Record<string, RegExp> = {
 }
 export class AudioDirector {
   private cinemaOn = false
+  private releaseFilmMix?: () => void
   private introFinished = false
   private warned = new Set<string>()
   private covered = new Set<string>()
@@ -39,7 +89,8 @@ export class AudioDirector {
   private lastFx = -1
   private heard = { voice: new Set<string>(), music: new Set<string>(), sfx: new Set<string>() }
   evidence() {
-    return { voice: [...this.heard.voice], music: [...this.heard.music], sfx: [...this.heard.sfx] }
+    return { voice: [...this.heard.voice], music: [...this.heard.music], sfx: [...this.heard.sfx],
+      mix: { music: this.music?.gain.value ?? musicGain, effects: effectsGain, speaking: !!this.speaking } }
   }
   private scene = ''
   private queueVersion = 0
@@ -112,7 +163,13 @@ export class AudioDirector {
   }
   cinema(on: boolean) {
     this.cinemaOn = on
-    if (on) this.stopVoice()
+    if (on) {
+      this.stopVoice()
+      this.releaseFilmMix ??= mixPaintedDialogue()
+    } else {
+      this.releaseFilmMix?.()
+      this.releaseFilmMix = undefined
+    }
     if (this.master && this.ctx)
       this.master.gain.setTargetAtTime(on || this.muted ? 0 : 0.83, this.ctx.currentTime, 0.018)
   }
@@ -131,8 +188,8 @@ export class AudioDirector {
       this.music.connect(this.master)
       this.voice.connect(this.master)
       this.master.gain.value = this.muted || this.cinemaOn ? 0 : 0.83
-      this.effects.gain.value = 0.86
-      this.music.gain.value = 0.86 / 3
+      this.effects.gain.value = effectsGain
+      this.music.gain.value = musicGain
       this.voice.gain.value = 1
       this.thunder = this.ctx.createBuffer(1, Math.floor(this.ctx.sampleRate * .94), this.ctx.sampleRate)
       const noise = this.thunder.getChannelData(0)
@@ -245,6 +302,22 @@ export class AudioDirector {
     }
   }
   private event(e: Effect) {
+    if (e.type === 'parry' && e.emphasis === 'parry' && this.ctx && this.effects) {
+      const ctx = this.ctx, now = ctx.currentTime
+      // Short, inharmonic bronze partials above the sampled metal attack.
+      for (const [hz, level, decay] of [[2180, 0.13, 0.32], [3540, 0.065, 0.19]]) {
+        const tone = ctx.createOscillator(), envelope = ctx.createGain()
+        tone.frequency.value = hz
+        envelope.gain.setValueAtTime(0, now)
+        envelope.gain.linearRampToValueAtTime(level, now + 0.005)
+        envelope.gain.exponentialRampToValueAtTime(0.0001, now + decay)
+        tone.connect(envelope).connect(this.effects)
+        tone.onended = () => { tone.disconnect(); envelope.disconnect() }
+        tone.start(now)
+        tone.stop(now + decay)
+      }
+      this.heard.sfx.add('parryBell')
+    }
     if (e.type === 'ignition' && this.ctx && this.thunder && this.effects) {
       const rumble = this.ctx.createBufferSource()
       rumble.buffer = this.thunder
@@ -282,7 +355,7 @@ export class AudioDirector {
       } as Record<string, string>
     )[e.type]
     if (direct && this.replacements.sfx[direct]) {
-      void this.sample(direct, e.type === 'abyssGateOpen' ? 1.14 : e.type === 'parry' ? 0.98 : 0.68)
+      void this.sample(direct, e.type === 'abyssGateOpen' ? 1.14 : e.type === 'parry' ? 1.15 : impactLevel)
       return
     }
     const group =
@@ -318,19 +391,25 @@ export class AudioDirector {
             : group === 'swing'
               ? 0.53
               : group === 'hit'
-                ? 0.69
+                ? impactLevel
                 : 0.73
       )
+  }
+  private duckMusic(speaking: boolean) {
+    if (!this.music || !this.ctx) return
+    const gain = this.music.gain, now = this.ctx.currentTime
+    gain.cancelAndHoldAtTime(now)
+    gain.linearRampToValueAtTime(musicGain * (speaking ? dialogueBed : 1), now + (speaking ? duckAttack : duckRelease))
   }
   private stopVoice() {
     this.queueVersion++
     if (this.speaking) {
       this.speaking.stop()
       this.speaking = null
+      this.duckMusic(false)
     }
     this.subtitle.replaceChildren()
     this.subtitle.classList.remove('on')
-    if (this.music && this.ctx) this.music.gain.setTargetAtTime(0.86 / 3, this.ctx.currentTime, 0.22)
   }
   private async say(ids: string[]) {
     this.stopVoice()
@@ -339,15 +418,18 @@ export class AudioDirector {
     for (const id of ids) {
       const url = this.voices[id],
         line = this.lines.get(id)
-      if (!line) continue
+      if (!line && !url) continue
       const b = url ? await this.buffer(url).catch(() => null) : null
       if (version !== this.queueVersion) return
-      const role = document.createElement('small')
-      role.textContent = line.role
-      this.subtitle.dataset.brother = String(/^b[12]_/.test(id))
-      this.subtitle.replaceChildren(role, document.createTextNode(line.text))
-      this.subtitle.classList.add('on')
+      this.subtitle.classList.toggle('on', !!line)
+      if (line) {
+        const role = document.createElement('small')
+        role.textContent = line.role
+        this.subtitle.dataset.brother = String(/^b[12]_/.test(id))
+        this.subtitle.replaceChildren(role, document.createTextNode(line.text))
+      }
       if (!b) {
+        if (!line) continue
         await new Promise<void>((r) =>
           window.setTimeout(r, Math.max(1500, Math.min(3800, line.text.length * 110)))
         )
@@ -360,20 +442,22 @@ export class AudioDirector {
       source.buffer = b
       source.connect(this.voice!)
       this.speaking = source
-      this.music!.gain.setTargetAtTime((0.86 / 3) * 0.4, ctx.currentTime, 0.075)
       await new Promise<void>((resolve) => {
         source.onended = () => {
           source.disconnect()
+          if (this.speaking === source) {
+            this.speaking = null
+            this.duckMusic(false)
+          }
           resolve()
         }
+        this.duckMusic(true)
         source.start()
       })
       if (version !== this.queueVersion) return
     }
     if (version === this.queueVersion) {
-      this.speaking = null
       this.subtitle.classList.remove('on')
-      this.music!.gain.setTargetAtTime(0.86 / 3, ctx.currentTime, 0.3)
     }
   }
   update(s: World, playEffects = true) {
@@ -411,7 +495,7 @@ export class AudioDirector {
             }
           }, 780)
         }
-      if (this.tracks[musicMode]) this.loop(musicMode, this.tracks[musicMode], this.music!, 1)
+      if (this.tracks[musicMode]) this.loop(musicMode, this.tracks[musicMode], this.music!, impactLevel)
     }
     const key = [s.stage, s.phase, s.phase === 'interlude' ? s.lastVerdict?.mind.flaw : '', s.bossPhase].join(
       '/'

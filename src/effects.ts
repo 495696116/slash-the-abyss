@@ -32,7 +32,8 @@ function shader(color: T.Color, frag: string, add = true) {
     transparent: true,
     blending: add ? T.AdditiveBlending : T.NormalBlending,
     vertexShader: vertex,
-    fragmentShader: common + 'void main(){' + frag + '}'
+    fragmentShader: common + 'void main(){' + frag +
+      'float peak=max(gl_FragColor.r,max(gl_FragColor.g,gl_FragColor.b));gl_FragColor.rgb*=min(1.,2.6/max(.001,peak));}'
   })
 }
 function plane<M extends T.Material>(size: number, mat: M) {
@@ -122,7 +123,7 @@ interface Visual {
   air?: T.Mesh
   label?: T.Sprite
   ghosts?: T.MeshBasicMaterial[]
-  contact?: { skinned: boolean; point: number[]; sparks: number }
+  contact?: { skinned: boolean; point: number[]; tangent: number[]; sparks: number }
   mats: T.ShaderMaterial[]
   swords?: T.InstancedMesh
   tails?: T.InstancedMesh
@@ -210,6 +211,19 @@ export class Effects {
       g.add(plane(e.size * 2, mat(glyph)))
     } else if (e.type === 'bladeImpact' || e.type === 'clash' || (e.type === 'parry' && e.emphasis)) {
       const burst = metalBurst(e)
+      const side = e.cut === 2 ? -1 : 1
+      const tangent = new T.Vector3(Math.cos(e.angle) * side, e.emphasis === 'heavy' ? -0.86 : 0.12, -Math.sin(e.angle) * side)
+      const travel = figures.get(e.source || '')?.bladeTravel
+      if (travel && travel.lengthSq() > 0.0001) tangent.copy(travel)
+      tangent.normalize()
+      const local = tangent.clone().applyAxisAngle(T.Object3D.DEFAULT_UP, -e.angle)
+      const turn = new T.Quaternion().setFromUnitVectors(new T.Vector3(side, 0, 0), local)
+      const velocities = burst.mesh.geometry.getAttribute('velocity')
+      const velocity = new T.Vector3()
+      for (let i = 0; i < velocities.count; i++) {
+        velocity.fromBufferAttribute(velocities, i).applyQuaternion(turn)
+        velocities.setXYZ(i, velocity.x, velocity.y, velocity.z)
+      }
       g.add(burst.mesh)
       v.mats.push(burst.mesh.material)
       const ring = new T.Mesh(
@@ -240,7 +254,7 @@ export class Effects {
         const grip = figures.get(e.owner)?.gripMeasurement()
         if (grip) point.fromArray(grip.grip).lerp(this.projected.fromArray(grip.tip), .53)
       }
-      v.contact = { point: point.toArray(), skinned: !!skin?.skinned, sparks: burst.count }
+      v.contact = { point: point.toArray(), tangent: tangent.toArray(), skinned: !!skin?.skinned, sparks: burst.count }
     } else if (e.type === 'thrust') {
       const range = Math.min(e.size, 2.65), lift = 0.21
       for (let strand = 0; strand < 2; strand++) {

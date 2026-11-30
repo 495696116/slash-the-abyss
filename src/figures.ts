@@ -43,6 +43,37 @@ export class Figure {
   private stance = new YieldStance()
   private yieldLabel: T.Sprite | null = null
   private pivot = new T.Vector3()
+  readonly bladeTravel = new T.Vector3()
+  private previousTip = new T.Vector3()
+  private tipFrame = -1
+  private bladeSweep = { value: -2 }
+  private prepareBladeSweep(weapon: T.Object3D) {
+    weapon.traverse(mesh => {
+      if (!(mesh instanceof T.Mesh) || !(mesh.material instanceof T.MeshStandardMaterial)) return
+      const m = mesh.material
+      if (m.userData.hasBladeSweep) return
+      m.userData.hasBladeSweep = true
+      mesh.geometry.computeBoundingBox()
+      const bounds = mesh.geometry.boundingBox!
+      const span = { value: new T.Vector2(bounds.min.y, Math.max(.001, bounds.max.y - bounds.min.y)) }
+      const base = m.onBeforeCompile.bind(m)
+      m.onBeforeCompile = (shader, renderer) => {
+        base(shader, renderer)
+        shader.uniforms.edgeSpan = span
+        shader.uniforms.sweep = this.bladeSweep
+        shader.vertexShader = 'uniform vec2 edgeSpan; varying float bladeHeight;\n' + shader.vertexShader.replace(
+          '#include <begin_vertex>', '#include <begin_vertex>\nbladeHeight=(position.y-edgeSpan.x)/edgeSpan.y;')
+        shader.fragmentShader = 'uniform float sweep; varying float bladeHeight;\n' + shader.fragmentShader.replace(
+          '#include <opaque_fragment>', `float line=1.-smoothstep(.0,.075,abs(bladeHeight-sweep));
+          outgoingLight+=vec3(.85,.64,.34)*line*edgeHeat;
+          float peak=max(outgoingLight.r,max(outgoingLight.g,outgoingLight.b));
+          outgoingLight*=min(1.,2.6/max(.001,peak));
+          #include <opaque_fragment>`)
+      }
+      m.customProgramCacheKey = () => 'zy-edge-heat-sweep'
+      m.needsUpdate = true
+    })
+  }
   constructor(public kind: Kind) {
     this.accessory = offHand(kind)
     this.root.add(this.blade, this.accessory, this.shadow)
@@ -66,8 +97,8 @@ export class Figure {
       const angle = a.recoil?.angle ?? a.facing + Math.PI
       this.strikeSide.value.set(-Math.sin(angle), 0.26, -Math.cos(angle))
     }
-    if (a.stop > 0 && impactAge >= 0 && impactAge < 0.125) {
-      const shake = 0.06 * Math.sin(impactAge * 203 + 1.1) * (1 - impactAge / 0.125)
+    if (a.stop > 0 && a.struckFrame === a.freezeFrame && impactAge >= 0 && impactAge < 0.15) {
+      const shake = 0.053 * Math.sin(impactAge * 158 + 1.1) * a.stop / (impactAge + a.stop)
       this.root.position.x += Math.cos(a.facing) * shake
       this.root.position.z -= Math.sin(a.facing) * shake
     }
@@ -177,11 +208,17 @@ export class Figure {
     if (wid !== this.currentWeapon || (wid && this.blade.children[0] !== this.equipment[wid])) {
       this.blade.clear()
       this.currentWeapon = wid
-      if (wid && this.equipment[wid]) this.blade.add(this.equipment[wid]!)
+      if (wid && this.equipment[wid]) {
+        const weapon = this.equipment[wid]!
+        if (wid !== 'W02') this.prepareBladeSweep(weapon)
+        this.blade.add(weapon)
+      }
       if (wid === 'W03' && this.kind === 'master') this.blade.add(this.flame)
       if (wid && wid !== 'W02') this.blade.add(this.edgeSparks)
     }
     const attacking = ['light', 'heavy', 'counter', 'execute', 'strike', 'windup', 'rush', 'awaken'].includes(a.mode)
+    const phase = a.age / Math.max(1, a.duration)
+    this.bladeSweep.value = attacking && !sheathed ? (a.combo === 2 ? 1 - phase : phase) * 1.4 - .2 : -2
     const glint = a.kind === 'student' && a.mode === 'heavy' ? Math.max(0, 1 - a.age / 9) : 0
     const power = attacking
       ? 0.62 + 0.38 * Math.sin(Math.min(1, a.age / Math.max(1, a.duration)) * Math.PI)
@@ -205,7 +242,7 @@ export class Figure {
     if (wid && wid !== 'W02')
       for (const m of this.edgeMaterials[wid] || []) {
         m.emissive.setHex(hue)
-        m.emissiveIntensity = glint * 2.8 + power * (0.22 + 0.13 * Math.sin(t * 18) ** 2)
+        m.emissiveIntensity = Math.min(2.6, glint * 2.3 + power * (0.22 + 0.13 * Math.sin(t * 18) ** 2))
       }
     this.flame.material.uniforms.clock.value = t
     this.flame.material.uniforms.intensity.value = a.mode === 'awaken' ? 1.42 : 0.83
@@ -213,6 +250,19 @@ export class Figure {
       mesh.morphTargetInfluences![mesh.morphTargetDictionary!.graspRight] = sheathed ? 0.36 : 1
     if (wid && this.socket)
       this.socket.pose(this.blade, wid, sheathed, a.mode === 'yield' ? this.root.position.y : undefined)
+    const tip = attacking && !sheathed && this.blade.getObjectByName('tipPoint')
+    if (tip && frame !== this.tipFrame) {
+      tip.getWorldPosition(this.pivot).sub(this.root.position)
+      // Measure the cutting motion without counting the attacker's forward slide.
+      if (this.tipFrame >= 0 && frame > this.tipFrame && frame - this.tipFrame <= 4)
+        this.bladeTravel.subVectors(this.pivot, this.previousTip)
+      else this.bladeTravel.set(0, 0, 0)
+      this.previousTip.copy(this.pivot)
+      this.tipFrame = frame
+    } else if (!tip) {
+      this.tipFrame = -1
+      this.bladeTravel.set(0, 0, 0)
+    }
   }
   hideNameplate() {
     if (this.nameplate) this.nameplate.visible = false
