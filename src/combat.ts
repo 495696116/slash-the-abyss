@@ -24,6 +24,7 @@ import {
   type Input,
   type Kind,
   type Mode,
+  type Orb,
   type Replay,
   type StrikeAim,
   type Soul,
@@ -35,6 +36,7 @@ const DT = 1 / 60
 const lightHitstop = 0.065
 const heavyHitstop = 0.11
 const idealCombatSpacing = 1.25
+const followUpReach = 6.5
 const health: Record<Kind, number> = {
   student: 120,
   claw: 188,
@@ -122,7 +124,7 @@ function fresh(seed: number, stage: Stage, phase: World['phase'], snapshot?: Par
     ruleset,
     impactRevision: 1,
     // Unversioned fixtures keep the pre-starter combat timing. The title trial supplies a fresh loadout.
-    duelRevision: snapshot?.duelRevision ?? (!snapshot || titleTrial ? 8 : 7),
+    duelRevision: snapshot?.duelRevision ?? (!snapshot || titleTrial ? 9 : 7),
     chapterRevision,
     seed,
     rng: seed || 1,
@@ -395,6 +397,9 @@ export class Combat {
   private get v9Combat() {
     return this.responsive && (this.state.duelRevision ?? 0) >= 8 && (this.state.chapterRevision ?? 0) >= 3
   }
+  private get v10Combat() {
+    return this.v9Combat && (this.state.duelRevision ?? 0) >= 9
+  }
   private clearStrikes() {
     const s = this.state
     if (ordinary(s.buffer)) {
@@ -467,23 +472,24 @@ export class Combat {
       .filter((e) => distance(p, e) < 5.8 && Math.abs(wrap(direction(p, e) - aim)) < 1.45)
       .sort((a, b) => distance(p, a) - distance(p, b))[0]
   }
-  private strikeTarget(input: Input, aim: StrikeAim | undefined, counter = false) {
+  private strikeTarget(input: Input, aim: StrikeAim | undefined, strike: 'light' | 'heavy' | 'counter') {
     const s = this.state, p = s.player
+    const counter = strike === 'counter', reach = counter ? (this.v10Combat ? followUpReach : 6.3) : 5.8
     if (this.preciseAim && s.focusId) {
       const focus = s.enemies.find(e => e.id === s.focusId && e.hp > 0)
-      if (focus) return focus
+      if (focus && (!this.v10Combat || !counter || distance(p, focus) <= reach)) return focus
     }
     if (!aim) {
       const controls = this.preciseAim ? {} : input
-      return counter ? this.target(controls, 6.3) : this.meleeTarget(controls)
+      return counter ? this.target(controls, reach) : this.meleeTarget(controls)
     }
-    const reach = counter ? 6.3 : 5.8
     let picked: Actor | undefined, aligned: Actor | undefined
     let nearestPoint = Infinity, bestCosine = Math.cos(0.72), nearestAlongRay = Infinity
     for (const enemy of s.enemies) {
       if (enemy.hp <= 0) continue
       const dx = enemy.x - p.x, dz = enemy.z - p.z, range = Math.hypot(dx, dz)
-      if (range > reach) continue
+      const executable = this.v10Combat && strike === 'light' && enemy.parryWindow > 0
+      if (range > (executable ? followUpReach : reach)) continue
       if (aim.aimX !== undefined && aim.aimZ !== undefined) {
         const pointDistance = Math.hypot(enemy.x - aim.aimX, enemy.z - aim.aimZ)
         if (pointDistance <= 2.2 && pointDistance < nearestPoint) {
@@ -595,19 +601,20 @@ export class Combat {
     posture: number,
     attacker: Actor,
     heavy = false,
-    ignoreShield = false
+    technique: 'normal' | 'pierce' | 'interrupt' | 'execute' | 'deflect' = 'normal'
   ) {
     const s = this.state,
       p = s.player
     if (e.hp <= 0 || e.mode === 'awaken') return false
-    const back = Math.abs(wrap(direction(e, attacker) - e.facing)) > Math.PI * 0.56
-    if (e.kind === 'shield_guard' && !back && e.mode !== 'stun' && e.parryWindow <= 0 && !ignoreShield) {
+    const back = technique !== 'deflect' && Math.abs(wrap(direction(e, attacker) - e.facing)) > Math.PI * 0.56
+    if (e.kind === 'shield_guard' && !back && e.mode !== 'stun' && e.parryWindow <= 0 && technique === 'normal') {
       this.fx('shield', e, e.facing, 261, 1.3, 24)
       this.notice('正面封锁　·　弹反或绕背')
       attacker.stop = 0.065
       return false
     }
-    if (e.kind === 'master' && e.feint && e.mode === 'windup' && !heavy && e.age < e.duration * 0.68) {
+    const interrupt = technique === 'interrupt'
+    if (e.kind === 'master' && e.feint && e.mode === 'windup' && !heavy && !interrupt && e.age < e.duration * 0.68) {
       if (this.duel) this.clash(e, attacker)
       else this.fx('parry', e, e.facing, 43, 1.6, 29)
       this.notice('师父横刀　·　收势再攻')
@@ -623,7 +630,11 @@ export class Combat {
         if (distance(e, p) < 2.9) this.takeHit(e, 11)
       }
     }
-    if (s.ruleset === '2.0') damage *= 1 + 0.06 * Math.min(9, s.gems)
+    if (interrupt) {
+      damage = Math.round(damage * 1.35)
+      posture = Math.round(posture * 1.55)
+    }
+    if (s.ruleset === '2.0' && technique !== 'deflect') damage *= 1 + 0.06 * Math.min(9, s.gems)
     if (e.kind === 'elder' && e.mode === 'guard' && !heavy && !back) {
       if (this.duel) this.clash(e, attacker)
       else this.fx('shield', e, e.facing, 35, 1.1, 16)
@@ -631,13 +642,15 @@ export class Combat {
       return false
     }
     const actualDamage = Math.min(e.hp, damage * (back ? 1.18 : 1))
+    const postureBreak = e.posture > 0 && posture >= e.posture
     e.hp = Math.max(0, e.hp - damage * (back ? 1.18 : 1))
     e.posture = Math.max(0, e.posture - posture)
     this.stopOnHit(e, attacker, heavy)
     s.stats.landedCount++
     if (back) s.stats.backHits++
     s.stats.backstabRatio = s.stats.backHits / s.stats.landedCount
-    s.energy = Math.min(100, s.energy + (heavy ? 9 : 5))
+    if (technique === 'execute') p.hp = Math.min(p.maxHp, p.hp + 14)
+    s.energy = Math.min(100, s.energy + (technique === 'execute' ? 18 : heavy ? 9 : 5))
     if (this.modern()) this.contact(e, attacker, actualDamage, heavy, e.posture === 0)
     else
       this.fx(
@@ -649,6 +662,10 @@ export class Combat {
         26,
         e.id
       )
+    if (interrupt) {
+      e.counterHitFrame = s.frame
+      this.fx('parry', e, p.facing, 32, 1.45, 20, e.id)
+    }
     if (s.ruleset !== '1.0' && e.kind === 'master' && s.bossPhase === 1 && e.hp <= e.maxHp * 0.5) {
       s.bossPhase = 2
       if (this.modern()) {
@@ -729,11 +746,14 @@ export class Combat {
       this.fx('vanish', e, 0, e.kind === 'master' ? 42 : 339, 1.3, 38)
       return true
     }
+    if (this.v10Combat && postureBreak && technique !== 'execute') this.openExecution(e)
+    const interruptedMob = interrupt && e.kind !== 'master' && e.kind !== 'elder' && e.kind !== 'swift'
     if (
       !['rushAim', 'rush', 'waveAim', 'wave', 'cover'].includes(e.mode) &&
-      (e.posture <= 0 || (heavy && e.kind !== 'master' && e.kind !== 'storm_brute'))
+      (e.posture <= 0 || interruptedMob || (heavy && !interrupt && e.kind !== 'master' && e.kind !== 'storm_brute'))
     ) {
-      action(e, 'stun', e.posture <= 0 ? 62 : 27)
+      const stun = e.posture <= 0 ? 62 : 27
+      action(e, 'stun', interruptedMob ? Math.max(e.duration, 34, stun) : stun)
       e.cooldown = 36
       if (e.posture <= 0) e.posture = e.maxPosture * 0.65
       if (s.token === e.id) s.token = ''
@@ -746,6 +766,12 @@ export class Combat {
       action(e, 'stun', 10)
     return true
   }
+  private openExecution(e: Actor, legacyFrames = 0) {
+    if (this.v10Combat) {
+      e.parryWindow = Math.max(e.parryWindow, 58)
+      e.executionOpenedFrame = this.state.frame
+    } else e.parryWindow = legacyFrames
+  }
   private clash(defender: Actor, attacker: Actor) {
     const hit = this.fx('clash', defender, direction(defender, attacker), 42, 1.3, 27, defender.id)
     hit.source = attacker.id
@@ -755,7 +781,7 @@ export class Combat {
     attacker.freezeFrame = defender.freezeFrame = this.state.frame
     if (defender.posture === 0) {
       action(defender, 'stun', 48)
-      defender.parryWindow = 36
+      this.openExecution(defender, 36)
       this.notice('架势已破　·　轻击一闪')
     } else if (attacker.posture === 0) {
       action(attacker, 'stun', 25)
@@ -768,8 +794,11 @@ export class Combat {
     const roll = s.roll
     if (this.duel ? !roll || s.frame - roll.frame > 10 : p.age > 9) return
     p.burst = 1
-    if (!this.localHits) s.bullet = 21
-    s.energy = Math.min(100, s.energy + 16)
+    if (this.v10Combat && roll) {
+      s.bullet = Math.max(s.bullet, 16)
+      roll.until = Math.max(roll.until, s.frame + 36)
+    } else if (!this.localHits) s.bullet = 21
+    s.energy = Math.min(100, s.energy + (this.v10Combat ? 15 : 16))
     this.fx('perfectDodge', roll || p, roll?.facing ?? p.facing, 41, 1.45, 27, p.id)
     this.highlight('dodge', roll || p)
     this.notice('踏隙　·　极限闪避')
@@ -780,7 +809,7 @@ export class Combat {
     if (origin && s.player.mode === 'dodge' && distance(e, origin) < reach &&
         Math.abs(wrap(direction(e, origin) - e.facing)) < 1.32) this.justDodge()
   }
-  private takeHit(e: Actor, damage: number, guardDamage = 19) {
+  private takeHit(e: Actor, damage: number, guardDamage = 19, guardable = true) {
     const s = this.state,
       p = s.player
     if (p.mode === 'execute' || (this.localHits && p.mode === 'cast')) return
@@ -788,14 +817,16 @@ export class Combat {
       this.justDodge()
       return
     }
-    if (p.mode === 'guard') {
-      if (p.age <= 0.24 * 60 && p.parryWindow === 0) {
+    if (guardable && p.mode === 'guard') {
+      const perfect = this.v10Combat ? p.parryWindow <= 0.24 * 60 && !p.swingHit : p.age <= 0.24 * 60 && p.parryWindow === 0
+      if (perfect) {
         s.stats.parrySuccessCount++
-        p.parryWindow = 1
+        if (this.v10Combat) p.swingHit = true
+        else p.parryWindow = 1
         p.stop = e.stop = this.modern() ? 0.125 : 0.115
         if (this.modern()) p.freezeFrame = e.freezeFrame = s.frame
         if (!['rush', 'wave', 'waveAim'].includes(e.mode)) action(e, 'stun', 75)
-        e.parryWindow = 51
+        this.openExecution(e, 51)
         if (s.ruleset === '2.0') {
           e.posture = 0
           s.bullet = 51
@@ -970,7 +1001,7 @@ export class Combat {
         at = foe || p
       this.fx('sword_judgment', at, p.facing, 43, 4.1, 95, p.id)
       for (const e of living(s)) {
-        if (distance(e, at) >= 4.1 || !this.hurt(e, 65, 65, p, true, true)) continue
+        if (distance(e, at) >= 4.1 || !this.hurt(e, 65, 65, p, true, 'pierce')) continue
         if (this.duel && e.hp > 0 && e.mode !== 'awaken' && e.mode !== 'cover')
           e.recoil = { angle: distance(e, at) < 0.01 ? p.facing : direction(at, e), remaining: e.kind === 'master' ? 0.65 : 1.9 }
       }
@@ -1049,8 +1080,12 @@ export class Combat {
       p.stop = 0
       delete p.recoil
     }
+    if (this.v10Combat && p.mode === 'guard') p.parryWindow++
     if (p.stop > 0) {
-      if (p.freezeFrame !== s.frame) p.stop = Math.max(0, p.stop - DT)
+      if (p.freezeFrame !== s.frame) {
+        p.stop = Math.max(0, p.stop - DT)
+        if (this.v10Combat && p.stop < Number.EPSILON) p.stop = 0
+      }
       return
     }
     this.recoil(p)
@@ -1063,11 +1098,15 @@ export class Combat {
       p.parryWindow = 0
       s.guardProtection = false
     }
-    if (p.mode === 'guard' && !input.guard && (!s.guardProtection || p.age >= Math.ceil(0.24 * 60))) {
+    const guardExpired = this.v10Combat ? p.parryWindow >= 16 : p.age >= Math.ceil(0.24 * 60)
+    if (p.mode === 'guard' && !input.guard && (!s.guardProtection || guardExpired)) {
       action(p, 'idle')
       s.guardProtection = false
     }
-    if (p.duration && p.age >= p.duration) action(p, 'idle')
+    if (p.duration && p.age >= p.duration) {
+      if (this.v10Combat && p.mode === 'dodge' && p.burst && s.roll) s.roll.until = s.frame + 36
+      action(p, 'idle')
+    }
     if (s.buffer === 'dodge' && p.cooldown <= 0 && this.canRoll(p)) {
       const angle = n > 0.1 ? Math.atan2(mx, mz) : p.facing + Math.PI
       p.dx = Math.sin(angle)
@@ -1086,7 +1125,7 @@ export class Combat {
     }
     if (s.buffer === 'counter') {
       if (s.roll && s.frame <= s.roll.until && (p.mode === 'dodge' || p.mode === 'idle')) {
-        const target = this.strikeTarget(input, s.bufferAim, true)
+        const target = this.strikeTarget(input, s.bufferAim, 'counter')
         if (target) p.facing = direction(p, target)
         else if (s.bufferAim) p.facing = Math.atan2(s.bufferAim.aimDX, s.bufferAim.aimDZ)
         p.lockedTarget = target?.id
@@ -1124,12 +1163,13 @@ export class Combat {
       (s.buffer === 'light' || s.buffer === 'heavy') &&
       (available || (p.mode === 'light' && p.age >= p.duration - 6))
     ) {
-      const target = this.modern() ? this.strikeTarget(input, s.bufferAim) : this.target(input)
+      const target = this.modern() ? this.strikeTarget(input, s.bufferAim, s.buffer) : this.target(input)
       const directed = this.preciseAim && (s.bufferAim || s.focusId)
       const marked = s.buffer === 'light' && living(s).find(e =>
-        e.parryWindow > 0 && distance(p, e) < 6 && (!directed || e === target))
+        e.parryWindow > 0 && (this.v10Combat ? distance(p, e) <= followUpReach : distance(p, e) < 6) &&
+        (!directed || e === target))
       if (marked) {
-        if (directed) p.lockedTarget = marked.id
+        if (directed || this.v10Combat) p.lockedTarget = marked.id
         p.facing = direction(p, marked)
         if (this.modern()) this.fx('blink', p, p.facing, 45, 1, 22, p.id, marked)
         const gap = distance(p, marked) - p.radius - marked.radius - 0.12
@@ -1143,7 +1183,7 @@ export class Combat {
           s.token = marked.id
           this.fx('executionSeal', marked, p.facing, 43, 1.55, 28, p.id)
           if (this.modern()) this.fx('judgmentBlades', marked, p.facing, 43, 1.8, 44, p.id)
-        } else this.hurt(marked, 63, 80, p, true, true)
+        } else this.hurt(marked, 63, 80, p, true, 'pierce')
         if (marked.mode !== 'awaken') this.notice('一闪　·　断金')
         s.stats.lightAttackCount++
       } else {
@@ -1163,10 +1203,11 @@ export class Combat {
       s.buffer = ''
     }
     if (s.ruleset === '2.0' && p.mode === 'execute' && p.age === strikes.judgment.impact && p.follow) {
-      const marked = living(s).find((e) => e.id === s.token) || this.target(input, 3)
+      const marked = this.v10Combat ? living(s).find(e => e.id === (p.lockedTarget ?? s.token)) :
+        living(s).find(e => e.id === s.token) || this.target(input, 3)
       if (marked) {
         this.highlight('execute', marked)
-        this.hurt(marked, 63, 80, p, true, true)
+        this.hurt(marked, 63, 80, p, true, this.v10Combat ? 'execute' : 'pierce')
       }
       p.follow = false
     }
@@ -1178,8 +1219,13 @@ export class Combat {
         const e = living(s).find((a) => a.id === p.lockedTarget)
         if (e) {
           p.facing = direction(p, e)
-          const stepSlide = counter ? 0.54 : heavy ? 0.15 : 0.21
-          const slide = Math.min(stepSlide, Math.max(0, distance(p, e) - idealCombatSpacing))
+          const gap = Math.max(0, distance(p, e) - idealCombatSpacing)
+          let stepSlide = counter ? 0.54 : heavy ? 0.15 : 0.21
+          if (this.v10Combat && counter) {
+            const maxStep = (followUpReach - idealCombatSpacing) / (hit + 1)
+            stepSlide = Math.min(maxStep, Math.max(stepSlide, gap / (hit - p.age + 1)))
+          }
+          const slide = Math.min(stepSlide, gap)
           this.move(p, Math.sin(p.facing) * slide, Math.cos(p.facing) * slide)
         } else if (counter) this.move(p, Math.sin(p.facing) * 0.27, Math.cos(p.facing) * 0.27)
       } else if (
@@ -1211,14 +1257,18 @@ export class Combat {
           slash.cut = heavy ? 0 : p.combo
           if (heavy || counter || p.combo === 3) this.fx('bladeWave', p, p.facing, heavy ? 35 : 193, 1.8, 28, p.id)
         }
+        let interrupted = false
         for (const e of living(s)) {
-          if (
-            distance(p, e) <= (heavy ? 2.7 : 2.18) &&
-            Math.abs(wrap(direction(p, e) - p.facing)) < (counter ? Math.PI : heavy ? 2.05 : 1.65)
-          )
-            this.hurt(e, heavy ? 34 : counter ? 28 : p.combo === 3 ? 24 : 15, heavy ? 46 : counter ? 28 : 12, p, heavy)
+          if (distance(p, e) > (heavy ? 2.7 : 2.18) ||
+              Math.abs(wrap(direction(p, e) - p.facing)) >= (counter ? Math.PI : heavy ? 2.05 : 1.65)) continue
+          const interrupt = this.v10Combat && (heavy || counter || p.combo === 3) &&
+            (e.mode === 'windup' || e.mode === 'cast') && e.duration > 0 && e.age >= Math.floor(e.duration * 0.45)
+          const damage = heavy ? 34 : counter ? 28 : p.combo === 3 ? 24 : 15
+          const posture = heavy ? 46 : counter ? 28 : 12
+          const landed = this.hurt(e, damage, posture, p, heavy, interrupt ? 'interrupt' : 'normal')
+          if (landed && interrupt && e.mode !== 'awaken') interrupted = true
         }
-        s.orbs = s.orbs.filter((o) => {
+        if (!this.v10Combat) s.orbs = s.orbs.filter((o) => {
           if (distance(p, o) < 2.65) {
             this.fx('hit', o, p.facing, 198, 1, 18)
             s.energy = Math.min(100, s.energy + 8)
@@ -1227,6 +1277,7 @@ export class Combat {
           return true
         })
         if (!heavy && p.combo === 3) this.trigger('combo_finisher')
+        if (interrupted) this.notice('截脉　·　破招')
       }
     } else if (p.mode === 'dodge') {
       const speed = p.age < 10 ? 0.257 : 0.103
@@ -1268,19 +1319,23 @@ export class Combat {
       this.brotherTurn(e, mult, angle, d)
       return
     }
-    if (s.ruleset === '2.0' && d > 10.75 && s.stage < 3) return
-    if (e.kind === 'caster' && e.mode !== 'stun') {
+    if (s.ruleset === '2.0' && d > 10.75 && s.stage < 3 && !(this.v10Combat && e.mode === 'cast')) return
+    const gateCaster = this.v10Combat && s.stage === 1 && e.kind === 'sentinel' && e.tactic === 1
+    if ((e.kind === 'caster' && e.mode !== 'stun') ||
+        (gateCaster && (e.mode === 'cast' || (e.mode === 'idle' && e.cooldown <= 0 && d > 4.1 && d < 10.2)))) {
       e.facing += wrap(angle - e.facing) * 0.14
       if (e.mode === 'cast') {
         if (!e.swingHit && e.age >= 32) {
           e.swingHit = true
-          for (const offset of [-0.16, 0, 0.16])
+          const angles = gateCaster ? [0] : this.v10Combat ? [-0.075, 0.075] : [-0.16, 0, 0.16]
+          const speed = this.v10Combat ? 0.118 : 0.105
+          for (const offset of angles)
             s.orbs.push({
               id: ++s.serial,
               x: e.x,
               z: e.z,
-              dx: Math.sin(e.facing + offset) * 0.105,
-              dz: Math.cos(e.facing + offset) * 0.105,
+              dx: Math.sin(e.facing + offset) * speed,
+              dz: Math.cos(e.facing + offset) * speed,
               age: 0,
               owner: e.id
             })
@@ -1291,7 +1346,11 @@ export class Combat {
           e.cooldown = 100
         }
       } else if (e.cooldown <= 0 && d < 12) {
-        action(e, 'cast', 53)
+        action(e, 'cast', this.v10Combat ? 44 : 53)
+        if (this.v10Combat) {
+          this.fx('orbCast', e, angle, 274, 1, 32, e.id)
+          if (s.token === e.id) s.token = ''
+        }
       } else if (d > 8 || d < 3.6) {
         const k = d > 8 ? 0.043 : -0.032
         this.move(e, Math.sin(angle) * k, Math.cos(angle) * k)
@@ -1608,6 +1667,59 @@ export class Combat {
     action(e, 'rushAim', s.bossRush === 1 ? 37 : 23)
     this.fx('rushTell', e, e.facing, 18, 4.4, e.duration, e.id)
   }
+  private advanceOrb(o: Orb, mult: number) {
+    const s = this.state, p = s.player, v10 = this.v10Combat
+    o.x += o.dx * mult
+    o.z += o.dz * mult
+    o.age++
+    if (v10 && o.owner === p.id) {
+      const foe = s.enemies.find(e => e.hp > 0 && distance(e, o) < e.radius + 0.58)
+      if (foe && s.phase === 'battle') {
+        this.hurt(foe, 38, 46, p, true, 'deflect')
+        this.fx('parry', foe, Math.atan2(o.dx, o.dz), 42, 1.65, 24, foe.id)
+        return false
+      }
+      return o.age < 220
+    }
+    const gap = distance(p, o)
+    if (v10 && (ordinary(p.mode) || p.mode === 'counter') && Math.abs(p.age - strikeBeat(p).impact) <= 3 &&
+        gap < 2.75 && Math.abs(wrap(direction(p, o) - p.facing)) < 1.55) {
+      this.fx('hit', o, p.facing, 198, 1.25, 18)
+      s.energy = Math.min(100, s.energy + 10)
+      return false
+    }
+    if (gap < (v10 ? p.radius + 0.68 : 0.58)) {
+      const source = s.enemies.find(e => e.id === o.owner)
+      if (v10 && s.phase === 'battle' && p.mode === 'guard') {
+        if (p.parryWindow < 16) {
+          const target = source && source.hp > 0 ? source : living(s).sort((a, b) => distance(o, a) - distance(o, b))[0]
+          const angle = target ? direction(o, target) : Math.atan2(-o.dx, -o.dz)
+          const speed = Math.hypot(o.dx, o.dz) * 1.85
+          o.owner = p.id
+          o.age = 0
+          o.dx = Math.sin(angle) * speed
+          o.dz = Math.cos(angle) * speed
+          s.energy = Math.min(100, s.energy + 16)
+          s.stats.parrySuccessCount++
+          p.stop = Math.max(p.stop, 3 * DT)
+          p.freezeFrame = s.frame
+          this.fx('parry', o, p.facing, 45, 1.5, 22, p.id)
+          this.highlight('parry', p)
+          this.notice('剑反　·　破法')
+          return true
+        }
+        if (Math.abs(wrap(direction(p, o) - p.facing)) < Math.PI / 2) {
+          p.posture = Math.max(0, p.posture - 14)
+          this.fx('block', o, p.facing, 205, 1, 18, p.id)
+          return false
+        }
+      }
+      if (source && s.phase === 'battle') this.takeHit(source, 7, 19, !v10)
+      this.fx('orbCast', o, 0, 266, 0.65, 14)
+      return false
+    }
+    return o.age < 220
+  }
   private separate() {
     const s = this.state,
       actors = [s.player, ...living(s)]
@@ -1777,11 +1889,15 @@ export class Combat {
     s.arenaLimit =
       s.stage === 2 && s.ai.law.arenaShrinkLightning ? Math.max(5.45, 9.6 - s.stageTick * 0.0018) : 20
     this.constrain(s.player)
-    for (const e of s.enemies) e.parryWindow = Math.max(0, e.parryWindow - 1)
+    if (!this.v10Combat) for (const e of s.enemies) e.parryWindow = Math.max(0, e.parryWindow - 1)
     if (this.modern() && s.stage === 3 && s.enemies[0]?.mode === 'awaken') {
       s.player.age++
       s.player.stop = Math.max(0, s.player.stop - DT)
     } else this.playerTurn(i)
+    // Every new opening offers 58 subsequent input ticks, including the last tick of the window.
+    if (this.v10Combat) for (const e of s.enemies) {
+      if (e.parryWindow > 0 && e.executionOpenedFrame !== s.frame) e.parryWindow--
+    }
     if (s.ruleset === '2.0') {
       for (const d of s.drops) {
         d.age++
@@ -1832,18 +1948,7 @@ export class Combat {
     for (const e of s.enemies) {
       if (s.phase === 'battle') this.enemyTurn(e, (e.frostUntil ?? 0) > s.frame ? mult * 0.72 : mult)
     }
-    s.orbs = s.orbs.filter((o) => {
-      o.x += o.dx * mult
-      o.z += o.dz * mult
-      o.age++
-      if (distance(o, s.player) < 0.58) {
-        const source = s.enemies.find((e) => e.id === o.owner)
-        if (source && s.phase === 'battle') this.takeHit(source, 7)
-        this.fx('orbCast', o, 0, 266, 0.65, 14)
-        return false
-      }
-      return o.age < 220
-    })
+    s.orbs = s.orbs.filter(o => this.advanceOrb(o, mult))
     for (const e of s.effects)
       if (e.hits && e.type === 'wave_triple') {
         const co = Math.cos(e.angle), si = Math.sin(e.angle), u = e.age / e.life

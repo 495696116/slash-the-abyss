@@ -72,6 +72,8 @@ export interface Actor extends Point {
   recoil?: { angle: number; remaining: number }
   freezeFrame?: number
   struckFrame?: number
+  counterHitFrame?: number
+  executionOpenedFrame?: number
   frostUntil?: number
   swingHit: boolean
   follow: boolean
