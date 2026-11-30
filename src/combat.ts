@@ -10,7 +10,7 @@ import {
   masterTerrace
 } from './route'
 import { strikeBeat, strikes } from './beats'
-import { blankStats, localJudge } from '../shared/rules.mjs'
+import { blankStats, localJudge, localSoul } from '../shared/rules.mjs'
 import { constrain, pillars, playerRadius, type Point } from './arena'
 import {
   copy,
@@ -97,14 +97,33 @@ function action(a: Actor, mode: Mode, duration = 0) {
   a.age = 0
   a.swingHit = false
 }
-function fresh(seed: number, stage: Stage, phase: World['phase']): World {
+function starterSoul(): Soul {
+  return {
+    ...localSoul('沧溟三叠寒芒刀气'),
+    name: '沧溟·三叠寒芒', shape: 'wave_triple', school: 'wave_triple', trigger: 'combo_finisher',
+    hue: 196, secondaryHue: 42, radius: 5.8, knockback: 1.45, pull: 0,
+    inscription: '先师亲授破雾首式，Q键疾发或三连终式觉醒。'
+  }
+}
+function trialThunder(): Soul {
+  return { ...localSoul('弹反时释放九霄紫电连环雷霆'), name: '九霄·紫电连环' }
+}
+function fresh(seed: number, stage: Stage, phase: World['phase'], snapshot?: Partial<World>): World {
   const master = actor('master', 'master', centerX(-46), -46)
+  const ruleset = snapshot?.ruleset ?? '2.0', chapterRevision = snapshot?.chapterRevision ?? 3
+  const titleTrial = stage === 3 && snapshot?.freeTrial && snapshot.frame === undefined &&
+    ruleset === '2.0' && chapterRevision >= 3
+  // Seed new runs before the title snapshot is recorded. Restored empty slots stay empty on Start.
+  let souls: Soul[] = []
+  if (!snapshot && stage === 1) souls = [starterSoul()]
+  if (titleTrial && snapshot.souls === undefined) souls = [starterSoul(), trialThunder()]
   master.y = 0.633
   return {
-    ruleset: '2.0',
+    ruleset,
     impactRevision: 1,
-    duelRevision: 7,
-    chapterRevision: 3,
+    // Unversioned fixtures keep the pre-starter combat timing. The title trial supplies a fresh loadout.
+    duelRevision: snapshot?.duelRevision ?? (!snapshot || titleTrial ? 8 : 7),
+    chapterRevision,
     seed,
     rng: seed || 1,
     frame: 0,
@@ -127,7 +146,7 @@ function fresh(seed: number, stage: Stage, phase: World['phase']): World {
     ai: localJudge({}),
     lastVerdict: null,
     pendingSoul: null,
-    souls: [],
+    souls,
     effects: [],
     drops: [],
     flasks: 1,
@@ -166,10 +185,8 @@ export class Combat {
   reset(opts: { seed?: number; stage?: Stage; initialState?: Partial<World> } = {}) {
     const seed = opts.seed ?? 7319,
       stage = opts.stage ?? opts.initialState?.stage ?? 1
-    this.state = fresh(seed, stage, opts.initialState?.phase ?? 'battle')
+    this.state = fresh(seed, stage, opts.initialState?.phase ?? 'battle', opts.initialState)
     this.state.ai.mind = { concern: 85, approval: 12, memory: [], flaw: 'untested' }
-    this.state.ruleset = opts.initialState?.ruleset ?? '2.0'
-    this.state.chapterRevision = opts.initialState?.chapterRevision ?? 3
     this.begin(stage, false)
     if (stage === 3) this.state.bossEntered = true
     if (opts.initialState) {
@@ -282,7 +299,8 @@ export class Combat {
     s.token = ''
     s.bullet = 0
     s.energy = mountain && continueWalk ? energy : 85
-    s.soulCooldowns = mountain ? [0, 0, 0] : [0, 0]
+    // Q, F and V keep their HUD indices. The final two timers belong to automatic Q/F triggers.
+    s.soulCooldowns = this.v9Combat ? [0, 0, 0, 0, 0] : mountain ? [0, 0, 0] : [0, 0]
     s.buffer = ''
     s.bufferTime = 0
     delete s.bufferAim
@@ -374,6 +392,9 @@ export class Combat {
   private get responsive() {
     return this.modern() && (this.state.duelRevision ?? 0) >= 7
   }
+  private get v9Combat() {
+    return this.responsive && (this.state.duelRevision ?? 0) >= 8 && (this.state.chapterRevision ?? 0) >= 3
+  }
   private clearStrikes() {
     const s = this.state
     if (ordinary(s.buffer)) {
@@ -389,6 +410,8 @@ export class Combat {
     }
   }
   private canRoll(p: Actor) {
+    // The last eight frames of the judgment stance are follow-through. An early roll still exits at tick 12.
+    if (this.v9Combat && p.mode === 'cast' && p.duration === 20 && p.age >= 12) return true
     return p.mode !== 'execute' && (!this.localHits || (p.mode !== 'stun' && p.mode !== 'cast'))
   }
   private stopOnHit(victim: Actor, attacker: Actor, heavy: boolean) {
@@ -835,9 +858,16 @@ export class Combat {
       p = s.player,
       soul = s.souls[slot]
     const cost = manual ? 18 : 10
-    if (!soul || s.soulCooldowns[slot] > 0 || (s.energy < cost && !(manual && this.responsive))) return
+    const independent = this.v9Combat
+    const timer = !manual && independent ? slot + 3 : slot
+    if (!soul || s.soulCooldowns[timer] > 0 || (s.energy < cost && !(manual && this.responsive))) return
     s.energy = Math.max(0, s.energy - cost)
-    s.soulCooldowns[slot] = s.ruleset === '1.0' ? (manual ? 100 : 128) : manual ? 265 : 225
+    if (independent) {
+      while (s.soulCooldowns.length < timer) s.soulCooldowns.push(0)
+      s.soulCooldowns[timer] = manual ? 210 : 185
+    } else {
+      s.soulCooldowns[timer] = s.ruleset === '1.0' ? (manual ? 100 : 128) : manual ? 265 : 225
+    }
     const origin = { x: p.x, z: p.z },
       foes = living(s),
       front = this.target({})
@@ -930,7 +960,10 @@ export class Combat {
     const canUseItem = !this.localHits || (this.canRoll(p) && p.mode !== 'dodge' &&
       !(p.cooldown <= 0 && (input.dodge || s.buffer === 'dodge' || s.inputQueue?.some(a => a.key === 'dodge'))))
     if (canUseItem && s.ruleset === '2.0' && input.ult && s.energy >= 80 && s.soulCooldowns[2] === 0) {
-      if (this.localHits) action(p, 'cast', 12)
+      if (this.v9Combat) {
+        action(p, 'cast', 20)
+        s.bullet = Math.max(s.bullet, 16)
+      } else if (this.localHits) action(p, 'cast', 12)
       s.energy -= 80
       s.soulCooldowns[2] = 520
       const foe = this.target(input, 6),
@@ -1611,6 +1644,10 @@ export class Combat {
     }
     if (i.command === 'trial' && s.phase === 'victory') {
       s.freeTrial = true
+      if (s.ruleset === '2.0' && (s.chapterRevision ?? 0) >= 3 && s.souls.length < 2) {
+        s.souls[0] ??= starterSoul()
+        s.souls[1] ??= trialThunder()
+      }
       this.begin(3, true)
       return
     }
@@ -1639,6 +1676,7 @@ export class Combat {
           d.age++
           if (d.age === 37)
             this.fx('lootLanded', { x: d.x + d.dx, z: d.z + d.dz }, 0, d.item === 'L01' ? 150 : 43, 1.3, 31)
+          if (this.v9Combat && s.chapterRevision === 3 && s.sceneTick >= 118) d.flight = s.sceneTick - 118
         }
       }
       for (const e of s.enemies)
@@ -1651,6 +1689,8 @@ export class Combat {
           if (d.item === 'L01') s.flasks++
           else s.gems++
           s.pickupSerial++
+          if (this.v9Combat) this.fx('pickup', s.player, 0, d.item === 'L01' ? 150 : 43, 1, 18, '',
+            { x: d.x + d.dx, z: d.z + d.dz })
         }
         s.drops = []
         s.history[1] = copy(s.stats)
@@ -1755,7 +1795,7 @@ export class Combat {
             s.energy = Math.min(100, s.energy + 25)
           }
           s.pickupSerial++
-          this.fx('pickup', s.player, 0, d.item === 'L01' ? 150 : 43, 1, 18)
+          this.fx('pickup', s.player, 0, d.item === 'L01' ? 150 : 43, 1, 18, '', this.v9Combat ? land : undefined)
           this.notice(d.item === 'L01' ? '灵丹入囊　·　饮药 +1' : '赤金魂玉　·　刀势增强')
         }
       }
@@ -1825,7 +1865,8 @@ export class Combat {
           this.hurt(foe, 35, 36, s.player, true)
         this.fx('earthStrike', e, e.angle, e.hue, 1, 10)
       } else if (this.duel && e.type === 'sword_judgment' && e.age === 38) {
-        this.fx('earthStrike', e, e.angle, e.hue, 1, 10)
+        const strike = this.fx('earthStrike', e, e.angle, e.hue, 1, 10)
+        if (this.v9Combat) strike.source = e.type
         for (const foe of s.enemies)
           if (foe.hp > 0 && foe.mode !== 'cover' && foe.mode !== 'awaken' && distance(foe, e) <= e.size)
             foe.recoil = { angle: direction(e, foe), remaining: foe.kind === 'master' ? .24 : .79 }

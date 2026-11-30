@@ -11,10 +11,11 @@ import { Terrain, FrostGrass, skyAndRanges, terrainY } from './terrain'
 import { Weather } from './weather'
 import { gateX, gateZ } from './abyss-gate'
 import { Rift } from './rift'
-import { direction, type World, type Actor, type Kind } from './types'
+import { direction, type World, type Actor, type Effect, type Kind } from './types'
 
 const v = (x = 0, y = 0, z = 0) => new T.Vector3(x, y, z)
 const clamp = T.MathUtils.clamp
+const soulShapes = new Set(['wave_triple', 'meteor_cleave', 'frost_nova', 'thunder_chain', 'vortex_pull', 'phantom_clone'])
 const smooth = (n: number) => {
   const k = clamp(n, 0, 1)
   return k * k * (3 - 2 * k)
@@ -46,6 +47,7 @@ export class View {
   private film = new Film()
   private moon = new T.DirectionalLight(0xa5c4f7, 1.55)
   private lanternKey = new T.PointLight(0xffa25d, 0, 5.5, 2)
+  private judgmentLight = new T.PointLight(0xffbb69, 0, 11, 2)
   private figures = new Map<string, Figure>()
   private parked = new Map<string, Figure[]>()
   private staff = new T.Group()
@@ -66,6 +68,8 @@ export class View {
   private yaw = 0
   private highlight = 0
   private speedFov = 0
+  private spellFov = 0
+  private spellShake = v()
   private readonly boom = v()
   private readonly safeEye = v()
   private readonly lockMark = new T.Sprite(new T.SpriteMaterial({ transparent: true, depthWrite: false, toneMapped: false }))
@@ -102,7 +106,7 @@ export class View {
     Object.assign(sh, { left: -16, right: 16, top: 16, bottom: -16, near: 1, far: 72 })
     this.moon.shadow.bias = -0.00048
     this.moon.shadow.normalBias = 0.035
-    this.scene.add(this.moon, this.moon.target, this.lanternKey)
+    this.scene.add(this.moon, this.moon.target, this.lanternKey, this.judgmentLight)
     const mark = document.createElement('canvas')
     mark.width = mark.height = 64
     const pen = mark.getContext('2d')!
@@ -203,6 +207,7 @@ export class View {
   }
   cameraEvidence() {
     return { fov: this.camera.fov, yaw: this.yaw, lockVisible: this.lockMark.visible, highlight: this.highlight,
+      spellFov: this.spellFov, spellShake: this.spellShake.toArray(), judgmentLight: this.judgmentLight.intensity,
       focusDistance: this.at.distanceTo(this.chest), eye: this.camera.position.toArray(), handoff: this.handoff,
       geometries: this.renderer.info.memory.geometries, textures: this.renderer.info.memory.textures,
       programs: this.renderer.info.programs?.length, arts: this.effects.arts.evidence() }
@@ -266,6 +271,42 @@ export class View {
     eye.set(p.x + reach * si + .42 * co, py + eyeHeight + breathe, p.z + reach * co - .42 * si)
     this.speedFov = T.MathUtils.damp(this.speedFov, p.stride > 0.078 || p.mode === 'counter' ? 3.5 : 0, 5.5, dt)
     return (portrait ? 54 : 60 - 7 * near) + this.speedFov
+  }
+  private spellCamera(s: World, at: T.Vector3, combatView: boolean) {
+    let judgment: Effect | undefined, soul: Effect | undefined
+    for (const e of s.effects) {
+      if (e.owner !== s.player.id) continue
+      if (e.type === 'sword_judgment' && e.age < 54) judgment = e
+      else if (e.age < 14 && soulShapes.has(e.type)) soul = e
+    }
+    this.spellShake.set(0, 0, 0)
+    this.judgmentLight.intensity = 0
+    let lens = 0
+    if (judgment) {
+      const { x, z, age } = judgment
+      const charge = smooth(age / 11) * (1 - smooth((age - 11) / 9))
+      const flash = smooth((age - 11) / 5) * (1 - smooth((age - 16) / 38))
+      this.judgmentLight.position.set(x, groundY(x, z) + 2.2, z)
+      this.judgmentLight.intensity = 5 * charge + 34 * flash * flash
+      if (combatView) {
+        at.x += (x - at.x) * .095 * charge
+        at.z += (z - at.z) * .095 * charge
+        // The low kick carries the weight. A shorter, higher vibration dies out behind it.
+        const hit = Math.max(0, age - 13)
+        const damp = smooth((age - 12) / 2) * Math.exp(-hit / 9) * (1 - smooth((age - 27) / 6))
+        this.spellShake.set(.029 * Math.sin(hit * .91), .091 * Math.cos(hit * .64) +
+          .033 * Math.cos(hit * 1.76) * Math.exp(-hit / 6), .018 * Math.sin(hit * .67)).multiplyScalar(damp)
+        lens = 1.8 * charge
+      }
+    }
+    if (soul && combatView) {
+      const age = soul.age, kick = .35 * Math.exp(-age / 4.7) * (1 - smooth((age - 8) / 6))
+      this.spellShake.x += .029 * Math.sin(age * .94) * kick
+      this.spellShake.y += .103 * Math.cos(age * .88) * kick
+      this.spellShake.z += .017 * Math.cos(age) * kick
+      lens = Math.max(lens, .43 * (1 - smooth(age / 14)))
+    }
+    return lens
   }
   private positionCamera(s: World, t: number, snap: boolean, dt: number) {
     const p = s.player,
@@ -406,12 +447,18 @@ export class View {
         fov = 46
       }
     } else if (mode === 'loot') {
-      const d = s.drops.find((d) => d.flight < 0) || s.drops[0],
-        x = d ? d.x + d.dx : p.x,
-        z = d ? d.z + d.dz : p.z
-      at = v(x, groundY(x, z) + 0.78, z)
-      eye = at.clone().add(v(1.39, 0.27, 2.12))
-      fov = 40
+      const flight = s.drops.find(d => d.flight >= 0)
+      const receipt = !flight ? s.effects.find(e => e.type === 'pickup' && e.x2 !== undefined) : undefined
+      const d = flight || s.drops.find(d => d.item === 'L02') || s.drops[0]
+      const x = receipt?.x2 ?? (d ? d.x + d.dx : p.x), z = receipt?.z2 ?? (d ? d.z + d.dz : p.z)
+      const rare = receipt ? receipt.hue === 43 : d?.item === 'L02'
+      at = v(x, groundY(x, z) + (rare ? 2.42 : 1.29), z)
+      if (flight || receipt) {
+        at.y = groundY(x, z) + 1.45
+        at.lerp(this.chest, .56)
+        eye = at.clone().add(v(3.25, 1.01, 3.08))
+      } else eye = at.clone().add(v(3.02, 1.48, 6.73))
+      fov = 46
     } else if (mode === 'spell') {
       const event = [...s.effects]
         .reverse()
@@ -545,6 +592,7 @@ export class View {
       at.x += (cue.x - at.x) * 0.18 * k
       at.z += (cue.z - at.z) * 0.18 * k
     }
+    const lens = this.spellCamera(s, at, mode === 'play' || mode === 'combat' || mode === 'spell')
     const enteringPlay = mode === 'play' && !!this.lastCamera && this.lastCamera !== mode
     if (enteringPlay) this.handoff = 0
     const returning = mode === 'play' && this.handoff < 0.45
@@ -573,6 +621,7 @@ export class View {
       const kick = Math.exp(-b.age / 8) * .16 + Math.exp(-Math.abs(b.age - 31) / 5) * .085
       this.cameraShake.set(Math.sin(b.age * 1.7) * kick, Math.cos(b.age * 1.4) * kick * .72, 0)
     }
+    this.cameraShake.add(this.spellShake)
     this.at.lerp(at, blend)
     if (mode === 'play') {
       this.leash(this.at)
@@ -585,7 +634,9 @@ export class View {
     this.camera.position.add(this.cameraPush).add(this.cameraShake)
     const eyePos = this.camera.position
     eyePos.y = Math.max(eyePos.y, cameraFloor(eyePos.x, eyePos.z))
-    this.camera.fov = T.MathUtils.lerp(this.camera.fov, fov, blend)
+    // Remove the previous optical impulse before following the base lens, even on a repeated replay frame.
+    this.camera.fov = T.MathUtils.lerp(this.camera.fov + this.spellFov, fov, blend) - lens
+    this.spellFov = lens
     this.camera.updateProjectionMatrix()
     this.camera.lookAt(this.at)
     if (returning) {
@@ -756,7 +807,6 @@ export class View {
     this.grass.update(t)
     this.weather.update(t, this.camera, title, s.stage === 3 && !ending)
     this.scenery.update(s, t, this.camera, this.chest, dt)
-    this.effects.bagAnchor(document.querySelector('.flask-slot'))
     this.effects.update(s, t, this.camera, this.figures)
     const flame = s.stage === 3 && s.bossPhase === 2 && !ending
     const blade = flame ? s.master : p
