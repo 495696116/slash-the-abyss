@@ -28,7 +28,7 @@ Ten years ago, your master lost a leg defending this gate. Now you want to leave
 <td valign="top">
 <p><strong>A blade with weight</strong><br>A 24-joint rig carries the saber through a sprint. Draw on frame zero, resheathe over the shoulder after 2.2 s of slow movement, or lean 31° into a mist step.</p>
 <p><strong>An opponent who knows you</strong><br>The Master counters old habits. You write your own sword arts. On the bridge, parry one brother and the other breaks formation to cover him.</p>
-<p><strong>A readable battlefield</strong><br>The overhead camera frames eight falling swords, six shader-driven blade arts and snow on wet stone. Pine boughs fade when they hide your fighter.</p>
+<p><strong>A readable battlefield</strong><br>The overhead camera frames sixteen comet-trailing celestial swords, counter-rotating Bagua star rings, six shader-driven blade arts and snow on wet stone. Pine boughs fade when they hide your fighter.</p>
 <p><strong>Four films with a score</strong><br>Four 2.35:1 films carry synchronized voices and foley. In combat, the Chinese orchestral score dips under dialogue.</p>
 </td>
 </tr>
@@ -38,16 +38,18 @@ Ten years ago, your master lost a leg defending this gate. Now you want to leave
 <tr>
 <td width="33%" align="center"><a href="docs/media/showcase-sheathe-sprint.jpg"><img src="docs/media/showcase-sheathe-sprint.jpg" alt="Banking into a sprint with the sword on the back, then reaching over the shoulder to sheath it." width="100%"></a></td>
 <td width="33%" align="center"><a href="docs/media/showcase-mist-dash.jpg"><img src="docs/media/showcase-mist-dash.jpg" alt="Three sampled frames of a mist step. The enemy cuts through the last pose." width="100%"></a></td>
-<td width="33%" align="center"><a href="docs/media/showcase-evolution.jpg"><img src="docs/media/showcase-evolution.jpg" alt="Four gameplay views from the lava prototype, the snow road, a rescue at the bridge and the brothers yielding." width="100%"></a></td>
+<td width="33%" align="center"><a href="docs/media/showcase-ult-swords.jpg"><img src="docs/media/showcase-ult-swords.jpg" alt="Sixteen bronze-gold swords streak diagonally with comet tails into a glowing double-octagram Bagua formation." width="100%"></a></td>
 </tr>
 <tr>
 <td align="center"><strong>The run and the return</strong></td>
 <td align="center"><strong>A blade through the afterimage</strong></td>
-<td align="center"><strong>Four passes on one mountain</strong></td>
+<td align="center"><strong>Sixteen celestial swords</strong></td>
 </tr>
 </table>
 
 The first prototype fit on a stone disc. We stretched it into a mountain road and gave players lanterns to steer by. The third pass paired a brother who holds the center with one who flanks. The fourth was about what happens after the fight. Each man takes a knee, rests his weight on his blade and leaves the middle of the bridge open.
+
+<p align="center"><a href="docs/media/showcase-evolution.jpg"><img src="docs/media/showcase-evolution.jpg" alt="Four gameplay views from the lava prototype, the snow road, a rescue at the bridge and the brothers yielding." width="760"></a></p>
 
 ## Two decisions you can test in your next fight
 

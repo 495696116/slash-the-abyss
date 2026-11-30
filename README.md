@@ -28,7 +28,7 @@
 <td valign="top">
 <p><strong>背刀疾跑，踏雾瞬步</strong><br>24 骨骼的四元数阻尼让斜背长刀随步起伏。按下攻击当帧居合，慢行停刀 2.2 秒后越肩归背。瞬步时前压约 31°，刃下留一道寒雾定影。</p>
 <p><strong>师父记招，师兄护短</strong><br>师父跨劫观招变阵，你可以用一句话铸刀魂。断桥上弹开陆惊鸿，沈重山若在七米之内，会立刻离开自己的位置来救人。</p>
-<p><strong>八卦镇魂天剑阵</strong><br>高斜俯镜头下，八柄镇魂天剑落向青石。GPU 着色器绘出六类刀魂，寒松挡住人物时枝叶变淡，风雪掠过石面的湿光。</p>
+<p><strong>八卦镇魂天剑阵</strong><br>高斜俯镜头下，十六柄镇魂天剑拖着彗星尾焰斜贯青石，中心冲天光柱与双八芒星罗盘交错旋转。GPU 着色器绘出六类刀魂，寒松挡住人物时枝叶变淡。</p>
 <p><strong>四幕有声宽银幕</strong><br>2.35:1 过场沿镜头时间轴同步对白、拟音和字幕。进战后，国风交响随对手换曲，人物开口时配乐让出人声。</p>
 </td>
 </tr>
@@ -38,16 +38,18 @@
 <tr>
 <td width="33%" align="center"><a href="docs/media/showcase-sheathe-sprint.jpg"><img src="docs/media/showcase-sheathe-sprint.jpg" alt="背刀疾跑侧倾，随后右手越肩将刀交回背后。" width="100%"></a></td>
 <td width="33%" align="center"><a href="docs/media/showcase-mist-dash.jpg"><img src="docs/media/showcase-mist-dash.jpg" alt="三个实机时刻。铜傀一刀斩过，弟子已踏雾移开。" width="100%"></a></td>
-<td width="33%" align="center"><a href="docs/media/showcase-evolution.jpg"><img src="docs/media/showcase-evolution.jpg" alt="熔岩圆台、风雪古道、断桥援护与双师兄让桥，四幅实机画面。" width="100%"></a></td>
+<td width="33%" align="center"><a href="docs/media/showcase-ult-swords.jpg"><img src="docs/media/showcase-ult-swords.jpg" alt="镇渊殿前，双八芒星八卦金阵展开，冲天剑柱立在阵眼，十六柄青铜天剑拖着赤金彗星尾焰斜贯大地。" width="100%"></a></td>
 </tr>
 <tr>
 <td align="center"><strong>背刀疾跑与越肩归背</strong></td>
 <td align="center"><strong>踏雾留影极限闪避</strong></td>
-<td align="center"><strong>从圆台到断刃关的四轮进化</strong></td>
+<td align="center"><strong>十六天剑 · 八卦镇魂刀阵</strong></td>
 </tr>
 </table>
 
 最早的圆台只够试刀。第二轮把路拉成山道，玩家能靠灯火认路。第三轮让两位师兄一人压正面、一人绕侧翼。第四轮专门留了几秒，让两位师兄在落败后各自拄刀屈膝，把桥中央让给你。
+
+<p align="center"><a href="docs/media/showcase-evolution.jpg"><img src="docs/media/showcase-evolution.jpg" alt="熔岩圆台、风雪古道、断桥援护与双师兄让桥，四幅实机画面。" width="760"></a></p>
 
 ## 两个能在下一场验证的 AI 决定
 

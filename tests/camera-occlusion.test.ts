@@ -279,7 +279,7 @@ test('nine adjacent-target clicks retain their ground point through both attack 
         const g = window.__ZHANYUAN_DEBUG__, s = g.reset({ stage: 1 })
         const enemies = s.enemies.slice(0, 2).map((e, i) => ({ ...e, x: i ? b : a, z,
           mode: 'stun' as const, duration: 9000, hp: 1000, maxHp: 1000 }))
-        const player = { ...s.player, x: 3, z: 37, mode, combo: 1, facing: Math.atan2(a - 3, z - 37),
+        const player = { ...s.player, x: 3, z: 37, mode, age: { idle: 0, light: 16, heavy: 31 }[mode], combo: 1, facing: Math.atan2(a - 3, z - 37),
           duration: { idle: 0, light: 27, heavy: 53 }[mode], lockedTarget: mode === 'idle' ? undefined : enemies[0].id }
         g.reset({ initialState: { enemies, player, token: enemies[0].id } })
         g.renderFrame()

@@ -620,7 +620,7 @@ export class UI {
         b.classList.toggle('array-ready', arrayReady)
         b.querySelector<HTMLElement>('.ult-call')!.hidden = !arrayReady
       }
-      b.style.setProperty('--cool', locked ? '100%' : Math.min(100, cooldown / (ultimate ? 520 : 265) * 100) + '%')
+      b.style.setProperty('--cool', locked ? '100%' : Math.min(100, cooldown / (ultimate ? 520 : 210) * 100) + '%')
       b.style.setProperty('--charge', locked ? '0%' : Math.min(100, s.energy / (ultimate ? 80 : 18) * 100) + '%')
       const timer = b.querySelector<HTMLElement>('.slot-time')!
       timer.hidden = locked || cooldown <= 0

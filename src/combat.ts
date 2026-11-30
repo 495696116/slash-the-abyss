@@ -1004,7 +1004,7 @@ export class Combat {
         if (!pressed || (urgent && key !== urgent && !(urgent === 'dodge' && key === 'counter'))) continue
         if (this.responsive && ordinary(key)) {
           const swinging = ordinary(p.mode)
-          if (swinging && p.age < Math.min(p.duration - 4,
+          if (swinging && p.stop <= 0 && p.age < Math.min(p.duration - 4,
             Math.max(strikeBeat(p).impact + 1, Math.floor(p.duration * .56)))) continue
           const replaced = ordinary(s.buffer) || queue.some(e => ordinary(e.key))
           this.clearStrikes()
