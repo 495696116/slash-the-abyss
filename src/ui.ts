@@ -30,7 +30,27 @@ const triggerNames: Record<string, string> = {
   on_parry: '弹反时觉醒',
   combo_finisher: '三连终式觉醒'
 }
-const presets = ['三道绯红次元剑气波', '闪避原地留雷电爆炸残影', '把周围怪物吸过来的黑洞重劈']
+const presets = [
+  { name: '绯红三叠破空浪', intent: '三道绯红次元剑气波', cue: '向前斩出绯红三叠浪' },
+  { name: '踏影留雷分身斩', intent: '闪避原地留雷电爆炸残影', cue: '闪避后留下雷影' },
+  { name: '幽冥黑洞聚群魔', intent: '把周围怪物吸过来的黑洞重劈', cue: '向刀心牵引群敌' },
+  { name: '九天玄冰锁敌喉', intent: '冰封四周群敌的极寒冰棱剑阵', cue: '霜阵禁足' },
+  { name: '大漠天星碎重盾', intent: '从天而降砸碎护盾的陨火巨剑', cue: '落刃震退重盾' }
+]
+const watchCounters = ['parrySuccessCount', 'dodgeLeft', 'dodgeRight', 'backHits', 'greedyHitTaken'] as const
+type WatchStats = Pick<World['stats'], typeof watchCounters[number]>
+const whisperDuration = 2600
+const whisperInterval = 4200
+
+function observedMove(previous: WatchStats, stats: WatchStats) {
+  if (stats.parrySuccessCount > previous.parrySuccessCount) return '听刃辨势，已记下你架刀火候'
+  const { dodgeLeft, dodgeRight } = stats
+  if (dodgeLeft > previous.dodgeLeft && dodgeLeft >= 2 && dodgeLeft > dodgeRight) return '察你惯向左侧踏隙，殿前将截你左路'
+  if (dodgeRight > previous.dodgeRight && dodgeRight >= 2 && dodgeRight > dodgeLeft) return '察你惯向右侧踏隙，殿前将截你右路'
+  if (stats.backHits > previous.backHits) return '身法绕后取隙，暗记你滑步刀路'
+  if (stats.greedyHitTaken > previous.greedyHitTaken) return '见你贪刀忘守，护犊执念微增'
+  return ''
+}
 const notices: Record<string, string> = {
   '正面封锁　·　弹反或绕背': '正面有盾，可弹反或绕背',
   '师父横刀　·　收势再攻': '师父已架刀',
@@ -69,6 +89,24 @@ function shortInscription(name: string) {
   const letters = [...name].filter((c) => /[\p{L}\p{N}]/u.test(c))
   return letters.length <= 4 ? letters.join('') : [...letters.slice(0, 2), ...letters.slice(-2)].join('')
 }
+const safeHue = (hue: number) => Number.isFinite(hue) ? hue : 42
+const measure = (value: number) => Number.isFinite(value) ? value.toFixed(1) : '—'
+function soulMint(soul: Soul, slot: string) {
+  const primary = safeHue(soul.hue), secondary = safeHue(soul.secondaryHue)
+  const source = soul.provider === 'modelscope-qwen' ? 'Qwen3-32B 实时编译' : '本地语义引擎编译'
+  const colors = `主魂色 ${primary}°，副魂色 ${secondary}°`
+  return `<section class="soul-mint" aria-label="AI 刀魂编译参数谱" style="--soul-hue:${primary};--soul-secondary:${secondary}">
+    <header><kbd>${slot}</kbd><b>${esc(soul.name)}</b><div class="mint-stamp"><span>AI 刀魂编译谱</span><small class="mint-source">${source}</small></div></header>
+    ${soul.inscription ? `<p class="inscription">${esc(soul.inscription)}</p>` : ''}
+    <dl class="soul-spectrum">
+      <div><dt>魂色</dt><dd class="soul-colors" role="img" aria-label="${colors}" title="${colors}"><i></i><i></i></dd></div>
+      <div><dt>构型</dt><dd>${esc(forms[soul.shape] ?? '未载')}</dd></div>
+      <div><dt>觉醒</dt><dd>${esc(triggerNames[soul.trigger] ?? '未载')}</dd></div>
+      <div><dt>杀伤范围</dt><dd>${measure(soul.radius)}m</dd></div>
+      <div><dt>聚敌牵引</dt><dd>${measure(soul.pull)}</dd></div>
+      <div><dt>震退破势</dt><dd>${measure(soul.knockback)}</dd></div>
+    </dl></section>`
+}
 function npcRecord(s: World) {
   const { mind, law, boss } = s.ai
   const memories = mind.memory.slice(-2)
@@ -92,7 +130,7 @@ function npcRecord(s: World) {
         ]
   return `<dl class="npc-record" aria-label="AI NPC 观招记录">
     <div><dt>记忆留痕 <small lang="en">AI NPC</small></dt><dd class="npc-memory">${memory}</dd></div>
-    <div><dt>心境量化</dt><dd class="npc-mind"><span>护犊执念 <b>${mind.concern}</b></span><span>出关认可 <b>${mind.approval}</b></span></dd></div>
+    <div><dt>心境量化</dt><dd class="npc-mind"><span>护犊执念 <b>${esc(mind.concern)}</b></span><span>出关认可 <b>${esc(mind.approval)}</b></span></dd></div>
     <div><dt>规则校验生效</dt><dd class="npc-tactics">${tactics
       .filter(Boolean)
       .map((line) => `<span>${esc(line)}</span>`)
@@ -137,6 +175,11 @@ export class UI {
   private hud = document.createElement('div')
   private phaseBanner = document.createElement('div')
   private tools = document.createElement('div')
+  private watcher: HTMLElement
+  private watcherLabel: HTMLElement
+  private whisper: HTMLElement
+  private previousWatch: WatchStats | null = null
+  private lastWhisperAt = -Infinity
   private probe = document.createElement('pre')
   private dialog = document.createElement('dialog')
   private progress = 0
@@ -148,6 +191,7 @@ export class UI {
   private lastPickup = -1
   private signature = ''
   private displayedVerdict: World['lastVerdict'] = null
+  private displayedSoul?: Soul
   private controlOn = false
   private active: World | null = null
   private crafting = false
@@ -187,7 +231,12 @@ export class UI {
     this.phaseBanner.hidden = true
     this.tools.hidden = true
     layer.append(this.tools, this.hud, this.panel, this.phaseBanner, this.probe, this.dialog)
-    this.tools.innerHTML = `<span class="ai-status" aria-live="polite"></span><button data-act="mute" class="icon-btn"></button><button data-act="help" class="icon-btn" aria-label="招式谱与暂停" title="招式谱与暂停 (Esc)">${icon('help')}</button>`
+    this.tools.innerHTML = `<div class="watcher" hidden><span class="ai-status" role="status" title="记录闪避方位、弹反、绕背与贪刀，由 Qwen3-32B 跨劫推演心境与变阵。"><i aria-hidden="true">●</i> <span class="watcher-label"></span></span>
+      <aside class="watcher-whisper" role="status" hidden><small>宗师观招 · </small><span></span></aside></div>
+      <button data-act="mute" class="icon-btn"></button><button data-act="help" class="icon-btn" aria-label="招式谱与暂停" title="招式谱与暂停 (Esc)">${icon('help')}</button>`
+    this.watcher = this.tools.querySelector('.watcher')!
+    this.watcherLabel = this.watcher.querySelector('.watcher-label')!
+    this.whisper = this.watcher.querySelector('.watcher-whisper')!
     this.soundIcon()
     this.dialog.className = 'mountain-scroll'
     this.dialog.setAttribute('aria-labelledby', 'book-title')
@@ -216,7 +265,7 @@ export class UI {
       else if (act === 'replay') hooks.replay()
       else if (act === 'forge' || act === 'preset') {
         const input = document.getElementById('intent') as HTMLInputElement | null
-        const text = act === 'preset' ? presets[Number(b.dataset.index)] : (input?.value || '').trim()
+        const text = act === 'preset' ? presets[Number(b.dataset.index)]?.intent : (input?.value || '').trim()
         if (input && text) input.value = text
         if (text) {
           this.previousIntent = text
@@ -312,6 +361,11 @@ export class UI {
     this.lastHud = ''
     this.previousIntent = ''
     this.crafting = false
+    this.previousWatch = null
+    this.lastWhisperAt = -Infinity
+    this.whisper.hidden = true
+    this.whisper.lastElementChild!.textContent = ''
+    this.watcher.hidden = true
   }
   setLoading(value: number, error = '') {
     const p = Math.floor(value * 100)
@@ -324,21 +378,23 @@ export class UI {
   get canStart() {
     return this.progress === 100 && this.artReady && !this.loadError
   }
-  private interlude(s: World) {
+  private interlude(s: World, soul?: Soul) {
     const v = s.lastVerdict,
-      soul = s.pendingSoul,
       kin = !!s.brothers
+    const slot = s.stage === 1 ? 'Q' : 'F'
+    const engraving = s.stage === 1 ? (s.souls[0] ? '升阶铭刻 Q 键本命刀魂' : '铭刻 Q 键本命刀魂') : '铭刻 F 键第二刀魂'
     const longNotes =
       (kin
         ? Math.max(v?.brothers?.elder?.length || 0, v?.brothers?.swift?.length || 0) > 76
-        : (v?.dialogue?.length || 0) > 100) || (soul?.inscription?.length || 0) > 72
-    return `<div class="side-veil"></div><article class="scroll forge ${kin ? 'kin-forge' : ''} ${longNotes ? 'long-notes' : ''}"><div class="chapter"><i></i> 第${numbers[s.stage]}境 · ${kin ? '寒松断桥' : '山腰古道'}</div><h2>${kin ? '同门嘱刀' : '师父评刀'}<small>铸魂铭刻</small></h2>
+        : (v?.dialogue?.length || 0) > 100) || (soul?.inscription?.length || 0) > 72 ||
+      v?.mind.memory.slice(-2).some(line => line.length > 55)
+    return `<div class="side-veil"></div><article class="scroll forge ${kin ? 'kin-forge' : ''} ${longNotes ? 'long-notes' : ''}"><div class="forge-reading"><div class="chapter"><i></i> 第${numbers[s.stage]}境 · ${kin ? '寒松断桥' : '山腰古道'}</div><h2>${kin ? '同门嘱刀' : '师父评刀'}<small>破邪铸魂</small></h2>
     ${kin ? `<div class="brother-notes"><section><h3>大师兄 · 沈重山</h3><p>${spoken(v?.brothers?.elder, '把刀递过来。我看看你的手。')}</p></section><section><h3>二师兄 · 陆惊鸿</h3><p>${spoken(v?.brothers?.swift, '过桥小心。')}</p></section></div>` : `<div class="teacher"><span class="seal-small">师</span><p>${spoken(v?.dialogue, '把刀递给我。')}</p></div>`}
-    ${v ? npcRecord(s) : ''}
-    <label for="intent">将你的破邪执念写入刀中</label><div class="ink"><input id="intent" maxlength="160" autocomplete="off" placeholder="弹反时降下连锁雷霆" value="${esc(this.previousIntent || soul?.intent || '')}"><button data-act="forge" ${this.crafting ? 'disabled' : ''}>${this.crafting ? '铸造中' : '铸造'}</button></div>
-    <div class="preset-list">${['绯红三叠浪', '踏影留雷', '黑洞重劈'].map((x, i) => `<button data-act="preset" data-index="${i}" ${this.crafting ? 'disabled' : ''}>${x}</button>`).join('')}</div>
-    ${soul ? `<div class="soul-mint"><span style="--h:${soul.hue}">${icon('wave')}</span><div><b>${esc(soul.name)}</b><small>${forms[soul.shape]} · ${triggerNames[soul.trigger]} · ${s.stage === 1 ? 'Q' : 'F'} 键</small>${soul.inscription ? `<small class="inscription">${esc(soul.inscription)}</small>` : ''}</div></div>` : ''}
-    <button class="primary" data-act="continue" ${!soul || !v || this.crafting ? 'disabled' : ''}>${s.stage === 1 ? '赴断桥之约' : '赴断刃之约'} ${icon('arrow')}</button></article>`
+    ${v ? npcRecord(s) : ''}</div><div class="forge-writing">
+    <label for="intent">将你的破邪执念写入刀中<small>（${engraving}）</small></label><div class="ink"><input id="intent" maxlength="160" autocomplete="off" placeholder="弹反时降下连锁雷霆" value="${esc(this.previousIntent || soul?.intent || '')}"><button data-act="forge" ${this.crafting ? 'disabled' : ''}>${this.crafting ? '铸造中' : '铸造'}</button></div>
+    <div class="preset-list">${presets.map(({ name, cue }, i) => `<button data-act="preset" data-index="${i}" aria-label="${name}，${cue}" title="${cue}" ${this.crafting ? 'disabled' : ''}>${name}</button>`).join('')}</div>
+    ${soul ? soulMint(soul, slot) : ''}
+    <button class="primary" data-act="continue" ${!s.pendingSoul || !v || this.crafting ? 'disabled' : ''}>${s.stage === 1 ? '赴断桥之约' : '赴断刃之约'} ${icon('arrow')}</button></div></article>`
   }
   private victory(s: World) {
     const v = s.lastVerdict
@@ -348,13 +404,45 @@ export class UI {
      <p class="next">《斩渊 · 序章：断刃关》完<br><span>下一卷：入世斩渊</span></p>
      <div class="finish-actions"><button class="primary" data-act="replay">重走三劫 ${icon('arrow')}</button><button class="secondary" data-act="trial">自由试炼</button></div></article>`
   }
+  private observeCombat(s: World, visible: boolean) {
+    this.watcher.toggleAttribute('hidden', !visible)
+    if (!visible) {
+      if (this.previousWatch) {
+        this.previousWatch = null
+        this.whisper.hidden = true
+        this.whisper.lastElementChild!.textContent = ''
+      }
+      if (s.phase !== 'battle') this.lastWhisperAt = -Infinity
+      return
+    }
+    // begin() clears lastVerdict at a gate; ai still holds the verdict governing this fight.
+    const online = s.lastVerdict?.provider === 'modelscope-qwen' || s.ai.provider === 'modelscope-qwen' ||
+      s.souls.some(soul => soul.provider === 'modelscope-qwen')
+    const label = online ? 'Qwen3-32B · 宗师观招已连线' : '守关宗师 · 实时观招推演中'
+    if (this.watcherLabel.textContent !== label) this.watcherLabel.textContent = label
+    const now = performance.now(), age = now - this.lastWhisperAt
+    if (age >= whisperDuration && !this.whisper.hidden) this.whisper.hidden = true
+    if (!this.previousWatch) {
+      this.previousWatch = { ...s.stats }
+      return
+    }
+    const line = age >= whisperInterval ? observedMove(this.previousWatch, s.stats) : ''
+    for (const field of watchCounters) this.previousWatch[field] = s.stats[field]
+    if (!line) return
+    this.lastWhisperAt = now
+    this.whisper.lastElementChild!.textContent = line
+    this.whisper.hidden = false
+    this.whisper.getAnimations().forEach(animation => animation.cancel())
+    this.whisper.animate([
+      { opacity: 0, transform: 'translateX(var(--note-travel))' },
+      { opacity: 1, transform: 'none', offset: .1 },
+      { opacity: 1, transform: 'none', offset: .78 },
+      { opacity: 0, transform: 'none' }
+    ], { duration: whisperDuration, easing: 'ease-out', fill: 'forwards' })
+  }
   draw(s: World, playing = this.filmPlaying) {
     this.active = s
-    const status = this.tools.querySelector<HTMLElement>('.ai-status')!
-    const label = '观招推演'
-    if (status.textContent !== label) status.textContent = label
-    status.hidden = s.phase === 'title'
-    this.panel.hidden = this.review && s.phase !== 'title'
+    this.panel.hidden = playing || (this.review && s.phase !== 'title')
     const awaken = s.phase === 'battle' && s.stage === 3 && s.enemies[0]?.mode === 'awaken'
     this.phaseBanner.hidden = !awaken
     const cinematic = playing || awaken || ['bridgeIntro', 'bridgeYield', 'draw', 'ending'].includes(s.phase)
@@ -365,25 +453,28 @@ export class UI {
     layer.classList.toggle('is-awakening', awaken)
     if (cinematic && this.controlOn) this.closeBook()
     const combatVisible = s.phase === 'battle' && !cinematic && !this.review
+    this.observeCombat(s, combatVisible && !this.paused)
     this.hud.hidden = !combatVisible
     this.hud.inert = !combatVisible
     this.hud.classList.toggle('in-battle', combatVisible)
     this.tools.hidden = this.review || cinematic || s.phase === 'title'
     this.title.setActive(s.phase === 'title')
     this.title.element.inert = this.review
+    const forgeSoul = s.phase === 'interlude' ? s.pendingSoul ?? s.souls[s.stage - 1] : undefined
     const sig = [
       s.phase,
       s.stage,
       s.lastVerdict?.dialogue,
-      s.pendingSoul?.name,
-      s.pendingSoul?.intent,
+      !!s.pendingSoul,
+      !!s.souls[0],
       s.phase === 'ending' && s.gateOpen > 0.6,
       this.crafting,
       s.phase === 'draw' ? (s.sceneTick < (s.ruleset === '2.0' ? 807 : 49) ? 'a' : 'b') : '',
       s.phase === 'ending' ? (s.sceneTick < 74 ? 'a' : s.sceneTick < 143 ? 'b' : 'c') : ''
     ].join('|')
-    if (sig !== this.signature || s.lastVerdict !== this.displayedVerdict) {
+    if (sig !== this.signature || s.lastVerdict !== this.displayedVerdict || forgeSoul !== this.displayedSoul) {
       this.displayedVerdict = s.lastVerdict
+      this.displayedSoul = forgeSoul
       const activeInput = document.activeElement?.id === 'intent',
         old = this.panel.querySelector<HTMLInputElement>('#intent'),
         saved = old?.value
@@ -391,7 +482,7 @@ export class UI {
       this.signature = sig
       this.panel.className = 'story ' + s.phase
       if (s.phase === 'title') this.panel.replaceChildren(this.title.element)
-      else if (s.phase === 'interlude') this.panel.innerHTML = this.interlude(s)
+      else if (s.phase === 'interlude') this.panel.innerHTML = this.interlude(s, forgeSoul)
       else if (s.phase === 'victory') this.panel.innerHTML = this.victory(s)
       else if (s.phase === 'defeat')
         this.panel.innerHTML = `<div class="defeat-shade"></div><article class="defeat-box"><div class="chapter">第${numbers[s.stage]}劫 · ${names[s.stage]}</div><h2>失手</h2><p>「捡起刀。再来。」</p><button class="primary" data-act="retry">再战此劫 ${icon('blade')}</button></article>`
@@ -422,7 +513,10 @@ export class UI {
       foe = live.find((e) => e.id === s.focusId) || live.find((e) => e.id === s.token) || live[0]
     if (!this.hud.querySelector('#hp')) {
       const btn = (id: string, key: string, label: string, action: string) =>
-        `<button class="ability ${id === 'gourd' ? 'flask-slot' : ''}" data-hold="${action}" aria-label="${label}（${key}）" title="${label}（${key}）" style="--image:url('${esc(this.art['icon_' + id] || '')}')"><i></i><em></em><kbd>${key}</kbd><small class="skill-label">${label}</small></button>`
+        `<button class="ability ${id === 'gourd' ? 'flask-slot' : ''}" data-hold="${action}" aria-label="${label}（${key}）" title="${label}（${key}）" style="--image:url('${esc(this.art['icon_' + id] || '')}')"><i></i><em></em>
+          ${['q', 'e', 'ult'].includes(action) ? '<span class="slot-time" hidden></span>' : ''}
+          ${action === 'ult' ? '<span class="ult-call" hidden>可破阵</span>' : ''}
+          <kbd>${key}</kbd><small class="skill-label">${label}</small></button>`
       this.hud.innerHTML = `<div class="hud-shade"></div><div class="vitals"><div><div class="nameplate">关门弟子 <small id="hpnum"></small></div><div class="bar health"><i id="loss"></i><i id="hp"></i></div><div class="bar posture"><i id="post"></i></div></div></div>
         <div class="stage-id"><span id="chapter-id"></span><b id="weather"></b><small id="remaining"></small></div>
         <div class="brother-hud" hidden>${['elder', 'swift'].map((k) => `<div><span id="name-${k}"></span><div class="bar enemy"><i id="hp-${k}"></i></div><div class="bar brother-posture"><i id="post-${k}"></i></div><small id="yield-${k}" hidden>败退</small></div>`).join('')}</div>
@@ -463,7 +557,7 @@ export class UI {
       foe?.hp,
       foe?.posture,
       ...(s.brothers ? s.enemies.map((x) => x.hp + '/' + x.posture) : []),
-      ...s.souls.map((soul) => soul.name),
+      ...s.souls.map((soul) => soul.name + ':' + soul.hue),
       s.flasks,
       s.gems,
       s.pickupSerial,
@@ -512,18 +606,29 @@ export class UI {
       })
     }
     this.lastPickup = s.pickupSerial
+    const freeCast = s.ruleset === '2.0' && s.impactRevision === 1 && (s.duelRevision ?? 0) >= 7
     for (const [i, action] of ['q', 'e', 'ult'].entries()) {
       const b = this.hud.querySelector<HTMLElement>('[data-hold="' + action + '"]')!,
-        locked = i < 2 && !s.souls[i]
+        soul = s.souls[i], ultimate = i === 2,
+        locked = !ultimate && !soul, cooldown = s.soulCooldowns[i] || 0
       b.classList.toggle('locked', locked)
-      b.style.setProperty(
-        '--cool',
-        locked ? '100%' : ((s.soulCooldowns[i] || 0) / (i === 2 ? 520 : 265)) * 100 + '%'
-      )
-      b.style.setProperty('--charge', Math.min(100, (s.energy / (i === 2 ? 80 : 18)) * 100) + '%')
-      const full = i === 2 ? '八卦镇魂刀阵' : s.souls[i]?.name || '待铭刻'
-      b.querySelector('.skill-label')!.textContent = i === 2 ? '镇魂刀阵' : shortInscription(full)
-      b.title = `${full}（${['Q', 'F', 'V'][i]}）`
+      b.classList.toggle('soul-equipped', !ultimate && !!soul)
+      b.classList.toggle('soul-ready', !ultimate && !!soul && !cooldown && (freeCast || s.energy >= 18))
+      if (soul) b.style.setProperty('--soul-hue', String(safeHue(soul.hue)))
+      const arrayReady = ultimate && s.energy >= 80 && s.soulCooldowns[2] === 0
+      if (ultimate) {
+        b.classList.toggle('array-ready', arrayReady)
+        b.querySelector<HTMLElement>('.ult-call')!.hidden = !arrayReady
+      }
+      b.style.setProperty('--cool', locked ? '100%' : Math.min(100, cooldown / (ultimate ? 520 : 265) * 100) + '%')
+      b.style.setProperty('--charge', locked ? '0%' : Math.min(100, s.energy / (ultimate ? 80 : 18) * 100) + '%')
+      const timer = b.querySelector<HTMLElement>('.slot-time')!
+      timer.hidden = locked || cooldown <= 0
+      const seconds = (Math.ceil(cooldown / 6) / 10).toFixed(1)
+      if (!timer.hidden) timer.textContent = seconds + 's'
+      const full = ultimate ? '八卦镇魂刀阵' : soul?.name || '待铭刻'
+      b.querySelector('.skill-label')!.textContent = ultimate ? '镇魂刀阵' : shortInscription(full)
+      b.title = `${full}（${['Q', 'F', 'V'][i]}）${arrayReady ? ' · 可破阵' : !timer.hidden ? ' · 冷却 ' + seconds + ' 秒' : ''}`
       b.setAttribute('aria-label', b.title)
     }
   }
