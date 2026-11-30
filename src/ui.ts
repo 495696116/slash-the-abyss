@@ -102,9 +102,15 @@ function shortInscription(name: string) {
 }
 const safeHue = (hue: number) => Number.isFinite(hue) ? hue : 42
 const measure = (value: number) => Number.isFinite(value) ? value.toFixed(1) : '—'
+function modelBadge(model?: string) {
+  const clean = typeof model === 'string' ? model.trim().replace(/^(?:Qwen|deepseek-ai|ZhipuAI)\//i, '') : ''
+  return clean && clean !== 'unknown' ? clean : 'Qwen3-32B'
+}
 function soulMint(soul: Soul, slot: string) {
   const primary = safeHue(soul.hue), secondary = safeHue(soul.secondaryHue)
-  const source = soul.provider === 'modelscope-qwen' ? 'Qwen3-32B 实时编译' : '本地语义引擎编译'
+  const source = soul.provider === 'modelscope-qwen'
+    ? `${modelBadge((soul as Soul & { model?: string }).model)} 实时编译`
+    : '本地语义引擎编译'
   const colors = `主魂色 ${primary}°，副魂色 ${secondary}°`
   return `<section class="soul-mint" aria-label="AI 刀魂编译参数谱" style="--soul-hue:${primary};--soul-secondary:${secondary}">
     <header><kbd>${slot}</kbd><b>${esc(soul.name)}</b><div class="mint-stamp"><span>AI 刀魂编译谱</span><small class="mint-source">${source}</small></div></header>
@@ -148,7 +154,10 @@ function npcRecord(s: World) {
       .join('')}</dd></div>
   </dl>`
 }
-export type OracleAudit = { source: string; model: string; latencyMs: number; ruleClamped: boolean }
+export type OracleAudit = {
+  source: string; model: string; latencyMs: number; ruleClamped: boolean
+  waitMs?: number; localMs?: number; attemptedModel?: string
+}
 type JudgeInput = { stats: World['stats']; mind: World['ai']['mind'] }
 const auditChannels: Record<string, string> = {
   modelscope: 'ModelScope API-Inference',
@@ -160,9 +169,15 @@ const auditChannels: Record<string, string> = {
 function auditChannel(reply?: { source: string } | null) {
   const audit = (reply as { _audit?: OracleAudit } | null | undefined)?._audit
   if (!audit) return '推演待录'
-  const time = audit.latencyMs < 1 ? '<1 ms' : Math.round(audit.latencyMs) + ' ms'
-  if (audit.source === 'local') return auditChannels.local + ' · ' + time
-  return [auditChannels[audit.source] || '模型接口', audit.model, time,
+  const fmt = (ms: number) => (ms < 1 ? '<1\u00a0ms' : Math.round(ms) + '\u00a0ms')
+  if (audit.source === 'local') {
+    if (audit.waitMs !== undefined && audit.waitMs >= 20) {
+      const upstream = audit.attemptedModel ? `上游 ${audit.attemptedModel} ` : '上游'
+      return `${auditChannels.local} · 总计 ${fmt(audit.latencyMs)}（${upstream}等待 ${fmt(audit.waitMs)} · 本地计算 ${fmt(audit.localMs ?? 0)}）`
+    }
+    return auditChannels.local + ' · ' + fmt(audit.latencyMs)
+  }
+  return [auditChannels[audit.source] || '模型接口', audit.model, fmt(audit.latencyMs),
     audit.ruleClamped ? '规则层已修正' : '规则层已校验'].join(' · ')
 }
 function auditDrawer(s: World, input: JudgeInput | undefined, open: boolean) {
@@ -359,7 +374,7 @@ export class UI {
     this.phaseBanner.hidden = true
     this.tools.hidden = true
     layer.append(this.tools, this.hud, this.panel, this.phaseBanner, this.probe, this.dialog)
-    this.tools.innerHTML = `<div class="watcher" hidden><span class="ai-status" role="status" title="记录闪避方位、弹反、绕背与贪刀，由 Qwen3-32B 跨劫推演心境与变阵。"><i aria-hidden="true">●</i> <span class="watcher-label"></span></span>
+    this.tools.innerHTML = `<div class="watcher" hidden><span class="ai-status" role="status" title="记录闪避方位、弹反、绕背与贪刀，由魔搭 Qwen 大模型跨劫推演心境与变阵。"><i aria-hidden="true">●</i> <span class="watcher-label"></span></span>
       <aside class="watcher-whisper" role="status" hidden><small>宗师观招 · </small><span></span></aside></div>
       <button data-act="mute" class="icon-btn"></button><button data-act="help" class="icon-btn" aria-label="招式谱与暂停" title="招式谱与暂停 (Esc)">${icon('help')}</button>`
     this.watcher = this.tools.querySelector('.watcher')!
@@ -584,9 +599,11 @@ export class UI {
       return
     }
     // begin() clears lastVerdict at a gate; ai still holds the verdict governing this fight.
+    const onlineModel = ([s.lastVerdict, s.ai, ...s.souls] as ({ provider?: string; model?: string } | null | undefined)[])
+      .find(x => x?.provider === 'modelscope-qwen')?.model
     const online = s.lastVerdict?.provider === 'modelscope-qwen' || s.ai.provider === 'modelscope-qwen' ||
       s.souls.some(soul => soul.provider === 'modelscope-qwen')
-    const label = online ? 'Qwen3-32B · 宗师观招已连线' : '守关宗师 · 实时观招推演中'
+    const label = online ? `${modelBadge(onlineModel)} · 宗师观招已连线` : '守关宗师 · 实时观招推演中'
     if (this.watcherLabel.textContent !== label) this.watcherLabel.textContent = label
     const now = performance.now(), age = now - this.lastWhisperAt
     const report = s.noticeTime > 0 ? s.notice : ''
@@ -766,7 +783,8 @@ export class UI {
     const rescue = s.brothers && s.enemies.find((e) => e.mode === 'cover')
     const notice = s.notice.startsWith('断刃二式') || s.souls.some((soul) => soul.name === s.notice)
       ? '' : counterReports[s.notice]?.notice ?? notices[s.notice] ?? s.notice
-    const msg = marked ? executeCue : rescue ? '沈重山上前掩护' : s.noticeTime > 0 ? notice : warn
+    const majorConfirm = s.noticeTime > 0 && (s.notice === '一闪　·　断金' || s.notice.startsWith('剑反'))
+    const msg = majorConfirm ? notice : marked ? executeCue : rescue ? '沈重山上前掩护' : s.noticeTime > 0 ? notice : warn
     const sigHud = [
       s.stage,
       p.id, p.hp, p.maxHp,
@@ -827,7 +845,7 @@ export class UI {
       el('enemyexecute').hidden = !marked
     }
     const cue = el('notice')
-    cue.classList.toggle('execute-call', !!marked)
+    cue.classList.toggle('execute-call', !!marked || majorConfirm)
     if (cue.textContent !== msg) cue.textContent = msg
     el('flasks').textContent = '灵丹　' + s.flasks
     el('gems').textContent = '魂玉　' + s.gems

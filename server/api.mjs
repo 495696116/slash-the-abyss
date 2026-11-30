@@ -48,11 +48,13 @@ export async function runOracle(kind, body, env = process.env, { audit = false }
     mind: body?.mind
   }
   const fallback = forge ? localSoul(intent) : localJudge(input)
-  const local = audit
-    ? { ...fallback, _audit: { source: 'local', model: fallback.provider, latencyMs: performance.now() - started, ruleClamped: false } }
-    : fallback
+  const localMs = performance.now() - started
   const provider = selectProvider(env)
-  if (!provider) return local
+  if (!provider) {
+    return audit
+      ? { ...fallback, _audit: { source: 'local', model: fallback.provider, latencyMs: localMs, ruleClamped: false } }
+      : fallback
+  }
   const [id, base, model] = provider
   const apiKey = env[id + '_API_KEY'].trim()
   const url = new URL((env[id + '_BASE_URL'] || base).replace(/\/+$/, '') + '/chat/completions')
@@ -60,8 +62,22 @@ export async function runOracle(kind, body, env = process.env, { audit = false }
   const requestedModel = env[id + '_MODEL'] || (liveModelScope ? 'Qwen/Qwen3.8-Flash-Next' : model)
   const localTimeout = sglangOracleTimeout(env)
   const signal = AbortSignal.timeout(localTimeout ?? serverOracleTimeout(env.ORACLE_TIMEOUT_MS))
-  const empty = { ...local, fallbackReason: 'empty_upstream_content' }
   const requestStarted = performance.now()
+  const fallbackReply = (reason) => ({
+    ...fallback,
+    ...(reason ? { fallbackReason: reason } : {}),
+    ...(audit && {
+      _audit: {
+        source: 'local',
+        model: fallback.provider,
+        latencyMs: performance.now() - started,
+        waitMs: performance.now() - requestStarted,
+        localMs,
+        attemptedModel: requestedModel,
+        ruleClamped: false
+      }
+    })
+  })
   try {
     const response = await fetch(url, {
       method: 'POST',
@@ -89,15 +105,15 @@ export async function runOracle(kind, body, env = process.env, { audit = false }
         ]
       })
     })
-    if (!response.ok) return local
+    if (!response.ok) return fallbackReply()
     const data = await response.json()
     const text = data?.choices?.[0]?.message?.content
-    if (typeof text !== 'string' || !text.trim() || text.length > 12000) return empty
+    if (typeof text !== 'string' || !text.trim() || text.length > 12000) return fallbackReply('empty_upstream_content')
     const payload = text.replace(/^\s*```(?:json)?\s*|\s*```\s*$/gi, '').trim()
-    if (!payload) return empty
+    if (!payload) return fallbackReply('empty_upstream_content')
     const parsed = JSON.parse(payload)
     const result = forge ? validateSoul(parsed, fallback) : validateJudge(parsed, fallback)
-    if (result === fallback) return empty
+    if (result === fallback) return fallbackReply('empty_upstream_content')
     const safeModel = [data.model, requestedModel, model].find(value =>
       typeof value === 'string' && /^[\w./:-]{1,120}$/.test(value.trim()) &&
       value.trim() !== apiKey && (apiKey.length < 8 || !value.includes(apiKey))
@@ -116,7 +132,7 @@ export async function runOracle(kind, body, env = process.env, { audit = false }
       } })
     }
   } catch (error) {
-    return error instanceof SyntaxError ? empty : local
+    return fallbackReply(error instanceof SyntaxError ? 'empty_upstream_content' : undefined)
   }
 }
 

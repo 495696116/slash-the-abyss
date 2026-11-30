@@ -287,7 +287,7 @@ export class View {
     r.shadowMap.type = T.PCFShadowMap
     this.scene.environment = buildMountainPassEnvironment(r)
     this.scene.environmentIntensity = .78
-    this.scene.fog = new T.FogExp2(0x435a74, .0105)
+    this.scene.fog = new T.FogExp2(0x0b121c, .0068)
     this.scene.add(new T.HemisphereLight(0xa2b9d8, 0x48586d, .76))
     this.moon.castShadow = true
     this.moon.shadow.mapSize.set(2048, 2048)
@@ -397,9 +397,9 @@ export class View {
     if (!this.ready || Number(document.timeline.currentTime) - this.lastPresentation > 100) return
     // Give shader and texture warm-up longer before sacrificing a native 1080p frame.
     const supersampled = this.canvas.width * this.canvas.height > 1920 * 1080
-    this.slowWindows = cost > (supersampled ? 17.25 : 18.3) ? this.slowWindows + 1 : 0
+    this.slowWindows = cost > (supersampled ? 24.5 : 21.5) ? this.slowWindows + 1 : 0
     this.stableWindows = cost < 17 && this.ratio < this.maxRatio ? this.stableWindows + 1 : 0
-    if (this.slowWindows >= (supersampled ? 2 : 4) && this.ratio > .68) {
+    if (this.slowWindows >= (supersampled ? 6 : 5) && this.ratio > .68) {
       // CPU submission and presentation do not shrink with the number of shaded pixels.
       const scale = clamp(Math.sqrt((15 - 4) / (cost - 4)), .72, .95)
       const floor = this.ratio > 1 ? 1 : .68
@@ -625,8 +625,8 @@ export class View {
     } else if (mode === 'farewell' || mode === 'gate') {
       const settled = s.phase === 'victory', travel = settled ? 1 : smooth((s.sceneTick - 82) / 294)
       const scroll = portrait ? 0 : settled ? 1 : smooth((s.sceneTick - 453) / 121)
-      eye.set(gateX + 5.2 + .6 * travel + .7 * scroll, 0, gateZ + 30.8 - 1.25 * travel)
-      eye.y = groundY(eye.x, eye.z) + 1.85 + .35 * travel
+      eye.set(gateX + 4.45 + .55 * travel + .65 * scroll, 0, gateZ + 26.2 - 1.65 * travel)
+      eye.y = groundY(eye.x, eye.z) + 1.82 + .34 * travel
       const axis = v(gateX - eye.x, 0, gateZ - eye.z), distance = axis.length()
       axis.normalize()
       // Fit the nearest possible eave and the nearest soles inside the *visible*
@@ -637,7 +637,7 @@ export class View {
         Math.atan2(groundY(x, z) - .10 - eye.y, (x - eye.x) * axis.x + (z - eye.z) * axis.z - .42)))
       const pitch = (high + low) * .5
       at.set(gateX, eye.y + distance * Math.tan(pitch), gateZ)
-      const safeHeight = Math.min(.70, .895 * this.camera.aspect / 2.35)
+      const safeHeight = Math.min(.735, .91 * this.camera.aspect / 2.35)
       fov = 2 * T.MathUtils.radToDeg(Math.atan(Math.tan((high - low) * .5) / safeHeight))
       horizontalShift = portrait ? 0 : -.08 + .42 * scroll
     } else if (mode === 'draw' || mode === 'master' || mode === 'duel') {

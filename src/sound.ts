@@ -592,7 +592,7 @@ export class AudioDirector {
     if (!l) {
       const element = new Audio()
       element.loop = true
-      element.preload = 'auto'
+      element.preload = 'metadata'
       const gain = this.ctx!.createGain()
       gain.gain.value = 0
       this.ctx!.createMediaElementSource(element).connect(gain).connect(out)
@@ -602,31 +602,42 @@ export class AudioDirector {
     window.clearTimeout(l.pauseTimer)
     l.pauseTimer = undefined
     const { element, gain } = l
-    if (element.getAttribute('src') !== url) {
-      const cue = () => {
-        if (!Number.isFinite(element.duration) || !element.duration) return
-        element.onloadedmetadata = element.ondurationchange = null
-        if (element.duration > 32 && element.currentTime < .05) element.currentTime = element.duration * .28
-      }
-      element.onloadedmetadata = element.ondurationchange = cue
-      element.src = url
-    }
     const fadeIn = () => {
       const now = this.ctx!.currentTime
       gain.gain.cancelAndHoldAtTime(now)
       gain.gain.linearRampToValueAtTime(volume, now + .75)
     }
-    if (element.paused) {
-      const now = this.ctx!.currentTime
-      gain.gain.cancelScheduledValues(now)
-      gain.gain.setValueAtTime(0, now)
-      void element.play().then(() => {
-        if (!this.cinemaOn && this.musicMode === id && element.getAttribute('src') === url) {
-          fadeIn()
-          this.heard.music.add(id)
-        }
-      }).catch(() => {})
-    } else fadeIn()
+    const startPlayback = () => {
+      if (this.cinemaOn || this.musicMode !== id || element.getAttribute('src') !== url) return
+      if (Number.isFinite(element.duration) && element.duration > 32 && element.currentTime < .05)
+        element.currentTime = element.duration * .28
+      if (element.paused) {
+        const now = this.ctx!.currentTime
+        gain.gain.cancelScheduledValues(now)
+        gain.gain.setValueAtTime(0, now)
+        void element.play().then(() => {
+          if (!this.cinemaOn && this.musicMode === id && element.getAttribute('src') === url) {
+            fadeIn()
+            this.heard.music.add(id)
+          }
+        }).catch(() => {})
+      } else fadeIn()
+    }
+    if (element.getAttribute('src') !== url) {
+      let started = false
+      const once = () => {
+        if (started) return
+        started = true
+        element.onloadedmetadata = null
+        startPlayback()
+      }
+      element.onloadedmetadata = once
+      element.src = url
+      if (element.readyState >= 1) once()
+      else window.setTimeout(once, 140)
+      return
+    }
+    startPlayback()
   }
   private async pickSample(id: string) {
     const direct = this.replacements.sfx[id === 'peril' ? 'parry_clang_heavy' : id]

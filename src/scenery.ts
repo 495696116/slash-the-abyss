@@ -274,7 +274,7 @@ export class Scenery {
               }
               m.customProgramCacheKey = () => 'matte-mountain-stone-and-pine'
             }
-            if (o.id === 'P04') m.color.multiply(new T.Color(.35, .43, .45))
+            if (o.id === 'P04') m.color.multiply(new T.Color(.14, .19, .22))
             if (o.id === 'P05') m.color.multiply(new T.Color(.62, .66, .68))
             if (o.id === 'P06') m.color.multiply(new T.Color(0.48, 0.56, 0.61))
             if (o.id === 'P02') {

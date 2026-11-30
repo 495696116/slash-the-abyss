@@ -50,7 +50,7 @@ export class Terrain {
   root = new T.Group()
   private vars: Record<string, T.IUniform> = {}
   private ground: T.MeshStandardMaterial
-  readonly reflection = new T.WebGLRenderTarget(384, 216, { type: T.HalfFloatType })
+  readonly reflection = new T.WebGLRenderTarget(256, 144, { type: T.HalfFloatType })
   private mirror = new T.PerspectiveCamera()
   private reflectionFrame = 0
   private reflectionAim = new T.Vector3()
@@ -257,7 +257,7 @@ export class Terrain {
     this.vars.bladeTint.value.setHex(flame ? 0xff8834 : 0xa9ddff)
   }
   reflect(renderer: T.WebGLRenderer, scene: T.Scene, camera: T.PerspectiveCamera, ground: number, snap: boolean) {
-    if (++this.reflectionFrame % 8 !== 1 && !snap) return
+    if (++this.reflectionFrame % 18 !== 1 && !snap) return
     const y = ground,
       m = this.mirror,
       at = camera.getWorldDirection(this.reflectionAim).add(camera.position)
@@ -355,10 +355,11 @@ function sedgeMaterial(clock: T.IUniform<number>) {
     vertexShader: `
       uniform float clock;
       varying vec2 leaf;
-      varying float variation, lampSide, depthV;
+      varying float variation, lampSide, depthV, summitFrost;
       void main(){
         leaf=uv;
         vec3 anchor=instanceMatrix[3].xyz;
+        summitFrost=smoothstep(-16.,-36.,anchor.z);
         vec3 bent=(instanceMatrix*vec4(position,1.)).xyz;
         float phase=dot(anchor.xz,vec2(.39,.26));
         float gust=.061*sin(phase-clock*1.48)+.024*sin(phase*2.17-clock*2.05);
@@ -367,24 +368,26 @@ function sedgeMaterial(clock: T.IUniform<number>) {
         variation=instanceColor.g;
         lampSide=instanceColor.r*(.24+.76*instanceColor.b);
         vec4 eye=modelViewMatrix*vec4(bent,1.);
-        depthV=-eye.z;gl_Position=projectionMatrix*eye;
+        depthV=-eye.z;
+        if(depthV>42.){gl_Position=vec4(2.,2.,2.,1.);return;}
+        gl_Position=projectionMatrix*eye;
       }`,
     fragmentShader: `
       varying vec2 leaf;
-      varying float variation, lampSide, depthV;
+      varying float variation, lampSide, depthV, summitFrost;
       void main(){
-        vec3 root=vec3(.0018,.0028,.0052), sedge=vec3(.0060,.0096,.0142);
-        vec3 straw=mix(sedge,vec3(.0118,.0090,.0070),smoothstep(.44,.98,variation));
+        vec3 root=vec3(.0034,.0052,.0086), sedge=vec3(.0102,.0158,.0225)*(1.+.75*summitFrost);
+        vec3 straw=mix(sedge,vec3(.0175,.0140,.0110)*(1.+.55*summitFrost),smoothstep(.44,.98,variation));
         float fold=1.-abs(leaf.x*2.-1.);
-        vec3 ink=mix(root,straw,smoothstep(.08,.70,leaf.y))*(.44+.23*fold+.15*variation);
-        float frost=smoothstep(.81,.98,leaf.y)*smoothstep(.34,.92,leaf.x)*(.28+.55*variation);
-        ink+=vec3(.0020,.0035,.0046)*fold*smoothstep(.16,.66,leaf.y);
-        ink+=vec3(.017,.022,.027)*frost+vec3(.014,.0085,.004)*lampSide*leaf.x*leaf.y;
-        float mist=(1.-exp(-depthV*depthV*.00019))*.18;
+        vec3 ink=mix(root,straw,smoothstep(.08,.70,leaf.y))*(.48+.24*fold+.16*variation);
+        float frost=smoothstep(.76,.98,leaf.y)*smoothstep(.26,.92,leaf.x)*(.36+.58*variation);
+        ink+=vec3(.0035,.0058,.0075)*fold*smoothstep(.16,.66,leaf.y);
+        ink+=vec3(.026,.033,.041)*(1.+.85*summitFrost)*frost+vec3(.008,.005,.0022)*lampSide*leaf.x*leaf.y;
+        float mist=(1.-exp(-depthV*depthV*.00020))*(.18+.10*summitFrost);
         float pixels=1./max(.001,fwidth(leaf.x));
         float edge=(.5-abs(leaf.x-.5))*pixels;
         float coverage=clamp(min(1.,pixels*1.22)*smoothstep(-.28,.28,edge),0.,1.);
-        gl_FragColor=vec4(mix(ink,vec3(.013,.020,.030),mist),coverage);
+        gl_FragColor=vec4(mix(ink,vec3(.017,.026,.038)*(1.+.45*summitFrost),mist),coverage);
       }`
   })
 }

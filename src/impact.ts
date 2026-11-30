@@ -212,7 +212,7 @@ export function metalBurst(effect: Effect, localTangent: T.Vector3) {
   mesh.name = 'metalSparks'
   return { mesh, count }
 }
-const glyphs = '0123456789一闪破势弹反！ '
+const glyphs = '0123456789一闪断金破势弹反！ '
 function glyphAtlas() {
   const cv = document.createElement('canvas')
   cv.width = 512
@@ -237,20 +237,20 @@ const numbersAndSeals = glyphAtlas()
 export function hitText(e: Effect) {
   const text =
     e.emphasis === 'execute'
-      ? '一闪！'
+      ? '一闪断金！'
       : e.emphasis === 'break'
         ? '破势！'
         : e.emphasis === 'parry'
           ? '弹反！'
           : ''
-  const label = (text + (e.damage ? String(e.damage) : '')).slice(0, 10)
-  const cells = new Float32Array(10)
+  const label = (text + (e.damage ? String(e.damage) : '')).slice(0, 12)
+  const cells = new Float32Array(12)
   for (let i = 0; i < label.length; i++) cells[i] = glyphs.indexOf(label[i])
   const m = new T.SpriteMaterial({ map: numbersAndSeals, transparent: true, depthWrite: false, toneMapped: false })
   m.onBeforeCompile = (sh) => {
     sh.uniforms.cells = { value: cells }
     sh.uniforms.letters = { value: label.length }
-    sh.fragmentShader = 'uniform float cells[10],letters;\n' + sh.fragmentShader.replace('#include <map_fragment>',
+    sh.fragmentShader = 'uniform float cells[12],letters;\n' + sh.fragmentShader.replace('#include <map_fragment>',
       `float cursor=clamp(vMapUv.x,0.,.99999)*letters;float cell=cells[int(floor(cursor))];
        vec2 atlasUV=(vec2(mod(cell,8.),2.-floor(cell/8.))+vec2(fract(cursor),vMapUv.y))/vec2(8.,3.);
        diffuseColor*=texture2D(map,atlasUV);`)

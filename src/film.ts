@@ -170,13 +170,13 @@ export class Film {
         c*=1.+path*vec3(.65,.50,.30);
         float shadeWeight=1.-smoothstep(.34,.98,max(c.r,max(c.g,c.b)));
         if(dist<70. && shadeWeight>0.) c*=1.-vec3(.36,.345,.30)*shadeWeight*contactShadow(uv,raw,dist);
-        float low=exp(-max(0.,world.y-ground-.45)*.59);
+        float low=exp(-max(0.,world.y-ground-.28)*.92);
         float ribbons=.5+.5*sin(world.x*.49+world.z*.18+clock*.52+1.8*sin(world.z*.095-clock*.25));
-        float mist=low*ribbons*(1.-exp(-dist*.029))*.205*step(dist,130.);
-        c=mix(c,vec3(.15,.228,.324),mist);
-        // Recede distant masonry and ridges while preserving bright sky and dawn.
-        float valley=smoothstep(32.,100.,dist)*(1.-step(.99999,raw))*(1.-smoothstep(.19,.65,max(c.r,c.b)));
-        c*=1.-valley*vec3(.53,.49,.43);
+        float mist=low*ribbons*(1.-exp(-dist*.026))*.185*step(dist,130.);
+        c=mix(c,vec3(.115,.176,.252),mist);
+        // Recede distant masonry, pines and ridges while preserving bright sky and dawn.
+        float valley=smoothstep(20.,76.,dist)*(1.-step(.99999,raw))*(1.-smoothstep(.19,.65,max(c.r,c.b)));
+        c*=1.-valley*vec3(.58,.54,.48);
         for(int i=0;i<8;i++){vec4 l=lamps[i];
           if(l.w==0.) break;
           if(dist<l.z-.8) continue;
