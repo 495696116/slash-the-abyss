@@ -37,6 +37,34 @@ export function inPlaceClip(clip: T.AnimationClip, rig: T.Object3D) {
   return clean
 }
 
+function fitStudentParry(clip: T.AnimationClip) {
+  // Fold C01's upper arm back and bring the forearm across the chest.
+  // Counter-rotate the child tracks so the recorded wrist roll survives.
+  const upper = new T.Quaternion().setFromAxisAngle(new T.Vector3(-.993, 0, -.123).normalize(), .63)
+  const fore = new T.Quaternion().setFromAxisAngle(new T.Vector3(.676, 0, .737).normalize(), .248)
+  const freeArm = new T.Quaternion().setFromAxisAngle(new T.Vector3(-.793, .09, .605).normalize(), 1.1)
+  const identity = new T.Quaternion(), sample = new T.Quaternion()
+  const offsets = new Map([
+    ['RightArm.quaternion', [identity, upper]],
+    ['RightForeArm.quaternion', [upper.clone().invert(), fore]],
+    ['RightHand.quaternion', [fore.clone().invert(), identity]],
+    ['LeftArm.quaternion', [identity, freeArm]]
+  ])
+  for (const track of clip.tracks) {
+    const turns = offsets.get(track.name)
+    if (!turns) continue
+    for (let i = 0; i < track.values.length; i += 4) {
+      sample.fromArray(track.values, i).premultiply(turns[0]).multiply(turns[1]).normalize().toArray(track.values, i)
+    }
+  }
+}
+
+// Normalized source samples where W01's bevel leads the tip's travel at the
+// gameplay impact tick. The shorter counter uses the same clip as slash_left.
+const studentContact: Record<string, number> = {
+  slash_right: .402, slash_left: .428, combo_triple: .382, sword_judgment: .226, counter: .396
+}
+
 const roles: Record<string, RegExp> = {
   idle: /sword.*idle|combat.*stance|combat.*idle|idle.*sword|^idle|stance/,
   walk: /walk/,
@@ -65,6 +93,9 @@ export class CharacterAnimator {
   private signature = ''
   private lastAge = -1
   private clock = -1
+  private fadeFrom = new Map<T.AnimationAction, number>()
+  private fadeTime = 0
+  private fadeDuration = 0
   current = ''
   get clipPhase() { return this.active ? this.active.time / this.active.getClip().duration : 0 }
   readonly firstPose = { clip: '', sample: 0, rightArmRadians: 0, leftArmRadians: 0 }
@@ -79,7 +110,11 @@ export class CharacterAnimator {
       const clip = inPlaceClip(c, rig)
       if (clip.tracks.length) clips.set(key, clip)
     }
-    if (student) makeHeroCarry(rig, clips)
+    if (student) {
+      makeHeroCarry(rig, clips)
+      const parry = clips.get('sword_parry')
+      if (parry) fitStudentParry(parry)
+    }
     for (const [key, clip] of clips) this.actions.set(key, this.mixer.clipAction(clip))
     for (const [role, re] of Object.entries(roles)) {
       const exact =
@@ -148,8 +183,21 @@ export class CharacterAnimator {
     if (a.stop > 0 && this.signature === sig && a.age === this.lastAge) return
     if (this.signature !== sig || (!looping && a.age < this.lastAge)) {
       if (this.active !== act) {
-        act.reset().setEffectiveWeight(1).setEffectiveTimeScale(1).play()
-        if (this.active) this.active.crossFadeTo(act, 0.095, false)
+        // A cancel may reverse an unfinished fade. Start from the weights on
+        // screen, including an interrupted action that is now coming back in.
+        this.fadeFrom.clear()
+        for (const action of this.actions.values()) {
+          if (!action.isScheduled()) continue
+          const weight = action.getEffectiveWeight()
+          if (weight > 0) this.fadeFrom.set(action, weight)
+          else action.stop()
+        }
+        this.fadeTime = 0
+        this.fadeDuration = ['idle', 'walk', 'run'].includes(role) ? .15 : .065
+        const incoming = this.fadeFrom.get(act) ?? 0
+        const time = looping && incoming > 0 ? act.time : 0
+        act.reset().setEffectiveWeight(this.fadeFrom.size ? incoming : 1).setEffectiveTimeScale(1).play()
+        act.time = time
       } else if (!looping) act.reset().play()
       act.setLoop(looping ? T.LoopRepeat : T.LoopOnce, looping ? Infinity : 1)
       act.clampWhenFinished = !looping
@@ -158,6 +206,17 @@ export class CharacterAnimator {
       this.current = key
     }
     this.lastAge = a.age
+    if (this.fadeFrom.size) {
+      this.fadeTime += elapsed
+      const mix = T.MathUtils.smoothstep(this.fadeTime, 0, this.fadeDuration)
+      for (const [action, weight] of this.fadeFrom) {
+        if (action === act) continue
+        if (mix === 1) action.stop()
+        else action.setEffectiveWeight(weight * (1 - mix))
+      }
+      act.setEffectiveWeight(T.MathUtils.lerp(this.fadeFrom.get(act) ?? 0, 1, mix))
+      if (mix === 1) this.fadeFrom.clear()
+    }
     if (!looping) {
       const dur = act.getClip().duration,
         length = a.mode === 'dead' ? Math.max(1, dur * 60) : Math.max(1, a.duration)
@@ -175,10 +234,12 @@ export class CharacterAnimator {
       if (['light', 'heavy', 'execute', 'counter'].includes(a.mode)) {
         const beat = strikeBeat(a),
           contact = beat.impact / beat.frames
+        const clipImpact = a.kind === 'student'
+          ? studentContact[a.mode === 'counter' ? 'counter' : key] ?? beat.clipImpact : beat.clipImpact
         phase =
           phase <= contact
-            ? (phase / contact) * beat.clipImpact
-            : beat.clipImpact + ((phase - contact) / (1 - contact)) * (1 - beat.clipImpact)
+            ? (phase / contact) * clipImpact
+            : clipImpact + ((phase - contact) / (1 - contact)) * (1 - clipImpact)
       }
       act.time = Math.max(0, phase * dur)
       act.paused = true

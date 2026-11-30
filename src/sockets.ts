@@ -3,10 +3,11 @@ import * as T from 'three'
 export type Weapon = 'W01' | 'W02' | 'W03' | 'W04' | 'W05' | 'W06'
 const v = (x = 0, y = 0, z = 0) => new T.Vector3(x, y, z)
 
-// Landmarks are in the delivered GLBs' metre-space. The grip lies at the centre of the
-// wrapped handle (at the bronze cross-grip on W02). The independent tip marks live on the mesh.
+// Landmarks are in the delivered GLBs' metre-space. On W01 the gold collar starts
+// at y = -.23169 and the outer, thin bevel is on -X. Allow for C01's thumb web
+// above the centre of the fist when placing it below that collar.
 const profiles = {
-  W01: { grip: v(0.008, -0.312, 0), tip: v(0.06, 0.469, 0), height: 1.25 },
+  W01: { height: 1.25, handleY: -0.285, edgeSign: -1 },
   W02: { grip: v(0.003, 0.453, 0.001), tip: v(0.005, -0.471, 0), height: 1.15 },
   W03: { grip: v(-0.002, -0.309, 0.002), tip: v(-0.054, 0.464, 0), height: 1.18 },
   W04: { height: 1.45, handleY: -0.42, edgeSign: -1 },
@@ -53,6 +54,25 @@ export function fittedWeapon(source: T.Group, id: Weapon) {
     'handleY' in spec
       ? sectionLandmarks(model, bounds, spec.handleY, spec.edgeSign)
       : { grip: mesh.localToWorld(spec.grip.clone()), tip: mesh.localToWorld(spec.tip.clone()) }
+  if (id === 'W01' && mesh instanceof T.Mesh) {
+    // The red wrap continues down to the gold pommel at -.386. Shorten the
+    // exposed rear wrap so the intact pommel clears the little finger.
+    mesh.geometry = mesh.geometry.clone()
+    const positions = mesh.geometry.getAttribute('position'), normals = mesh.geometry.getAttribute('normal')
+    const grip = profiles.W01.handleY, pommel = -.386, wrapScale = .38, normal = v()
+    for (let i = 0; i < positions.count; i++) {
+      const y = positions.getY(i)
+      positions.setY(i, y + (1 - wrapScale) * T.MathUtils.clamp(grip - y, 0, grip - pommel))
+      if (normals && y < grip && y > pommel) {
+        normal.fromBufferAttribute(normals, i)
+        normal.y /= wrapScale
+        normal.normalize()
+        normals.setXYZ(i, normal.x, normal.y, normal.z)
+      }
+    }
+    mesh.geometry.computeBoundingBox()
+    mesh.geometry.computeBoundingSphere()
+  }
   for (const [name, position] of [
     ['gripPoint', marks.grip],
     ['tipPoint', marks.tip],
@@ -70,7 +90,9 @@ export function fittedWeapon(source: T.Group, id: Weapon) {
   atGrip.position.copy(marks.grip).multiplyScalar(-scale)
   atGrip.scale.setScalar(scale)
   const handle = new T.Group()
-  const axis = marks.tip.clone().sub(marks.grip).normalize()
+  const axis = id === 'W01'
+    ? v(0, 1, 0).transformDirection(mesh.matrixWorld)
+    : marks.tip.clone().sub(marks.grip).normalize()
   if (marks.bladeCenter && marks.cuttingEdge) {
     const edge = marks.cuttingEdge.clone().sub(marks.bladeCenter).projectOnPlane(axis).normalize()
     const basis = new T.Matrix4().makeBasis(edge, axis, edge.clone().cross(axis))
@@ -85,13 +107,155 @@ export function thumbAxis(master: boolean) {
   return master ? v(-0.923, 0, 0.385).normalize() : v(-0.414, 0, 0.91).normalize()
 }
 const gripY = 6.15, gripDepth = 2.15 // centimetres in the native wrist frame
-export function makeGrasp(model: T.Group, master: boolean, student = false) {
+
+// C01 has no finger bones. These are the knuckle and pad centres of the four
+// long fingers, in (thumbward, distal, palmar) centimetres in the bind hand.
+const fingers = [
+  [v(-2.9, 8.35, .7), v(-3.15, 15.25, 4.6)],
+  [v(-1.4, 8.7, .1), v(-1.6, 17.55, 2.6)],
+  [v(.25, 8.9, -.65), v(.35, 19.05, .25)],
+  [v(2.1, 8.7, -.85), v(3.95, 17.6, -1.55)]
+]
+function studentHand(left: boolean, flex: number) {
+  const lerp = T.MathUtils.lerp
+  const digits = fingers.map(([knuckle, pad]) => {
+    const root = knuckle.clone(), tip = pad.clone()
+    if (left) {
+      root.add(v(-.35, 0, -.35))
+      tip.add(v(-.45, .65, -.25))
+    }
+    const dy = tip.y - root.y, dz = tip.z - root.z
+    const length = Math.hypot(dy, dz)
+    const radius = left ? length / lerp(3.1, 2.35, (knuckle.x + 2.9) / 5) : 3.05
+    const entry = lerp(Math.atan2(dz, dy), left ? .42 : 1.02, flex)
+    const knuckleY = left ? root.y : gripY + radius * Math.sin(entry)
+    const knuckleZ = left ? root.z : gripDepth - radius * Math.cos(entry)
+    return { root, span: tip.sub(root), length, radius, entry, knuckleY, knuckleZ }
+  })
+  // The thumb opposes from its own base and folds at its last joint. Rigid
+  // rotations keep the nail and both sides of the pad distinct as it closes.
+  const base = v(3.15, 5.25, 2.55), joint = v(4.1, 8.5, 4.75)
+  if (left) {
+    base.x -= .3
+    joint.y += .45
+  }
+  const turn = (from: T.Vector3, to: T.Vector3) => new T.Quaternion().slerp(
+    new T.Quaternion().setFromUnitVectors(from.normalize(), to.normalize()), flex)
+  const proximal = turn(joint.clone().sub(base), v(.7, 2.4, 3.15))
+  const distal = turn(v(.35, 2.55, 1.95), v(-2.85, -.95, -.7))
+  const folded = joint.clone().sub(base).applyQuaternion(proximal).add(base)
+  const finger = v(), thumb = v(), pad = v()
+  return (point: T.Vector3, out: T.Vector3) => {
+    let total = 0
+    out.set(0, 0, 0)
+    for (const { root, span, length, radius, entry, knuckleY, knuckleZ } of digits) {
+      const u = (point.y - root.y) / span.y
+      const centerX = root.x + span.x * u, centerZ = root.z + span.z * u
+      const thickness = point.z - centerZ
+      const weight = 1 / (.4 + (point.x - centerX) ** 2 + thickness ** 2) ** 3
+      const angle = entry + u * length * flex / radius
+      finger.set(
+        point.x - span.x * u * flex * .85,
+        knuckleY + radius / flex * (Math.sin(angle) - Math.sin(entry)) - thickness * Math.sin(angle),
+        knuckleZ + radius / flex * (Math.cos(entry) - Math.cos(angle)) + thickness * Math.cos(angle)
+      ).lerp(point, 1 - T.MathUtils.smoothstep(point.y, root.y - 3, root.y + .5))
+      out.addScaledVector(finger, weight)
+      total += weight
+    }
+    out.divideScalar(total)
+    const opposition = T.MathUtils.smoothstep(point.x, 1.7, 3.55) * T.MathUtils.smoothstep(point.z, 1.3, 4)
+    thumb.copy(point).sub(base).applyQuaternion(proximal).add(base)
+    pad.copy(point).sub(joint).applyQuaternion(distal).add(folded)
+    thumb.lerp(pad, T.MathUtils.smoothstep(point.y, joint.y - 1, joint.y + 1))
+    out.lerp(thumb, opposition * T.MathUtils.smoothstep(point.y, base.y - .5, base.y + 1))
+    if (!left) {
+      // The fitted wrap has a 2.1 cm radius. Seat the fleshy web against it
+      // with a little compression while retaining the thickness of the pad.
+      const y = out.y - gripY, z = out.z - gripDepth, radius = Math.hypot(y, z)
+      const lift = .85 * Math.max(0, 2.15 - radius) / Math.max(.01, radius)
+      out.y += y * lift
+      out.z += z * lift
+    }
+    return out
+  }
+}
+
+// A few of C01's fingertip triangles span an entire phalanx. Split their long
+// edges before curling so a triangle chord cannot cut back through the handle.
+function refineFingerEdges(mesh: T.SkinnedMesh, geometry: T.BufferGeometry) {
+  const index = geometry.index
+  if (!index || geometry.groups.length) return
+  const positions = geometry.getAttribute('position'), joints = geometry.getAttribute('skinIndex')
+  const weights = geometry.getAttribute('skinWeight'), point = v()
+  const end = mesh.skeleton.bones.map((bone, i) => /^(Right|Left)Hand$/.test(bone.name)
+    ? mesh.skeleton.boneInverses[i].clone().multiply(mesh.bindMatrix) : null)
+  const digit = new Int16Array(positions.count).fill(-1)
+  for (let i = 0; i < positions.count; i++) {
+    const joint = joints.getX(i), toHand = end[joint]
+    if (toHand && weights.getX(i) === 1 && point.fromBufferAttribute(positions, i).applyMatrix4(toHand).y > 7)
+      digit[i] = joint
+  }
+  const splits: [number, number][] = [], edges = new Map<number, number>(), triangles: number[] = []
+  const other = v()
+  function midpoint(a: number, b: number) {
+    if (digit[a] < 0 || digit[a] !== digit[b] ||
+      point.fromBufferAttribute(positions, a).distanceToSquared(other.fromBufferAttribute(positions, b)) < .014 ** 2) return -1
+    const key = Math.min(a, b) * positions.count + Math.max(a, b)
+    let mid = edges.get(key)
+    if (mid === undefined) {
+      mid = positions.count + splits.length
+      edges.set(key, mid)
+      splits.push([a, b])
+    }
+    return mid
+  }
+  for (let i = 0; i < index.count; i += 3) {
+    const a = index.getX(i), b = index.getX(i + 1), c = index.getX(i + 2)
+    const ab = midpoint(a, b), bc = midpoint(b, c), ca = midpoint(c, a)
+    if (ab < 0 && bc < 0 && ca < 0) triangles.push(a, b, c)
+    else if (ab >= 0 && bc >= 0 && ca >= 0) triangles.push(a, ab, ca, ab, b, bc, bc, c, ca, ab, bc, ca)
+    else {
+      // Rotate the triangle so the split edges start at the first corner.
+      const [p, q, r, pq, qr] = ca < 0 && ab >= 0 ? [a, b, c, ab, bc]
+        : ab < 0 && bc >= 0 ? [b, c, a, bc, ca] : [c, a, b, ca, ab]
+      triangles.push(p, pq, r)
+      if (qr < 0) triangles.push(pq, q, r)
+      else triangles.push(pq, q, qr, pq, qr, r)
+    }
+  }
+  if (!splits.length) return
+  for (const [name, attr] of Object.entries(geometry.attributes)) {
+    const ArrayType = attr.array.constructor as T.TypedArrayConstructor
+    const next = new T.BufferAttribute(new ArrayType((positions.count + splits.length) * attr.itemSize), attr.itemSize, attr.normalized)
+    if (attr instanceof T.InterleavedBufferAttribute) {
+      for (let i = 0; i < attr.count; i++)
+        for (let j = 0; j < attr.itemSize; j++) next.setComponent(i, j, attr.getComponent(i, j))
+    } else next.array.set(attr.array)
+    const skin = name === 'skinIndex' || name === 'skinWeight'
+    splits.forEach(([a, b], i) => {
+      for (let j = 0; j < attr.itemSize; j++) {
+        const x = attr.getComponent(a, j)
+        next.setComponent(positions.count + i, j, skin ? x : (x + attr.getComponent(b, j)) * .5)
+      }
+    })
+    geometry.setAttribute(name, next)
+  }
+  geometry.setIndex(triangles)
+}
+
+export function makeGrasp(model: T.Group, master: boolean, student = !master) {
   model.updateMatrixWorld(true)
+  if (student) model.userData.studentGrip = true
   model.traverse(obj => {
     if (!(obj instanceof T.SkinnedMesh)) return
-    const geometry = obj.geometry.clone(), base = geometry.getAttribute('position')
+    const geometry = obj.geometry.clone()
+    if (student) {
+      refineFingerEdges(obj, geometry)
+      if (!geometry.hasAttribute('normal')) geometry.computeVertexNormals()
+    }
+    const base = geometry.getAttribute('position'), normals = geometry.getAttribute('normal')
     const indices = geometry.getAttribute('skinIndex'), weights = geometry.getAttribute('skinWeight')
-    const targets: T.BufferAttribute[] = []
+    const targets: T.BufferAttribute[] = [], normalTargets: T.BufferAttribute[] = []
     for (const side of student ? ['Right', 'Left'] : ['Right']) {
       const hand = model.getObjectByName(side + 'Hand') as T.Bone | undefined
       if (!hand) continue
@@ -102,44 +266,70 @@ export function makeGrasp(model: T.Group, master: boolean, student = false) {
       const palm = v(-across.z, 0, across.x).multiplyScalar(left ? -1 : 1)
       const toHand = obj.skeleton.boneInverses[k].clone().multiply(obj.bindMatrix), fromHand = toHand.clone().invert()
       const raw = v(), point = v(), curl = v(), offsets = new Float32Array(base.count * 3)
+      const chart = v(), relaxed = v(), normal = v(), posedNormal = v()
+      const pose = student && studentHand(left, left ? .65 : 1)
+      const resting = left && studentHand(true, .55)
+      const toChart = new T.Matrix4().makeBasis(across, v(0, 1, 0), palm).transpose().multiply(toHand)
+      const fromChart = toChart.clone().invert(), normalOffsets = student ? new Float32Array(base.count * 3) : null
+      const tangent = v(), bitangent = v(), along = v(), acrossFace = v()
+      const sampleSurface = (deform: ReturnType<typeof studentHand>, weight: number, dest: T.Vector3, face: T.Vector3) => {
+        const warp = (p: T.Vector3) => {
+          chart.copy(p).applyMatrix4(toChart)
+          return deform(chart, p).lerp(chart, 1 - weight).applyMatrix4(fromChart)
+        }
+        warp(dest.copy(raw))
+        warp(along.copy(raw).addScaledVector(tangent, .0001)).sub(dest)
+        warp(acrossFace.copy(raw).addScaledVector(bitangent, .0001)).sub(dest)
+        face.crossVectors(along, acrossFace).normalize()
+      }
       for (let i = 0; i < base.count; i++) {
         let weight = 0
         for (let j = 0; j < 4; j++) if (indices.getComponent(i, j) === k) weight += weights.getComponent(i, j)
         if (weight < .01) continue
         raw.fromBufferAttribute(base, i)
         point.copy(raw).applyMatrix4(toHand)
-        const length = point.y - 7.05
-        if (length <= 0) continue
-        const lateral = point.dot(across), depth = point.dot(palm)
-        if (student && !left) {
-          // C01 has no finger joints. Its four tips lie at different lengths across the wrist.
-          // Curl their pads around the same cylinder as W01, then bring the thumb over the index.
-          const fingerLength = 11.9 - 1.13 * Math.max(-lateral, 0) - .32 * Math.max(lateral, 0)
-          const u = T.MathUtils.clamp(length / fingerLength, 0, 1.04), angle = .55 + 3.56 * u
-          const radius = 2.30 - T.MathUtils.clamp(depth - (1.05 - .86 * lateral), -1.3, 1.3) * .38
-          const thumb = T.MathUtils.smoothstep(lateral, 2.7, 4.1) * T.MathUtils.smoothstep(depth, 2.8, 5.6)
-          const blend = T.MathUtils.smoothstep(length, 0, 3.5)
-          const y = T.MathUtils.lerp(gripY + radius * Math.sin(angle), gripY + .3, thumb)
-          const z = T.MathUtils.lerp(gripDepth - radius * Math.cos(angle), gripDepth + 2.15, thumb)
-          curl.copy(across).multiplyScalar(T.MathUtils.lerp(lateral * (1 - .08 * u), 2.4, thumb))
-            .addScaledVector(palm, z).setY(y).lerp(point, 1 - blend)
+        if (pose && normalOffsets) {
+          if (point.y <= (left ? 4.75 : 3.5)) continue
+          normal.fromBufferAttribute(normals, i).normalize()
+          tangent.set(1, 0, 0)
+          if (Math.abs(normal.x) > .8) tangent.set(0, 1, 0)
+          tangent.cross(normal).normalize()
+          bitangent.crossVectors(normal, tangent)
+          sampleSurface(pose, weight, curl, posedNormal)
+          if (resting) {
+            // Bake the relaxed palm into the shared bind geometry. The existing
+            // relaxLeft channel adds the last ten percent through action changes.
+            sampleSurface(resting, weight, relaxed, normal)
+            base.setXYZ(i, relaxed.x, relaxed.y, relaxed.z)
+            normals.setXYZ(i, normal.x, normal.y, normal.z)
+            raw.copy(relaxed)
+          }
+          curl.sub(raw).toArray(offsets, i * 3)
+          posedNormal.sub(normal).toArray(normalOffsets, i * 3)
         } else {
-          const thumb = T.MathUtils.smoothstep(lateral, 4.6, 7.4)
-          const radius = left ? 12.2 : 3.05 + .86 * thumb
-          const turn = Math.min(length / radius, left ? .88 : 3.8 - .94 * thumb)
+          const length = point.y - 7.05
+          if (length <= 0) continue
+          const thumb = T.MathUtils.smoothstep(point.dot(across), 4.6, 7.4)
+          const radius = 3.05 + .86 * thumb
+          const turn = Math.min(length / radius, 3.8 - .94 * thumb)
           curl.copy(point).addScaledVector(palm, radius * (1 - Math.cos(turn)))
-          if (left) curl.addScaledVector(across, -.15 * lateral * T.MathUtils.smoothstep(length, 0, 10))
           curl.y = 7.05 + radius * Math.sin(turn)
+          curl.lerp(point, 1 - weight).applyMatrix4(fromHand).sub(raw).toArray(offsets, i * 3)
         }
-        curl.lerp(point, 1 - weight).applyMatrix4(fromHand).sub(raw).toArray(offsets, i * 3)
       }
       const target = new T.Float32BufferAttribute(offsets, 3)
       target.name = left ? 'relaxLeft' : 'graspRight'
       targets.push(target)
+      if (normalOffsets) normalTargets.push(new T.Float32BufferAttribute(normalOffsets, 3))
     }
     if (!targets.length) { geometry.dispose(); return }
     geometry.morphTargetsRelative = true
     geometry.morphAttributes.position = targets
+    if (normalTargets.length) {
+      geometry.morphAttributes.normal = normalTargets
+      // Derive the normal map's tangent frame from the posed surface and UVs.
+      geometry.deleteAttribute('tangent')
+    }
     obj.geometry = geometry
     obj.updateMorphTargets()
   })
@@ -192,7 +382,8 @@ export class WeaponSocket {
     this.spine.add(this.spineSocket)
   }
   pose(carrier: T.Group, id: Weapon, onBack: boolean, restFloor?: number, carried = false) {
-    this.carried = carried && !onBack
+    const fittedHand = id === 'W01' && this.model.userData.studentGrip
+    this.carried = !onBack && (carried || fittedHand === true)
     const socket = onBack ? this.spineSocket : this.handSocket,
       bone = socket.parent!
     if (carrier.parent !== socket) socket.add(carrier)
@@ -217,8 +408,9 @@ export class WeaponSocket {
       const wrist = this.hand.getWorldPosition(this.temp)
       this.fore.copy(wrist).sub(this.elbow.getWorldPosition(this.other)).normalize()
       this.axis.copy(this.thumb).transformDirection(this.hand.matrixWorld)
-      // A roll or interrupted cut can blend through an inverted wrist for a single frame.
-      if (this.carried && this.axis.dot(this.fore) < -.075) {
+      // Keep the fitted handle fixed in the hand across the carry/cut blend.
+      // At the wrist limit, correct just the excess angle in the sampled pose.
+      if (this.carried && this.axis.dot(this.fore) < 0) {
         this.sampledWrist.copy(this.hand.quaternion)
         this.wristAdjusted = true
         this.edge.copy(this.axis).projectOnPlane(this.fore)
@@ -255,6 +447,8 @@ export class WeaponSocket {
           .multiplyScalar(Math.sqrt(1 - down * down))
         this.axis.y = -down
         this.edge.copy(this.fore).projectOnPlane(this.axis).normalize()
+      } else if (fittedHand) {
+        this.edge.set(0, 1, 0).transformDirection(this.hand.matrixWorld)
       } else {
         this.edge.copy(this.fore)
       }
