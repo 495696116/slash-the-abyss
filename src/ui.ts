@@ -587,9 +587,9 @@ export class UI {
     button.textContent = '已铭刻'
     input.value = alias
   }
-  private observeCombat(s: World, visible: boolean) {
-    this.watcher.toggleAttribute('hidden', !visible)
-    if (!visible) {
+  private observeCombat(s: World, combatActive: boolean, badgeVisible = combatActive) {
+    this.watcher.toggleAttribute('hidden', !badgeVisible)
+    if (!badgeVisible) {
       if (this.previousWatch) {
         this.previousWatch = null
         this.whisper.hidden = true
@@ -599,12 +599,21 @@ export class UI {
       return
     }
     // begin() clears lastVerdict at a gate; ai still holds the verdict governing this fight.
-    const onlineModel = ([s.lastVerdict, s.ai, ...s.souls] as ({ provider?: string; model?: string } | null | undefined)[])
+    const onlineModel = ([s.lastVerdict, s.ai, s.pendingSoul, ...s.souls] as ({ provider?: string; model?: string } | null | undefined)[])
       .find(x => x?.provider === 'modelscope-qwen')?.model
     const online = s.lastVerdict?.provider === 'modelscope-qwen' || s.ai.provider === 'modelscope-qwen' ||
-      s.souls.some(soul => soul.provider === 'modelscope-qwen')
+      s.pendingSoul?.provider === 'modelscope-qwen' || s.souls.some(soul => soul.provider === 'modelscope-qwen')
     const label = online ? `${modelBadge(onlineModel)} · 宗师观招已连线` : '守关宗师 · 实时观招推演中'
     if (this.watcherLabel.textContent !== label) this.watcherLabel.textContent = label
+    if (!combatActive) {
+      if (this.previousWatch) {
+        this.previousWatch = null
+        this.whisper.hidden = true
+        this.whisper.lastElementChild!.textContent = ''
+      }
+      if (s.phase !== 'battle') this.lastWhisperAt = -Infinity
+      return
+    }
     const now = performance.now(), age = now - this.lastWhisperAt
     const report = s.noticeTime > 0 ? s.notice : ''
     const freshReport = report !== this.previousReport || s.noticeTime > this.previousReportTime
@@ -670,7 +679,8 @@ export class UI {
     layer.classList.toggle('is-awakening', awaken)
     if (cinematic && this.controlOn) this.closeBook()
     const combatVisible = s.phase === 'battle' && !cinematic && !this.review
-    this.observeCombat(s, combatVisible && !this.paused)
+    const badgeVisible = (combatVisible && !this.paused) || (s.phase === 'interlude' && !playing && !this.review)
+    this.observeCombat(s, combatVisible && !this.paused, badgeVisible)
     this.hud.hidden = !combatVisible
     this.hud.inert = !combatVisible
     this.hud.classList.toggle('in-battle', combatVisible)

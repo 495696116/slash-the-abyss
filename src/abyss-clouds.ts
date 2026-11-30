@@ -83,7 +83,7 @@ export function abyssClouds(
           vec2 sun=vec2((x+.08)*.38,y-.611);
           float radius=length(sun);
           vec3 gold=vec3(.96,.52,.215), upper=vec3(.078,.29,.53);
-          vec3 sky=mix(gold,upper,smoothstep(.53,.99,y));
+          vec3 sky=mix(gold,upper,smoothstep(.44,.84,y));
           float cirrus=erosion(vec2(x*.19-clock*.0015,y*4.6+x*.33));
           sky=mix(sky,vec3(.78,.76,.64),.60*smoothstep(.37,.72,cirrus)*smoothstep(.6,.92,y));
           sky+=vec3(.39,.19,.051)*exp(-radius*10.5)*daylight;
@@ -111,12 +111,12 @@ export function abyssClouds(
           // shaded lobes read blue-green through a second veil of valley mist.
           vec2 drift=vec2(x*.43-clock*(.006-.0016*layer),y*4.2+layer*.41);
           float billow=erosion(drift+vec2(.22*strata,.11*sin(x*4.+layer)));
-          float bank=.178+.152*layer+.052*sin(x*4.7+layer*2.)+.115*(billow-.44);
-          float fog=1.-smoothstep(bank-.062,bank+.024,y);
+          float bank=.136+.146*layer+.046*sin(x*4.7+layer*2.)+.102*(billow-.45);
+          float fog=1.-smoothstep(bank-.056,bank+.022,y);
           float curls=erosion(drift*1.7+vec2(.32*billow,.24*strata));
-          float light=smoothstep(.18,.70,.61*billow+.39*curls+.16*sin((y-bank)*79.+billow*5.));
-          vec3 mist=mix(vec3(.17,.29,.34),vec3(1.18,.91,.55),light);
-          mist+=vec3(.31,.18,.065)*exp(-abs(y-bank+.009)*36.)*daylight;
+          float light=smoothstep(.21,.73,.61*billow+.39*curls+.15*sin((y-bank)*79.+billow*5.));
+          vec3 mist=mix(vec3(.12,.30,.35),vec3(1.12,.88,.53),light);
+          mist+=vec3(.27,.16,.058)*exp(-abs(y-bank+.009)*38.)*daylight;
           float substrate=layer>1.5 ? 1. : rock;
           float opacity=fog+(1.-fog)*substrate;
           col=(fog*mist+(1.-fog)*substrate*col)/max(.001,opacity);

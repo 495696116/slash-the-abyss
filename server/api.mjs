@@ -90,7 +90,7 @@ export async function runOracle(kind, body, env = process.env, { audit = false }
         ...(id !== 'OPENAI' ? { enable_thinking: false } : {}),
         ...(localTimeout !== null ? { chat_template_kwargs: { enable_thinking: false } } : {}),
         temperature: 0.45,
-        max_tokens: forge ? 190 : 490,
+        max_tokens: forge ? 240 : 720,
         messages: [
           {
             role: 'system',

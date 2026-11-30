@@ -493,6 +493,9 @@ export class AudioDirector {
         noise[i] = roll * (low * 2.3 + .21 * Math.sin(t * 297 - t * t * 81)) * Math.min(1, t * 100)
       }
       void this.loadTask.then(() => {
+        for (const [id, url] of Object.entries(this.tracks)) {
+          if (url && !this.loops.has(id)) this.ensureLoop(id, url)
+        }
         for (const url of new Set(
           Object.entries(this.bank)
             .filter(([k]) => k !== 'wind')
@@ -587,18 +590,28 @@ export class AudioDirector {
     this.ambience = { weather, source, gain }
     source.start(now)
   }
-  private loop(id: string, url: string, out: GainNode, volume: number) {
+  private ensureLoop(id: string, url?: string) {
     let l = this.loops.get(id)
     if (!l) {
       const element = new Audio()
       element.loop = true
-      element.preload = 'metadata'
+      element.preload = 'auto'
       const gain = this.ctx!.createGain()
       gain.gain.value = 0
-      this.ctx!.createMediaElementSource(element).connect(gain).connect(out)
+      this.ctx!.createMediaElementSource(element).connect(gain).connect(this.music!)
       l = { element, gain }
       this.loops.set(id, l)
     }
+    if (url && l.element.getAttribute('src') !== url) {
+      l.element.oncanplaythrough = null
+      l.element.onloadedmetadata = null
+      l.element.src = url
+    }
+    return l
+  }
+  private loop(id: string, url: string, _out: GainNode, volume: number) {
+    const srcChanged = this.loops.get(id)?.element.getAttribute('src') !== url
+    const l = this.ensureLoop(id, url)
     window.clearTimeout(l.pauseTimer)
     l.pauseTimer = undefined
     const { element, gain } = l
@@ -623,18 +636,29 @@ export class AudioDirector {
         }).catch(() => {})
       } else fadeIn()
     }
-    if (element.getAttribute('src') !== url) {
+    // Wait until initial Range download finishes (canplaythrough) before seeking to 28%,
+    // avoiding mid-transfer Range aborts (net::ERR_ABORTED) and missing-duration 0.0s starts.
+    if (srcChanged || element.readyState < 4) {
       let started = false
-      const once = () => {
+      const ready = () => {
         if (started) return
+        if (!Number.isFinite(element.duration) || !element.duration) return
         started = true
+        element.oncanplaythrough = null
         element.onloadedmetadata = null
         startPlayback()
       }
-      element.onloadedmetadata = once
-      element.src = url
-      if (element.readyState >= 1) once()
-      else window.setTimeout(once, 140)
+      if (element.readyState >= 4 && Number.isFinite(element.duration) && element.duration > 0) {
+        ready()
+      } else {
+        element.oncanplaythrough = ready
+        window.setTimeout(() => {
+          if (!started) {
+            if (element.readyState >= 1) ready()
+            else element.onloadedmetadata = ready
+          }
+        }, 1200)
+      }
       return
     }
     startPlayback()
