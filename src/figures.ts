@@ -87,7 +87,7 @@ export class Figure {
     sheathed = false,
     leaping = false,
     frame = 0,
-    portraitCarry = false
+    nearFoe = false
   ) {
     this.root.position.set(a.x, groundY(a.x, a.z) + a.y, a.z)
     this.frost.value = Math.max(0, Math.min(1, ((a.frostUntil ?? 0) - frame) / 21))
@@ -156,11 +156,10 @@ export class Figure {
               : a.follow
                 ? 'double_combo'
                 : 'attack'
-            : undefined
-    this.socket?.restoreWrist()
+            : nearFoe && this.kind === 'student' && a.mode === 'idle' && a.stride <= .01 ? 'ready_idle' : undefined
+    this.socket?.restoreCarry()
     this.stance.restore()
     this.animator?.update(a, t, observer, override)
-    if (portraitCarry) this.socket?.lowerBlade(new T.Vector3(0.8, -0.58, 0.12))
     if (a.mode === 'yield' && this.external) {
       this.stance.apply(this.external, this.root, a)
       if (!this.yieldLabel) {
@@ -246,10 +245,14 @@ export class Figure {
       }
     this.flame.material.uniforms.clock.value = t
     this.flame.material.uniforms.intensity.value = a.mode === 'awaken' ? 1.42 : 0.83
-    for (const mesh of this.graspMeshes)
+    for (const mesh of this.graspMeshes) {
       mesh.morphTargetInfluences![mesh.morphTargetDictionary!.graspRight] = sheathed ? 0.36 : 1
+      const relaxed = mesh.morphTargetDictionary!.relaxLeft
+      if (relaxed !== undefined) mesh.morphTargetInfluences![relaxed] = a.mode === 'idle' ? 1 : .35
+    }
     if (wid && this.socket)
-      this.socket.pose(this.blade, wid, sheathed, a.mode === 'yield' ? this.root.position.y : undefined)
+      this.socket.pose(this.blade, wid, sheathed, a.mode === 'yield' ? this.root.position.y : undefined,
+        this.kind === 'student' && a.mode === 'idle')
     const tip = attacking && !sheathed && this.blade.getObjectByName('tipPoint')
     if (tip && frame !== this.tipFrame) {
       tip.getWorldPosition(this.pivot).sub(this.root.position)
@@ -332,6 +335,39 @@ export class Figure {
       }
     }
     return { nearestHandSurface: nearest, maxHandReach: furthest, weightedVertices: count }
+  }
+  measureCarry() {
+    if (this.kind !== 'student' || !this.external || !this.currentWeapon) return null
+    this.root.updateWorldMatrix(true, true)
+    const rig = this.external
+    const at = (name: string) => this.root.worldToLocal(rig.getObjectByName(name)!.getWorldPosition(new T.Vector3()))
+    const left = at('LeftFoot'), right = at('RightFoot'), wrist = at('RightHand')
+    const grip = at('gripPoint'), blade = at('tipPoint').sub(grip).normalize()
+    const soles = { Left: Infinity, Right: Infinity }, p = new T.Vector3()
+    for (const mesh of this.graspMeshes) {
+      const weights = mesh.geometry.getAttribute('skinWeight'), indices = mesh.geometry.getAttribute('skinIndex')
+      for (const side of ['Left','Right'] as const) {
+        const foot = mesh.skeleton.bones.findIndex(b => b.name === side + 'Foot')
+        const toe = mesh.skeleton.bones.findIndex(b => b.name === side + 'ToeBase')
+        for (let i = 0; i < weights.count; i++) {
+          let weight = 0
+          for (let j = 0; j < 4; j++) {
+            const id = indices.getComponent(i, j)
+            if (id === foot || id === toe) weight += weights.getComponent(i, j)
+          }
+          if (weight < .6) continue
+          mesh.localToWorld(mesh.getVertexPosition(i, p))
+          soles[side] = Math.min(soles[side], p.y - groundY(p.x, p.z))
+        }
+      }
+    }
+    return {
+      clip: this.animator?.current, ankles: Math.hypot(left.x - right.x, left.z - right.z), soles,
+      feet: [left.toArray(), right.toArray()], hips: at('Hips').toArray(), leftHand: at('LeftHand').toArray(),
+      wrist: wrist.toArray(), head: at('Head').toArray(), blade: blade.toArray(),
+      forearmDot: blade.dot(wrist.clone().sub(at('RightForeArm')).normalize()),
+      gripDistance: grip.distanceTo(wrist), handUnitMeters: rig.getObjectByName('RightHand')!.getWorldScale(p).y
+    }
   }
   gripMeasurement() {
     return this.currentWeapon ? this.socket?.measure(this.blade, this.currentWeapon) : null

@@ -81,55 +81,66 @@ export function fittedWeapon(source: T.Group, id: Weapon) {
 }
 // Principal across-finger axes measured from distal vertices weighted to RightHand,
 // in each rig's wrist space. Signs point toward the thumb. These rigs have no finger joints.
-function thumbAxis(master: boolean) {
+export function thumbAxis(master: boolean) {
   return master ? v(-0.923, 0, 0.385).normalize() : v(-0.414, 0, 0.91).normalize()
 }
-export function makeGrasp(model: T.Group, master: boolean) {
+const gripY = 6.15, gripDepth = 2.15 // centimetres in the native wrist frame
+export function makeGrasp(model: T.Group, master: boolean, student = false) {
   model.updateMatrixWorld(true)
-  const hand = model.getObjectByName('RightHand')
-  if (!hand) return
-  const across = thumbAxis(master),
-    palm = v(-across.z, 0, across.x),
-    point = v(),
-    raw = v(),
-    curl = v(),
-    delta = v()
-  model.traverse((obj) => {
+  model.traverse(obj => {
     if (!(obj instanceof T.SkinnedMesh)) return
-    const k = obj.skeleton.bones.indexOf(hand as T.Bone)
-    if (k < 0) return
-    const g = obj.geometry.clone(),
-      base = g.getAttribute('position'),
-      si = g.getAttribute('skinIndex'),
-      sw = g.getAttribute('skinWeight')
-    const toHand = obj.skeleton.boneInverses[k].clone().multiply(obj.bindMatrix),
-      fromHand = toHand.clone().invert()
-    const offsets = new Float32Array(base.count * 3)
-    for (let i = 0; i < base.count; i++) {
-      let weight = 0
-      for (let j = 0; j < 4; j++) if (si.getComponent(i, j) === k) weight += sw.getComponent(i, j)
-      if (weight < 0.01) continue
-      raw.fromBufferAttribute(base, i)
-      point.copy(raw).applyMatrix4(toHand)
-      const length = point.y - 7.05
-      if (length <= 0) continue
-      const thumb = T.MathUtils.smoothstep(point.dot(across), 4.6, 7.4)
-      const radius = 3.05 + 0.86 * thumb,
-        turn = Math.min(length / radius, 3.8 - 0.94 * thumb)
-      curl.copy(point).addScaledVector(palm, radius * (1 - Math.cos(turn)))
-      curl.y = 7.05 + radius * Math.sin(turn)
-      delta.copy(curl).sub(point).multiplyScalar(weight)
-      point
-        .add(delta)
-        .applyMatrix4(fromHand)
-        .sub(raw)
-        .toArray(offsets, i * 3)
+    const geometry = obj.geometry.clone(), base = geometry.getAttribute('position')
+    const indices = geometry.getAttribute('skinIndex'), weights = geometry.getAttribute('skinWeight')
+    const targets: T.BufferAttribute[] = []
+    for (const side of student ? ['Right', 'Left'] : ['Right']) {
+      const hand = model.getObjectByName(side + 'Hand') as T.Bone | undefined
+      if (!hand) continue
+      const k = obj.skeleton.bones.indexOf(hand)
+      if (k < 0) continue
+      const across = thumbAxis(master), left = side === 'Left'
+      if (left) across.x *= -1
+      const palm = v(-across.z, 0, across.x).multiplyScalar(left ? -1 : 1)
+      const toHand = obj.skeleton.boneInverses[k].clone().multiply(obj.bindMatrix), fromHand = toHand.clone().invert()
+      const raw = v(), point = v(), curl = v(), offsets = new Float32Array(base.count * 3)
+      for (let i = 0; i < base.count; i++) {
+        let weight = 0
+        for (let j = 0; j < 4; j++) if (indices.getComponent(i, j) === k) weight += weights.getComponent(i, j)
+        if (weight < .01) continue
+        raw.fromBufferAttribute(base, i)
+        point.copy(raw).applyMatrix4(toHand)
+        const length = point.y - 7.05
+        if (length <= 0) continue
+        const lateral = point.dot(across), depth = point.dot(palm)
+        if (student && !left) {
+          // C01 has no finger joints. Its four tips lie at different lengths across the wrist.
+          // Curl their pads around the same cylinder as W01, then bring the thumb over the index.
+          const fingerLength = 11.9 - 1.13 * Math.max(-lateral, 0) - .32 * Math.max(lateral, 0)
+          const u = T.MathUtils.clamp(length / fingerLength, 0, 1.04), angle = .55 + 3.56 * u
+          const radius = 2.30 - T.MathUtils.clamp(depth - (1.05 - .86 * lateral), -1.3, 1.3) * .38
+          const thumb = T.MathUtils.smoothstep(lateral, 2.7, 4.1) * T.MathUtils.smoothstep(depth, 2.8, 5.6)
+          const blend = T.MathUtils.smoothstep(length, 0, 3.5)
+          const y = T.MathUtils.lerp(gripY + radius * Math.sin(angle), gripY + .3, thumb)
+          const z = T.MathUtils.lerp(gripDepth - radius * Math.cos(angle), gripDepth + 2.15, thumb)
+          curl.copy(across).multiplyScalar(T.MathUtils.lerp(lateral * (1 - .08 * u), 2.4, thumb))
+            .addScaledVector(palm, z).setY(y).lerp(point, 1 - blend)
+        } else {
+          const thumb = T.MathUtils.smoothstep(lateral, 4.6, 7.4)
+          const radius = left ? 12.2 : 3.05 + .86 * thumb
+          const turn = Math.min(length / radius, left ? .88 : 3.8 - .94 * thumb)
+          curl.copy(point).addScaledVector(palm, radius * (1 - Math.cos(turn)))
+          if (left) curl.addScaledVector(across, -.15 * lateral * T.MathUtils.smoothstep(length, 0, 10))
+          curl.y = 7.05 + radius * Math.sin(turn)
+        }
+        curl.lerp(point, 1 - weight).applyMatrix4(fromHand).sub(raw).toArray(offsets, i * 3)
+      }
+      const target = new T.Float32BufferAttribute(offsets, 3)
+      target.name = left ? 'relaxLeft' : 'graspRight'
+      targets.push(target)
     }
-    const target = new T.Float32BufferAttribute(offsets, 3)
-    target.name = 'graspRight'
-    g.morphTargetsRelative = true
-    g.morphAttributes.position = [target]
-    obj.geometry = g
+    if (!targets.length) { geometry.dispose(); return }
+    geometry.morphTargetsRelative = true
+    geometry.morphAttributes.position = targets
+    obj.geometry = geometry
     obj.updateMorphTargets()
   })
 }
@@ -153,30 +164,14 @@ export class WeaponSocket {
   private temp = v()
   private other = v()
   private frame = new T.Matrix4()
-  private neutralWrist: T.Quaternion | null = null
-  restoreWrist() {
-    if (this.neutralWrist) this.hand.quaternion.copy(this.neutralWrist)
-    this.neutralWrist = null
-  }
-  lowerBlade(direction: T.Vector3) {
-    this.model.updateWorldMatrix(true, true)
-    const fore = this.hand
-      .getWorldPosition(this.temp)
-      .sub(this.elbow.getWorldPosition(this.other))
-      .normalize()
-    const thumb = this.thumb
-      .clone()
-      .transformDirection(this.hand.matrixWorld)
-      .projectOnPlane(fore)
-      .normalize()
-    const desired = direction.clone().projectOnPlane(fore).normalize()
-    if (desired.lengthSq() < 0.01) return
-    this.neutralWrist = this.hand.quaternion.clone()
-    const angle = Math.atan2(thumb.clone().cross(desired).dot(fore), thumb.dot(desired))
-    const turn = new T.Quaternion().setFromAxisAngle(fore, angle)
-    const world = this.hand.getWorldQuaternion(new T.Quaternion()).premultiply(turn)
-    this.hand.quaternion.copy(this.hand.parent!.getWorldQuaternion(turn).invert().multiply(world))
-    this.hand.updateWorldMatrix(false, true)
+  private carried = false
+  private wristAdjusted = false
+  private sampledWrist = new T.Quaternion()
+  private wristTurn = new T.Quaternion()
+  private parentTurn = new T.Quaternion()
+  restoreCarry() {
+    if (this.wristAdjusted) this.hand.quaternion.copy(this.sampledWrist)
+    this.wristAdjusted = false
   }
   constructor(
     private model: T.Group,
@@ -196,7 +191,8 @@ export class WeaponSocket {
     this.hand.add(this.handSocket)
     this.spine.add(this.spineSocket)
   }
-  pose(carrier: T.Group, id: Weapon, onBack: boolean, restFloor?: number) {
+  pose(carrier: T.Group, id: Weapon, onBack: boolean, restFloor?: number, carried = false) {
+    this.carried = carried && !onBack
     const socket = onBack ? this.spineSocket : this.handSocket,
       bone = socket.parent!
     if (carrier.parent !== socket) socket.add(carrier)
@@ -220,15 +216,24 @@ export class WeaponSocket {
     } else {
       const wrist = this.hand.getWorldPosition(this.temp)
       this.fore.copy(wrist).sub(this.elbow.getWorldPosition(this.other)).normalize()
-      this.origin.copy(this.palm).multiplyScalar(2.15)
-      this.origin.y = 6.15
+      this.axis.copy(this.thumb).transformDirection(this.hand.matrixWorld)
+      // A roll or interrupted cut can blend through an inverted wrist for a single frame.
+      if (this.carried && this.axis.dot(this.fore) < -.075) {
+        this.sampledWrist.copy(this.hand.quaternion)
+        this.wristAdjusted = true
+        this.edge.copy(this.axis).projectOnPlane(this.fore)
+        if (this.edge.lengthSq() < .0001) this.edge.copy(this.palm).transformDirection(this.hand.matrixWorld)
+        this.edge.projectOnPlane(this.fore).normalize()
+        this.wristTurn.setFromUnitVectors(this.axis, this.edge).multiply(this.hand.getWorldQuaternion(this.parentTurn))
+        this.hand.quaternion.copy(this.hand.parent!.getWorldQuaternion(this.parentTurn).invert().multiply(this.wristTurn))
+        this.hand.updateWorldMatrix(false, true)
+        this.axis.copy(this.thumb).transformDirection(this.hand.matrixWorld)
+      }
+      this.origin.copy(this.palm).multiplyScalar(gripDepth)
+      this.origin.y = gripY
       this.hand.localToWorld(this.origin)
       this.origin.sub(wrist).clampLength(0, 0.075).add(wrist)
-      this.axis
-        .copy(this.thumb)
-        .transformDirection(this.hand.matrixWorld)
-        .projectOnPlane(this.fore)
-        .normalize()
+      if (!this.carried) this.axis.projectOnPlane(this.fore).normalize()
       if (id === 'W02') {
         // The T-handle lies across the palm. The shaft plants beneath it.
         this.edge.copy(this.axis).setY(0).normalize()
@@ -273,11 +278,8 @@ export class WeaponSocket {
       end = tip.getWorldPosition(v())
     const length = end.clone().sub(origin).normalize()
     const forearm = wrist.clone().sub(elbow).normalize()
-    const thumb = this.thumb
-      .clone()
-      .transformDirection(this.hand.matrixWorld)
-      .projectOnPlane(forearm)
-      .normalize()
+    const thumb = this.thumb.clone().transformDirection(this.hand.matrixWorld)
+    if (!this.carried) thumb.projectOnPlane(forearm).normalize()
     const center = carrier.getObjectByName('bladeCenter'),
       edge = carrier.getObjectByName('cuttingEdge')
     const outward =
@@ -287,6 +289,7 @@ export class WeaponSocket {
     return {
       id,
       parent: carrier.parent?.parent?.name,
+      carried: this.carried,
       wrist: wrist.toArray(),
       grip: origin.toArray(),
       tip: end.toArray(),

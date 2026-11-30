@@ -39,7 +39,7 @@ export const dialogueMix = { gain: .45, attack: .065, release: .4 }
 export const dialogue = {
   m_intro_1: '十年前，为师把一条腿留在了门外。',
   m_intro_2: '走过这三道坎，我替你开门。',
-  h_determination: '师父，我想下山。',
+  h_determination: '师父，弟子想下山。',
   m_act1_clear: '刀路稳住了。往前走，你两位师兄在桥上等你。',
   m_taunt_1: '第三刀太急。留一口气，等对手先动。',
   m_taunt_2: '光躲不还手，过不了前面那座桥。',

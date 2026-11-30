@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { access } from 'node:fs/promises'
 import { performance } from 'node:perf_hooks'
 import { duelist } from './duelist.mjs'
+import { chapterLines } from '../src/beats.ts'
 
 const channel =
   process.env.CHROME_CHANNEL ||
@@ -167,7 +168,6 @@ try {
     'bgm_combat',
     'bgm_boss',
     'wind_snow_loop',
-    'm_phase1_start',
     'm_phase2_roar',
     'b1_yield',
     'b2_yield',
@@ -176,7 +176,15 @@ try {
     'loot_chime'
   ]
   for (const name of required) assert.ok(audio.has(name), 'Missing playback resource ' + name)
-  const playback = (await get()).audioPlayback
+  const { audioPlayback: playback, presentation } = await get()
+  for (const [slot, url] of Object.entries(presentation.cutscenes)) {
+    assert.ok(playback.cinema.includes(new URL(url, page.url()).pathname), url)
+    for (const id of chapterLines[slot]) {
+      assert.ok(!playback.voice.includes(id), 'Duplicated scene voice on the transition into the movie: ' + id)
+      assert.ok(!playback.cinema.includes('/assets/audio/voice/' + id + '.mp3'), 'External voice during native movie: ' + id)
+    }
+  }
+  if (!presentation.cutscenes.draw) assert.ok(audio.has('m_phase1_start'))
   for (const key of ['explore', 'combat', 'brothers', 'boss']) assert.ok(playback.music.includes(key), key)
   for (const key of ['b1_yield', 'b2_yield', 'm_phase2_roar']) assert.ok(playback.voice.includes(key), key)
   for (const key of ['abyss_gate_open', 'heavy_slash_whoosh', 'hit_flesh_armor', 'parry_clang_heavy'])

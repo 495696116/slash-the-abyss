@@ -75,7 +75,11 @@ V2 同步读取交接单和清单，核验所需资源与动作名，将八个�
 
 第二次同步仅更新已经绑骨的 C01-v2、C04、C05。也可用 `npm run sync-v2-assets -- --hero /path/to/C01-v2` 单独同步弟子与十种语义动捕。标准身体交付位置为 `selected/rigged.glb`。合并动作包可附 `mocap/mocap-manifest.json`，逐条交付可放 `clips/<semantic_key>.glb`。谷底场景和其他角色的动作沿用现有素材。
 
-四幕过场支持把 `01.mp4`～`04.mp4` 放入 `public/assets/cutscenes/`，也接受 `01-intro.mp4`、`02-bridge-brothers.mp4`、`03-draw-blade.mp4`、`04-gate-open.mp4`。可解码的视频优先播放自身音轨。缺片或解码失败时，播放器使用对应的 1600 像素 WebP 原画、分层视差、天气粒子、录制对白和逐句字幕。M 或右上角音量键可随时切换画卷的配音和配乐。键盘焦点停在音量键时，空格开关声音。焦点在画面或跳过键上时，空格结束过场，画面在 0.4 秒内叠化回实机。服务运行时按场次刷新清单，静态发行版在构建时生成资源索引。
+V6.0 随附 Pavo 山门循环与四幕 1080p 成片。视频按自身时间轴播放同期对白、拟音和字幕。首页探索、铜傀、双师兄与师父各用一首 Gemini Lyria 配乐，从母带三分之一处剪入并循环。
+
+实战与画卷共用十八条逐句配音，其中九条使用乔冉交付的精切角色母带。陆惊鸿的三条战斗对白和另外六条画卷对白使用对应角色的独立声线，经过齿音控制与山谷早期反射处理。素材源目录的 `audio-qc.json` 记录每句台词、解码采样数与响度。同步工具对照 `scripts/release-media.json` 识别旧音源，生产构建用同一清单核验全部二十七个音画文件的 SHA-256。
+
+四幕过场支持把 `01.mp4`～`04.mp4` 放入 `public/assets/cutscenes/`，也接受 `01-intro.mp4`、`02-bridge-brothers.mp4`、`03-draw-blade.mp4`、`04-gate-open.mp4`。缺片或解码失败时，播放器使用对应的 1600 像素 WebP 原画、分层视差、天气粒子、录制对白和逐句字幕。M 或右上角音量键可随时切换画卷的配音和配乐。键盘焦点停在音量键时，空格开关声音。焦点在画面或跳过键上时，空格结束过场，画面在 0.4 秒内叠化回实机。服务运行时按场次刷新清单，静态发行版在构建时生成资源索引。
 
 ## 实机验收与回放
 
@@ -86,6 +90,9 @@ npm test
 npm run test:review
 npm run test:pace
 npm run test:cutscenes
+npm run test:movies
+npm run test:voices
+npm run test:stance
 npm run test:duel
 npm run test:seal
 ```

@@ -55,6 +55,8 @@ try {
         mixed: loops.has(el)
       }))
   })
+  const cast = await fetch(new URL('/assets/presentation.json', url)).then(r => r.json())
+  await page.route('**/assets/presentation.json', r => r.fulfill({ json: { ...cast, cutscenes: {} } }))
   await page.goto(url)
   const enter = page.getByRole('button', { name: '点击踏入山门' })
   await enter.waitFor()

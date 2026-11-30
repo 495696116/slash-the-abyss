@@ -5,7 +5,7 @@ const musicLevel = 0.19
 const beds = { intro: 'bgm_explore', brothers: 'bgm_brothers', draw: 'bgm_boss', gate: 'bgm_explore' }
 type Take = { id: LineId; role: string; text: string; seconds: number; audio?: HTMLAudioElement }
 
-// Both picture tracks use this cast. An actual media event owns each subtitle and the music fade.
+// The painting and the muted-autoplay fallback use narrated takes. Native movies own their mix.
 export class SceneAudio {
   readonly caption = document.createElement('div')
   private role = document.createElement('small')
@@ -67,8 +67,10 @@ export class SceneAudio {
     }
     this.ended = !this.takes.length
   }
-  get externalTrack() { return !!this.bed || !!this.blade || this.takes.some(t => t.audio) }
-  get finished() { return this.ended }
+  get finished() {
+    // A long last line can outlive the painting. Let its music return before the dissolve.
+    return this.ended && (!this.bed || this.bed.paused || this.bed.volume >= musicLevel - .0001)
+  }
   private show(take: Take) {
     this.role.textContent = take.role
     this.words.textContent = take.text
@@ -120,7 +122,7 @@ export class SceneAudio {
     this.caption.hidden = true
     this.mix(false)
     if (this.index < this.takes.length) this.timer = window.setTimeout(() => this.next(), 130)
-    else this.ended = true // The music returns during the closing picture and its dissolve.
+    else this.ended = true
   }
   private mix(speaking: boolean) {
     const bed = this.bed, to = musicLevel * (speaking ? dialogueMix.gain : 1)

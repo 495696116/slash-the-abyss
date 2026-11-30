@@ -3,108 +3,108 @@
     "id": "m_intro_1",
     "role": "萧断岳",
     "text": "十年前，为师把一条腿留在了门外。",
-    "duration": 4.100522
+    "duration": 3.898549
   },
   {
     "id": "m_intro_2",
     "role": "萧断岳",
     "text": "走过这三道坎，我替你开门。",
-    "duration": 3.18356
+    "duration": 2.981565
   },
   {
     "id": "m_act1_clear",
     "role": "萧断岳",
     "text": "刀路稳住了。往前走，你两位师兄在桥上等你。",
-    "duration": 5.308821
+    "duration": 6.626009
   },
   {
     "id": "m_phase1_start",
     "role": "萧断岳",
     "text": "这截断铁，十年没出过鞘了。赢不了我，就留在山上吧。",
-    "duration": 6.546757
+    "duration": 6.344785
   },
   {
     "id": "m_phase2_roar",
     "role": "萧断岳",
     "text": "接得住七分刀意了……当心下面这一剑。",
-    "duration": 3.899524
+    "duration": 5.476009
   },
   {
     "id": "m_taunt_1",
     "role": "萧断岳",
     "text": "第三刀太急。留一口气，等对手先动。",
-    "duration": 4.4239
+    "duration": 5.176009
   },
   {
     "id": "m_taunt_2",
     "role": "萧断岳",
     "text": "光躲不还手，过不了前面那座桥。",
-    "duration": 3.383084
+    "duration": 4.676984
   },
   {
     "id": "m_defeat_1",
     "role": "萧断岳",
     "text": "好刀……比为师当年，快了半寸。",
-    "duration": 3.58356
+    "duration": 6.026009
   },
   {
     "id": "m_defeat_2",
     "role": "萧断岳",
     "text": "去吧，别回头……替为师看看山下的人间。",
-    "duration": 4.393016
+    "duration": 4.19102
   },
   {
     "id": "b1_intro",
     "role": "沈重山",
     "text": "师父少了一条腿，才把你背回山上。回去。",
-    "duration": 4.379773
+    "duration": 4.2478
   },
   {
     "id": "b1_cover",
     "role": "沈重山",
     "text": "退开，别伤他。",
-    "duration": 1.654331
+    "duration": 1.726009
   },
   {
     "id": "b1_down",
     "role": "沈重山",
     "text": "二师弟，看他收刀。",
-    "duration": 1.910658
+    "duration": 2.026009
   },
   {
     "id": "b1_yield",
     "role": "沈重山",
     "text": "刀练成了……过桥吧。",
-    "duration": 1.924921
+    "duration": 3.476009
   },
   {
     "id": "b2_intro",
     "role": "陆惊鸿",
     "text": "折在师兄刀下，总好过死在关外。得罪了。",
-    "duration": 4.42619
+    "duration": 4.334218
   },
   {
     "id": "b2_taunt",
     "role": "陆惊鸿",
     "text": "眼睛别只盯着刀尖。",
-    "duration": 1.807914
+    "duration": 1.716009
   },
   {
     "id": "b2_down",
     "role": "陆惊鸿",
     "text": "师兄，我歇一会儿。",
-    "duration": 1.792245
+    "duration": 1.700317
   },
   {
     "id": "b2_yield",
     "role": "陆惊鸿",
     "text": "去吧。师父在殿前等你。",
-    "duration": 2.784875
+    "duration": 2.690522
   },
   {
     "id": "h_determination",
     "role": "关门弟子",
-    "text": "师父，我想下山。",
-    "duration": 2.121814
+    "text": "师父，弟子想下山。",
+    "duration": 2.876009
   }
 ]

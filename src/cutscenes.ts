@@ -2,8 +2,10 @@ import type { AssetMap } from './library'
 import type { Phase } from './types'
 import { PaintedScene } from './painted-scene'
 import { SceneAudio } from './scene-audio'
+import { dialogue, speaker, type LineId } from './beats'
 
 export type Slot = 'intro' | 'brothers' | 'draw' | 'gate'
+const phaseSlot: Partial<Record<Phase, Slot>> = { bridgeIntro: 'brothers', draw: 'draw', ending: 'gate' }
 export interface Presentation {
   titleLoop?: string
   cutscenes: Partial<Record<Slot, string>>
@@ -29,6 +31,38 @@ export function refreshPresentation(timeoutMs = 2100) {
 }
 // Shader warmup and model downloads share the first navigation with the cast manifest.
 export const presentationReady = readPresentation(6000).catch(() => refreshPresentation(3500))
+
+// These are the cuts in the delivered Pavo films, in seconds on the native media clock.
+const [drawReveal, drawChallenge] = dialogue.m_phase1_start.split(/(?<=。)/u)
+type MovieCue = [number, number, LineId, string?]
+const movieCues: Record<Slot, MovieCue[]> = {
+  intro: [[0, 4.96, 'm_intro_1'], [4.96, 9, 'm_intro_2']],
+  brothers: [[.48, 4.65, 'b1_intro'], [5.68, 10.23, 'b2_intro']],
+  draw: [[2.38, 7.18, 'm_phase1_start', drawReveal], [8.55, 11.72, 'm_phase1_start', drawChallenge]],
+  gate: [[8.6, 13.92, 'm_defeat_2']]
+}
+function nativeCaptions(player: HTMLVideoElement, slot: Slot) {
+  const caption = document.createElement('div'), role = document.createElement('small'), words = document.createElement('span')
+  caption.className = 'film-dialogue'
+  caption.hidden = true
+  caption.append(role, words)
+  const track = player.addTextTrack('captions', '对白', 'zh-CN')
+  track.mode = 'hidden'
+  for (const [from, to, id, text] of movieCues[slot]) {
+    const cue = new VTTCue(from, to, text || dialogue[id])
+    cue.id = id
+    track.addCue(cue)
+  }
+  track.oncuechange = () => {
+    const cue = track.activeCues?.[0] as VTTCue | undefined
+    caption.hidden = !cue
+    if (!cue) return
+    role.textContent = speaker(cue.id)
+    words.textContent = cue.text
+    caption.dataset.line = cue.id
+  }
+  return caption
+}
 
 export class CutsceneManager {
   readonly heard = new Set<string>()
@@ -70,6 +104,10 @@ export class CutsceneManager {
   get assets() {
     return available
   }
+  hasScene(phase: Phase) {
+    const slot = phaseSlot[phase]
+    return !!slot && !!(available.cutscenes[slot] || available.stills?.[slot])
+  }
   get opaque() {
     return this.playing && !this.layer.hidden && !this.layer.classList.contains('dissolve')
   }
@@ -99,24 +137,24 @@ export class CutsceneManager {
   observe(phase: Phase, onEnd: () => void) {
     if (this.phase === phase) return
     this.phase = phase
-    const slot =
-      phase === 'bridgeIntro' ? 'brothers' : phase === 'draw' ? 'draw' : phase === 'ending' ? 'gate' : null
+    const slot = phaseSlot[phase]
     if (slot) void this.playLatest(slot, onEnd)
   }
   play(slot: Slot, onEnd: () => void) {
     const url = available.cutscenes[slot],
       still = available.stills?.[slot]
     if (this.playing || (!url && !still)) return false
-    const audio = new SceneAudio(slot, available, this.isMuted, url => this.heard.add(new URL(url, location.href).pathname))
+    const cast = available
+    const heard = (url: string) => this.heard.add(new URL(url, location.href).pathname)
+    let audio: SceneAudio | undefined
+    const narration = () => (audio ??= new SceneAudio(slot, cast, this.isMuted, heard))
     let painting: PaintedScene | undefined
     let video: HTMLVideoElement | null = null
     let timer = 0,
-      raf = 0,
       complete = false,
       closed = false
     const stopVideo = () => {
       clearTimeout(timer)
-      cancelAnimationFrame(raf)
       if (!video) return
       video.onplaying = video.onwaiting = video.onstalled = video.onerror = video.onended = null
       video.pause()
@@ -129,7 +167,7 @@ export class CutsceneManager {
       closed = true
       stopVideo()
       painting?.stop()
-      audio.stop()
+      audio?.stop()
       this.layer.hidden = true
       this.layer.classList.remove('dissolve')
       this.layer.replaceChildren()
@@ -156,20 +194,20 @@ export class CutsceneManager {
         finish()
         return
       }
-      painting = new PaintedScene(slot, still, audio)
+      painting = new PaintedScene(slot, still, narration())
       this.layer.dataset.track = 'painting'
       this.layer.replaceChildren(painting.frame, this.button, this.muteButton)
       this.layer.hidden = false
       void painting.play(dissolve, dissolve)
     }
     this.applyMute = (muted) => {
-      if (video) video.muted = audio.externalTrack || muted
-      audio.setMuted(muted)
+      if (video) video.muted = !!audio || muted
+      audio?.setMuted(muted)
     }
     this.syncMute()
     const uiRoot = document.getElementById('interface')
     if (uiRoot) uiRoot.inert = true
-    this.close = () => { audio.stop(); dissolve() }
+    this.close = () => { video?.pause(); audio?.stop(); dissolve() }
     this.cancel = finish
     this.layer.dataset.slot = slot
     this.mix(true)
@@ -184,19 +222,10 @@ export class CutsceneManager {
       return this.playing
     }
     this.layer.dataset.track = 'video'
-    this.layer.replaceChildren(player, audio.caption, this.button, this.muteButton)
+    this.layer.replaceChildren(player, nativeCaptions(player, slot), this.button, this.muteButton)
     player.playsInline = true
     player.preload = 'auto'
-    player.muted = audio.externalTrack || this.isMuted()
-    const check = () => {
-      if (closed || complete || video !== player) return
-      if (player.ended || (Number.isFinite(player.duration) && player.duration - player.currentTime <= 0.4)) {
-        if (audio.finished) return dissolve()
-        // Hold the closing picture until the last complete take, even for a short replacement clip.
-        if (!player.paused) player.pause()
-      }
-      raf = requestAnimationFrame(check)
-    }
+    player.muted = this.isMuted()
     const stalled = () => {
       if (complete || closed) return
       clearTimeout(timer)
@@ -206,16 +235,22 @@ export class CutsceneManager {
       if (closed || complete) return
       clearTimeout(timer)
       this.layer.hidden = false
-      audio.start()
-      cancelAnimationFrame(raf)
-      check()
+      heard(url)
+      audio?.start()
     }
-    player.onended = () => { cancelAnimationFrame(raf); check() }
+    player.onended = dissolve
     player.onwaiting = player.onstalled = stalled
     player.onerror = fallback
     stalled()
     player.src = url
-    void player.play().catch(fallback)
+    void player.play().catch((error: DOMException) => {
+      if (closed || complete || video !== player) return
+      if (error.name !== 'NotAllowedError' || player.muted) return fallback()
+      player.muted = true
+      const dubbed = narration()
+      this.layer.replaceChildren(player, dubbed.caption, this.button, this.muteButton)
+      void player.play().catch(fallback)
+    })
     return true
   }
 }

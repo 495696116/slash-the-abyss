@@ -169,7 +169,7 @@ export class AssetRegistry {
             char === 'C02'
           )
           if (made) {
-            makeGrasp(made.node, char === 'C02')
+            makeGrasp(made.node, char === 'C02', char === 'C01')
             this.templates.set(char, made.node)
           }
         }
@@ -227,7 +227,7 @@ export class AssetRegistry {
         o.frustumCulled = false
       }
     })
-    f.animator = new CharacterAnimator(model, this.clips.get(char)!)
+    f.animator = new CharacterAnimator(model, this.clips.get(char)!, f.kind === 'student')
     f.socket = new WeaponSocket(model, char === 'C02')
     model.traverse((o) => {
       if (o instanceof T.SkinnedMesh && o.morphTargetDictionary?.graspRight !== undefined)

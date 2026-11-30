@@ -356,6 +356,9 @@ test('painted dialogue ducks its own detached music element and restores it afte
       })
     })
     observe(film)
+    const cast = await fetch(new URL('/assets/presentation.json', preview)).then(r => r.json())
+    cast.cutscenes = {}
+    await film.route('**/assets/presentation.json', r => r.fulfill({ json: cast }))
     await film.goto(preview)
     await film.getByRole('button', { name: '点击踏入山门' }).click()
     await film.waitForFunction(() => {
@@ -374,11 +377,9 @@ test('painted dialogue ducks its own detached music element and restores it afte
     await film.keyboard.press('Space')
     await film.waitForFunction(() => !window.__ZHANYUAN_DEBUG__.getState().cinematicVideo)
     // A refreshed cast must use its new URL for the same speaker and line.
-    const cast = await fetch(new URL('/assets/presentation.json', preview)).then(r => r.json())
     const take = new URL(cast.audio.voice.b1_intro, preview)
     take.searchParams.set('take', 'bridge')
     cast.audio.voice.b1_intro = take.href
-    await film.route('**/assets/presentation.json', r => r.fulfill({ json: cast }))
     await film.evaluate(() => {
       const d = window.__ZHANYUAN_DEBUG__, s = d.reset({ stage: 2 })
       d.reset({ stage: 2, initialState: { player: { ...s.player, z: 12 }, brothers: { ...s.brothers!, intro: false } } })

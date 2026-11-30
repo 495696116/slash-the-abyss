@@ -441,6 +441,12 @@ export class View {
         eye = at.clone().addScaledVector(side, 5.9).addScaledVector(front, -3.75)
         eye.y += 2.17
       }
+    } else if (mode === 'student') {
+      const front = v(Math.sin(p.facing), 0, Math.cos(p.facing)), side = v(front.z, 0, -front.x)
+      at = v(p.x, py + .96, p.z).addScaledVector(front, .16)
+      eye = at.clone().addScaledVector(side, 1.36).addScaledVector(front, 3.04)
+      eye.y += .34
+      fov = 39
     } else {
       const fwd = v(Math.sin(p.facing), 0, Math.cos(p.facing)),
         side = v(Math.cos(p.facing), 0, -Math.sin(p.facing))
@@ -450,7 +456,7 @@ export class View {
         .addScaledVector(side, -3.46)
         .addScaledVector(fwd, 0.36)
         .add(v(0, 0.48, 0.44))
-      fov = mode === 'student' ? 40 : 47
+      fov = 47
     }
     if (mode === 'combat') {
       const id = [...s.effects].reverse().find((e) => e.type === 'bladeImpact' && e.source === p.id)?.owner
@@ -605,7 +611,7 @@ export class View {
     observer = false,
     sheathed = false,
     leaping = false,
-    portraitCarry = false
+    nearFoe = false
   ) {
     let f = this.figures.get(a.id)
     if (f && f.kind !== a.kind) {
@@ -618,7 +624,7 @@ export class View {
       this.figures.set(a.id, f)
       this.scene.add(f.root)
     }
-    f.pose(a, t, observer, sheathed, leaping, this.renderedFrame, portraitCarry)
+    f.pose(a, t, observer, sheathed, leaping, this.renderedFrame, nearFoe)
   }
   private release(id: string) {
     const f = this.figures.get(id)!
@@ -655,7 +661,8 @@ export class View {
       false,
       s.phase === 'bridgeYield' && s.sceneTick > 30,
       false,
-      title
+      !title && !ending && s.phase === 'battle' && s.enemies.some(e =>
+        e.hp > 0 && e.mode !== 'yield' && (e.x - p.x) ** 2 + (e.z - p.z) ** 2 <= 6.5 ** 2)
     )
     this.lanternKey.intensity = title ? 8.2 + 0.24 * Math.sin(t * 4.6) : ending ? 24 : 0
     if (ending)
@@ -802,6 +809,7 @@ export class View {
   measureHands() {
     return Object.fromEntries([...this.figures].map(([id, f]) => [id, f.measureHandSurface()]))
   }
+  measureHeroCarry() { return this.figures.get('student')?.measureCarry() }
   assetDetails() {
     return Object.fromEntries(
       [...this.figures].map(([id, f]) => [

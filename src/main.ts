@@ -545,7 +545,8 @@ function loop(ts: number) {
       acc -= 1 / 60
     }
   } else acc = 0
-  if (!ui.paused && !films.playing) sound.update(combat.state, !manual)
+  if (!ui.paused && !films.playing)
+    sound.update(combat.state, !manual, !manual && films.hasScene(combat.state.phase))
   updateUI()
   if (!films.opaque) render()
 }
@@ -589,6 +590,7 @@ const api = {
   frameSubjects: () => view?.frameSubjects(),
   measureBridgeStances: () => view?.measureBridgeStances(),
   measureHands: () => view?.measureHands(),
+  measureHeroCarry: () => view?.measureHeroCarry(),
   reset: (opts: { seed?: number; stage?: Stage; initialState?: Partial<World> } = {}) => {
     highlight.reset()
     epoch++

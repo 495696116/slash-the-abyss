@@ -41,6 +41,11 @@ const audio = path.join(source, 'audio-v3'),
   report = path.join(audio, 'audio-qc.json')
 if (await exists(report)) {
   const qc = JSON.parse(await readFile(report, 'utf8'))
+  const release = JSON.parse(await readFile(new URL('./release-media.json', import.meta.url), 'utf8'))
+  for (const { category, filename, sha256 } of qc.assets) {
+    const key = 'audio/' + category + '/' + filename
+    if (release[key] && sha256 !== release[key]) throw Error('音源与发行母带不符 ' + key + '。请检查 audio-v3 素材包。')
+  }
   const captions = []
   for (const entry of qc.assets) {
     const data = await readFile(path.join(audio, entry.filename))

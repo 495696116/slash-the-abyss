@@ -1,5 +1,6 @@
 import * as T from 'three'
 import { strikeBeat } from './beats'
+import { makeHeroCarry } from './hero-motion'
 import type { Actor } from './types'
 
 const V = new T.Vector3()
@@ -68,15 +69,17 @@ export class CharacterAnimator {
   readonly firstPose = { clip: '', sample: 0, rightArmRadians: 0, leftArmRadians: 0 }
   constructor(
     private rig: T.Object3D,
-    library: Map<string, T.AnimationClip>
+    library: Map<string, T.AnimationClip>,
+    student = false
   ) {
     this.mixer = new T.AnimationMixer(rig)
+    const clips = new Map<string, T.AnimationClip>()
     for (const [key, c] of library) {
       const clip = inPlaceClip(c, rig)
-      if (!clip.tracks.length) continue
-      const action = this.mixer.clipAction(clip)
-      this.actions.set(key, action)
+      if (clip.tracks.length) clips.set(key, clip)
     }
+    if (student) makeHeroCarry(rig, clips)
+    for (const [key, clip] of clips) this.actions.set(key, this.mixer.clipAction(clip))
     for (const [role, re] of Object.entries(roles)) {
       const exact =
         [...this.actions.keys()].find((k) => k === role) || [...this.actions.keys()].find((k) => re.test(k))

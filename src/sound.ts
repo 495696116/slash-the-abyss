@@ -114,7 +114,17 @@ export class AudioDirector {
   }
   cinema(on: boolean) {
     this.cinemaOn = on
-    if (on) this.stopVoice()
+    if (on) {
+      this.stopVoice()
+      // Keep the combat score at its entry cue while the film plays its own soundtrack.
+      for (const [id, loop] of this.loops) {
+        if (id === 'wind') continue
+        clearTimeout(loop.pauseTimer)
+        loop.pauseTimer = undefined
+        loop.element.pause()
+      }
+      this.musicMode = ''
+    }
     if (this.master && this.ctx)
       this.master.gain.setTargetAtTime(on || this.muted ? 0 : 0.83, this.ctx.currentTime, 0.018)
   }
@@ -156,7 +166,10 @@ export class AudioDirector {
         if (wind) this.loop('wind', wind, this.effects!, 0.23)
       })
     }
-    if (this.ctx.state === 'suspended') void this.ctx.resume()
+    if (this.loops.get(this.musicMode)?.element.paused) this.musicMode = ''
+    if (this.ctx.state === 'suspended') void this.ctx.resume().then(() => {
+      if (this.loops.get(this.musicMode)?.element.paused) this.musicMode = ''
+    })
   }
   reset() {
     this.stopVoice()
@@ -410,7 +423,7 @@ export class AudioDirector {
       this.subtitle.classList.remove('on')
     }
   }
-  update(s: World, playEffects = true) {
+  update(s: World, playEffects = true, sceneWillNarrate = false) {
     if (!this.ctx || !this.inputReady || this.cinemaOn) return
     if (s.serial < this.lastFx) this.lastFx = -1
     if (playEffects) for (const e of s.effects) if (e.id > this.lastFx && e.age < 5) this.event(e)
@@ -447,6 +460,8 @@ export class AudioDirector {
         }
       if (this.tracks[musicMode]) this.loop(musicMode, this.tracks[musicMode], this.music!, impactLevel)
     }
+    // A simulation step can enter a movie one frame before its player opens.
+    if (sceneWillNarrate) return
     const key = [s.stage, s.phase, s.phase === 'interlude' ? s.lastVerdict?.mind.flaw : '', s.bossPhase].join(
       '/'
     )

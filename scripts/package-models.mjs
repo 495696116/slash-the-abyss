@@ -1,4 +1,5 @@
 import { readFile, writeFile, readdir } from 'node:fs/promises'
+import { createHash } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
 import path from 'node:path'
 import { pack } from './glb.mjs'
@@ -17,3 +18,10 @@ for (const name of available.filter((n) => n.endsWith('.glb'))) {
   } else bytes += original.length
 }
 if (bytes) console.log('发行模型与动作合计 ' + (bytes / 1048576).toFixed(2) + ' MiB')
+
+const release = JSON.parse(await readFile(new URL('./release-media.json', import.meta.url), 'utf8'))
+for (const [file, expected] of Object.entries(release)) {
+  const shipped = await readFile(path.resolve(dir, '..', file))
+  if (createHash('sha256').update(shipped).digest('hex') !== expected) throw Error('发行母带校验失败 ' + file)
+}
+console.log('已核对 ' + Object.keys(release).length + ' 项发行音画素材的 SHA-256')

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { access, readFile } from 'node:fs/promises'
 import { chromium } from 'playwright'
 import { build } from 'vite'
+import { chapterLines, dialogueMix } from '../src/beats.ts'
 const url = process.env.PREVIEW_URL || 'http://127.0.0.1:4399',
   installed = await access('/Applications/Google Chrome.app').then(
     () => true,
@@ -87,7 +88,7 @@ try {
   const events = await page.evaluate(() => window.events),
     blends = await page.evaluate(() => window.blends)
   assert.deepEqual(events, [true, false, true, false, true, false, true, false])
-  assert.ok(blends[0] > 0 && blends[0] <= 0.41 && blends[2] > 0 && blends[2] <= 0.41, JSON.stringify(blends))
+  for (const i of [0, 2]) assert.ok(Math.abs(blends[i]) < .04, 'Native soundtrack must reach its ending: ' + blends[i])
   inventory = { ...base, cutscenes: { draw: '/fixture-invalid.mp4' } }
   await page.evaluate(() => window.probe())
   await page.evaluate(() => window.show('draw'))
@@ -116,9 +117,11 @@ try {
       await page.waitForFunction(() =>
         document.querySelector('.paint-caption small')?.textContent.includes('陆惊鸿')
       )
-    await page.waitForSelector('.pavo-film.dissolve .paint-frame')
-    const endSeconds = await page.locator('.paint-frame').evaluate((frame) => Number(frame.dataset.elapsed))
-    assert.ok(endSeconds >= 8 && endSeconds <= 10, id + ' ' + endSeconds)
+    const endSeconds = await (await page.waitForFunction(() =>
+      Number(document.querySelector('.pavo-film.dissolve .paint-frame')?.dataset.elapsed))).jsonValue()
+    const spoken = chapterLines[id].reduce((sum, line) => sum + live.captions[line].duration, 0)
+    const returned = spoken + dialogueMix.release
+    assert.ok(endSeconds >= Math.max(8, returned) && endSeconds <= Math.max(10, returned + 1), id + ' ' + endSeconds)
     await page.waitForFunction(() => !window.film.playing)
     assert.equal(await page.evaluate(() => window.ends), 1)
     paintings.push({ slot: id, ...moment, endSeconds, invalidVideoRecovered: id === 'draw' })

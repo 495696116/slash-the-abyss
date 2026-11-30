@@ -63,11 +63,12 @@ async function verifyGrips(frame, ids = ['student', 'master']) {
     assert.equal(g.id, weapon, frame + ' ' + who + ' blade')
     assert.equal(g.parent, 'RightHand', frame + ' ' + who)
     const error = Math.hypot(...g.grip.map((coord, i) => coord - g.wrist[i]))
-    assert.ok(error < 0.08, JSON.stringify({ frame, who, g }))
+    assert.ok(error <= (who === 'student' ? .068 : .08), JSON.stringify({ frame, who, g }))
     const edgeMeters = Math.hypot(...g.tip.map((coord, i) => coord - g.grip[i]))
     assert.ok(edgeMeters > 0.72 && edgeMeters < 1.6, JSON.stringify({ frame, who, edgeMeters }))
     if (g.id !== 'W02')
-      assert.ok(Math.abs(g.axisForearmDot) < 0.015 && g.tipThumbDot > 0.99, JSON.stringify({ frame, who, g }))
+      assert.ok((g.carried ? g.axisForearmDot >= -.1 : Math.abs(g.axisForearmDot) < .015) &&
+        g.tipThumbDot > .99, JSON.stringify({ frame, who, g }))
     if (/^W0[456]$/.test(g.id)) assert.ok(g.edgeForearmDot > 0.99, JSON.stringify({ frame, who, g }))
     assert.ok(
       skin.weightedVertices > 30 && skin.nearestHandSurface < 0.047 && skin.maxHandReach < 0.27,
@@ -313,16 +314,22 @@ try {
   })
   assert.deepEqual(await page.locator('.title-menu button span').allTextContents(), ['踏入山门', '自由演武', '断刃宗卷', '音画键位'])
   assert.ok(await page.locator('.title-identity h1 img').isVisible() && await page.locator('.title-seal').isVisible())
+  if (entry.presentation.titleLoop) await page.waitForFunction(() => {
+    const v = document.querySelector('.title-screen.has-loop video')
+    return v && !v.paused && v.readyState >= 2 && v.currentTime > 1
+  })
   await shot('01-斩渊断刃关-侧颜封面')
   await page.getByRole('button', { name: '点击踏入山门' }).click()
-  await page.waitForFunction(() => Number(document.querySelector('.paint-frame')?.dataset.elapsed) > 1.05)
-  const painting = await page.locator('.paint-frame').evaluate((el) => ({
-    slot: el.parentElement.dataset.slot,
-    ratio: el.clientWidth / el.clientHeight,
-    speaker: el.querySelector('small').textContent,
-    subtitle: el.querySelector('span').textContent
-  }))
-  assert.ok(Math.abs(painting.ratio - 2.35) < 0.01 && painting.speaker && painting.subtitle)
+  await page.waitForFunction(() => {
+    const film = document.querySelector('.pavo-film:not([hidden])')
+    return (film?.querySelector('video')?.currentTime || Number(film?.querySelector('.paint-frame')?.dataset.elapsed)) > 1.2
+  })
+  const opening = await page.locator('.pavo-film').evaluate(el => {
+    const video = el.querySelector('video'), painting = el.querySelector('.paint-frame')
+    return { slot: el.dataset.slot, track: el.dataset.track, ratio: video ? video.videoWidth / video.videoHeight : painting.clientWidth / painting.clientHeight }
+  })
+  assert.equal(opening.slot, 'intro')
+  assert.ok(Math.abs(opening.ratio - (entry.presentation.cutscenes.intro ? 16 / 9 : 2.35)) < .01)
   const visibleLine = page.locator('.film-dialogue:visible')
   assert.equal(await visibleLine.locator('small').innerText(), '萧断岳')
   assert.equal(await visibleLine.locator('span').innerText(), '十年前，为师把一条腿留在了门外。')
@@ -334,8 +341,24 @@ try {
   await page.keyboard.press('F3')
   assert.ok(await page.locator('.probe').isVisible())
   await page.keyboard.press('F3')
+  const roadStart = await page.evaluate(() => window.__ZHANYUAN_DEBUG__.exportReplayBundle())
+  const roadStance = await page.evaluate(() => {
+    const d = window.__ZHANYUAN_DEBUG__
+    let s = d.getState()
+    for (let frame = 0; frame < 360; frame++) {
+      const foe = s.enemies[0], dx = foe.x - s.player.x, dz = foe.z - s.player.z
+      const distance = Math.hypot(dx, dz)
+      s = d.step(1, distance > 4.4 ? { x: dx / distance, z: dz / distance } : {})
+      d.renderFrame()
+      if (s.enemies[0].mode === 'windup' && s.enemies[0].age >= 5 && s.player.mode === 'idle' && !s.player.stride)
+        return d.measureHeroCarry()
+    }
+  })
+  assert.equal(roadStance?.clip, 'ready_idle')
+  assert.ok(roadStance.ankles >= .28 && roadStance.ankles <= .40 && roadStance.blade[2] > .8)
+  await shot('02-山腰古道-镇关铜傀对决', 'combat')
+  await page.evaluate(b => window.__ZHANYUAN_DEBUG__.loadReplayBundle(b), roadStart)
   await fight('patrol')
-  await shot('02-山腰古道-镇关铜傀对决', 'overview')
   const patrol = await state()
   assert.ok(patrol.enemies.length === 3 && patrol.enemies.every((a) => a.kind === 'sentinel'))
   await verifyGrips('铜傀起手', ['shade-0', 'shade-1', 'shade-2'])
@@ -529,7 +552,7 @@ try {
       {
         gpu,
         coverPose,
-        painting,
+        opening,
         gate: final.gateRig,
         gateInMotion,
         gateFlash,

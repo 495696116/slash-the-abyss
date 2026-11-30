@@ -74,6 +74,7 @@ export class TitleScreen {
       for (const event of ['pointerenter', 'focus']) button.addEventListener(event, () => this.select(button))
     }
     this.element.addEventListener('click', listen, { capture: true })
+    this.element.addEventListener('pointermove', listen, { once: true, passive: true })
     this.video.addEventListener('playing', () => {
       if (this.animating) this.element.classList.add('has-loop')
       this.runSnow()
