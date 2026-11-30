@@ -11,6 +11,7 @@ import { Terrain, FrostGrass, skyAndRanges, terrainY } from './terrain'
 import { Weather } from './weather'
 import { gateX, gateZ } from './abyss-gate'
 import { Rift } from './rift'
+import { updateDebugHud } from './debug-hud'
 import { direction, type World, type Actor, type Kind } from './types'
 
 const v = (x = 0, y = 0, z = 0) => new T.Vector3(x, y, z)
@@ -18,6 +19,13 @@ const clamp = T.MathUtils.clamp
 const smooth = (n: number) => {
   const k = clamp(n, 0, 1)
   return k * k * (3 - 2 * k)
+}
+function cameraFloor(x: number, z: number) {
+  const floor = terrainY(x, z) + 0.32
+  if (!inBridge(z)) return floor
+  const shoulder = Math.abs(x - centerX(z)) - roadWidth(z)
+  if (shoulder > 0.43) return floor
+  return Math.max(floor, groundY(x, z) + (Math.abs(shoulder + 0.05) < 0.48 ? 1.46 : 0.32))
 }
 const ids = ['overview', 'student', 'master', 'gate', 'combat', 'duel', 'bridge', 'loot', 'spell'] as const
 export const cameraPresets = ids.map((id, i) => ({
@@ -48,6 +56,10 @@ export class View {
   private cameraShake = v()
   private cameraPush = v()
   private at = v()
+  private readonly chest = v()
+  private readonly focusOffset = v()
+  private handoff = 0.45
+  private readonly returnRotation = new T.Quaternion()
   private preset = 'auto'
   private lastCamera = ''
   private lastTime = 0
@@ -56,6 +68,7 @@ export class View {
   private highlight = 0
   private speedFov = 0
   private readonly boom = v()
+  private readonly safeEye = v()
   private readonly lockMark = new T.Sprite(new T.SpriteMaterial({ transparent: true, depthWrite: false, toneMapped: false }))
   private ray = new T.Raycaster()
   private loaded = 0
@@ -191,6 +204,7 @@ export class View {
   }
   cameraEvidence() {
     return { fov: this.camera.fov, yaw: this.yaw, lockVisible: this.lockMark.visible, highlight: this.highlight,
+      focusDistance: this.at.distanceTo(this.chest), eye: this.camera.position.toArray(), handoff: this.handoff,
       geometries: this.renderer.info.memory.geometries, textures: this.renderer.info.memory.textures,
       programs: this.renderer.info.programs?.length, arts: this.effects.arts.evidence() }
   }
@@ -199,9 +213,7 @@ export class View {
     const steps = Math.max(1, Math.ceil(ray.length() / 0.27))
     for (let i = 1; i <= steps; i++) {
       const u = i / steps, x = at.x + ray.x * u, z = at.z + ray.z * u, y = at.y + ray.y * u
-      const rail = inBridge(z) && Math.abs(Math.abs(x - centerX(z)) - roadWidth(z) + 0.05) < 0.48
-      const floor = rail ? groundY(x, z) + 1.46 : Math.max(terrainY(x, z), inBridge(z) ? groundY(x, z) : -100) + 0.31
-      if (y < floor || archColumns.some((post) => Math.abs(z - post.z) < 1 && Math.hypot(x - post.x, z - post.z) < 0.88 && y < groundY(x, z) + 7)) {
+      if (y < cameraFloor(x, z)) {
         eye.copy(at).addScaledVector(ray, Math.max(0.08, (i - 1) / steps))
         break
       }
@@ -228,12 +240,38 @@ export class View {
     const k = typeof id === 'number' ? ids[Math.max(0, id - 1)] : id
     this.preset = ids.includes(k as (typeof ids)[number]) ? k : 'auto'
     this.lastCamera = ''
+    this.handoff = 0.45
     return this.preset
+  }
+  private leash(at: T.Vector3) {
+    this.focusOffset.subVectors(at, this.chest).clampLength(0, 3.5)
+    at.copy(this.chest).add(this.focusOffset)
+  }
+  private followPose(s: World, focused: Actor | undefined, eye: T.Vector3, at: T.Vector3, t: number, dt: number, snap: boolean) {
+    const p = s.player, py = groundY(p.x, p.z) + p.y, portrait = this.camera.aspect < 0.92
+    const lead = focused || s.enemies.find((e) => e.id === s.token && e.hp > 0) || s.enemies.find((e) => e.hp > 0)
+    const d = lead ? Math.hypot(lead.x - p.x, lead.z - p.z) : Infinity
+    const near = 1 - smooth((d - 3) / 4)
+    const angle = focused ? direction(focused, p) : this.pointerLook * Math.PI / 10
+    const delta = Math.atan2(Math.sin(angle - this.yaw), Math.cos(angle - this.yaw))
+    this.yaw += delta * (snap ? 1 : 1 - Math.exp(-dt * (focused ? 7.5 : 4.9)))
+    const co = Math.cos(this.yaw), si = Math.sin(this.yaw)
+    const monument = Math.max(1 - smooth(Math.abs(p.z - 21) / 9), 1 - smooth(Math.abs(p.z + 39) / 17))
+    const lift = monument * (1 - near * 0.8)
+    const breathe = Math.sin(t * (p.stride > 0.075 ? 6.8 : 1.7)) * 0.027
+    const reach = portrait ? 5.7 : 4.55 + near * 0.85
+    const share = lead ? near * 0.31 + (focused ? 0.09 : 0) : 0
+    at.set(p.x + (lead ? (lead.x - p.x) * share : 0) + 0.43 * co - 1.1 * si,
+      py + 1.25 + lift * 0.94, p.z + (lead ? (lead.z - p.z) * share : 0) - 1.1 * co - 0.43 * si)
+    eye.set(p.x + reach * si + 0.94 * co, py + 2.02 + 0.63 * near + breathe, p.z + reach * co - 0.94 * si)
+    this.speedFov = T.MathUtils.damp(this.speedFov, p.stride > 0.078 || p.mode === 'counter' ? 3.5 : 0, 5.5, dt)
+    return (portrait ? 62 : 49) + this.speedFov
   }
   private positionCamera(s: World, t: number, snap: boolean, dt: number) {
     const p = s.player,
       b = s.enemies.find((a) => a.kind === 'master') || s.master,
       py = groundY(p.x, p.z)
+    this.chest.set(p.x, py + p.y + 1.12, p.z)
     const mode =
       this.preset !== 'auto'
         ? this.preset
@@ -260,32 +298,21 @@ export class View {
     let eye = v(),
       at = v(),
       fov = 47
-    const focused = s.focusId && s.enemies.find((a) => a.id === s.focusId && a.hp > 0)
+    const focused = s.focusId ? s.enemies.find((a) => a.id === s.focusId && a.hp > 0) : undefined
     this.lockMark.visible = !!focused && mode === 'play'
-    if (mode !== 'play') this.yaw = this.speedFov = 0
+    const framesToPlay = this.preset !== 'auto' ? Infinity
+      : mode === 'brothers' && s.phase === 'bridgeIntro' ? 218 - s.sceneTick
+      : mode === 'draw' ? (s.ruleset === '2.0' ? 913 : 138) - s.sceneTick
+      : mode === 'duel' && b.mode === 'awaken' ? b.duration - b.age
+      : Infinity
+    if (mode !== 'play' && framesToPlay > 32) this.yaw = this.speedFov = 0
     if (mode === 'title') {
       const drift = 0.055 * Math.sin(t * 0.18)
       eye = v(p.x + 0.32 + drift, py + 1.13, p.z + (portrait ? 3.65 : 2.63))
       at = v(p.x + (portrait ? 0.12 : 0.64), py + (portrait ? 1.57 : 1.14), p.z)
       fov = portrait ? 47 : 35
     } else if (mode === 'play') {
-      const lead = focused || s.enemies.find((e) => e.id === s.token && e.hp > 0) || s.enemies.find((e) => e.hp > 0)
-      const d = lead ? Math.hypot(lead.x - p.x, lead.z - p.z) : Infinity
-      const near = 1 - smooth((d - 3) / 4)
-      const angle = focused ? direction(focused, p) : this.pointerLook * Math.PI / 10
-      const delta = Math.atan2(Math.sin(angle - this.yaw), Math.cos(angle - this.yaw))
-      this.yaw += delta * (snap ? 1 : 1 - Math.exp(-dt * (focused ? 7.5 : 4.9)))
-      const co = Math.cos(this.yaw), si = Math.sin(this.yaw)
-      const monument = Math.max(1 - smooth(Math.abs(p.z - 21) / 9), 1 - smooth(Math.abs(p.z + 39) / 17))
-      const lift = monument * (1 - near * 0.8)
-      const breathe = Math.sin(t * (p.stride > 0.075 ? 6.8 : 1.7)) * 0.027
-      const reach = portrait ? 5.7 : 4.55 + near * 0.85
-      const share = lead ? near * 0.31 + (focused ? 0.09 : 0) : 0
-      at.set(p.x + (lead ? (lead.x - p.x) * share : 0) + 0.43 * co - 1.1 * si,
-        py + 1.25 + lift * 0.94, p.z + (lead ? (lead.z - p.z) * share : 0) - 1.1 * co - 0.43 * si)
-      eye.set(p.x + reach * si + 0.94 * co, py + 2.02 + 0.63 * near + breathe, p.z + reach * co - 0.94 * si)
-      this.speedFov = T.MathUtils.damp(this.speedFov, p.stride > 0.078 || p.mode === 'counter' ? 3.5 : 0, 5.5, dt)
-      fov = (portrait ? 62 : 49) + this.speedFov
+      fov = this.followPose(s, focused, eye, at, t, dt, snap)
     } else if (mode === 'overview' && s.stage === 1 && s.enemies.some((e) => e.kind === 'sentinel')) {
       const foe = s.enemies.find((e) => e.hp > 0) || p
       at = v((p.x + foe.x) / 2, groundY(foe.x, foe.z) + 1.12, (p.z + foe.z) / 2 - 0.8)
@@ -497,13 +524,30 @@ export class View {
       }
     }
     if (portrait && !['title', 'play'].includes(mode)) fov += 13
+    if (framesToPlay <= 32) {
+      const endEye = v(), endAt = v(), mix = smooth(1 - framesToPlay / 32)
+      const endFov = this.followPose(s, focused, endEye, endAt, t, dt, snap)
+      this.leash(endAt)
+      this.protectBoom(endAt, endEye)
+      eye.lerp(endEye, mix)
+      at.lerp(endAt, mix)
+      fov = T.MathUtils.lerp(fov, endFov, mix)
+    }
     if (this.preset === 'auto' && this.highlight && s.highlight) {
       const cue = s.highlight, k = this.highlight
       at.x += (cue.x - at.x) * 0.18 * k
       at.z += (cue.z - at.z) * 0.18 * k
     }
-    if (mode === 'play') this.protectBoom(at, eye)
-    const blend = snap || mode !== this.lastCamera ? 1 : 1 - Math.exp(-dt * 9.8)
+    const enteringPlay = mode === 'play' && !!this.lastCamera && this.lastCamera !== mode
+    if (enteringPlay) this.handoff = 0
+    const returning = mode === 'play' && this.handoff < 0.45
+    if (mode === 'play') {
+      this.leash(at)
+      this.protectBoom(at, eye)
+    }
+    const rate = returning ? 1.5 + 8.3 * smooth(this.handoff / 0.45) : 9.8
+    const blend = !returning && (snap || mode !== this.lastCamera) ? 1 : 1 - Math.exp(-dt * rate)
+    if (returning) this.returnRotation.copy(this.camera.quaternion)
     this.camera.position.sub(this.cameraShake).sub(this.cameraPush).lerp(eye, blend)
     this.cameraPush.set(0, 0, 0)
     this.cameraShake.set(0, 0, 0)
@@ -523,13 +567,26 @@ export class View {
       this.cameraShake.set(Math.sin(b.age * 1.7) * kick, Math.cos(b.age * 1.4) * kick * .72, 0)
     }
     this.at.lerp(at, blend)
-    if (mode === 'play') this.protectBoom(this.at, this.camera.position)
+    if (mode === 'play') {
+      this.leash(this.at)
+      this.safeEye.copy(this.camera.position)
+      this.protectBoom(this.at, this.safeEye)
+      this.camera.position.lerp(this.safeEye, returning ? smooth(this.handoff / 0.45) : 1)
+    }
     if (this.preset === 'auto' && this.highlight)
       this.cameraPush.subVectors(this.at, this.camera.position).setLength(.85 * this.highlight)
     this.camera.position.add(this.cameraPush).add(this.cameraShake)
-    this.camera.fov = fov
+    const eyePos = this.camera.position
+    eyePos.y = Math.max(eyePos.y, cameraFloor(eyePos.x, eyePos.z))
+    this.camera.fov = T.MathUtils.lerp(this.camera.fov, fov, blend)
     this.camera.updateProjectionMatrix()
     this.camera.lookAt(this.at)
+    if (returning) {
+      this.handoff = Math.min(0.45, this.handoff + dt)
+      // The camera may return from a distant subject (or a skipped film). Ease the
+      // optical axis as well as the dolly, even though the gameplay focus is leashed.
+      this.camera.quaternion.slerp(this.returnRotation, (1 - blend) * (1 - smooth(this.handoff / 0.45)))
+    }
     this.camera.updateMatrixWorld()
     if (focused && this.lockMark.visible) {
       this.lockMark.position.set(focused.x, groundY(focused.x, focused.z) + 1.23 + focused.y, focused.z)
@@ -571,6 +628,7 @@ export class View {
     this.parked.set(f.kind, [...(this.parked.get(f.kind) || []), f])
   }
   draw(s: World, t: number, snap = false, highlight = 0) {
+    updateDebugHud(s)
     this.highlight = highlight
     this.renderedFrame = s.frame
     const dt = clamp(t - this.lastTime, 1 / 120, 0.12)
@@ -685,7 +743,7 @@ export class View {
     this.rift.update(t)
     this.grass.update(t)
     this.weather.update(t, this.camera, title, s.stage === 3 && !ending)
-    this.scenery.update(s, t, this.camera, dt)
+    this.scenery.update(s, t, this.camera, this.chest, dt)
     this.effects.bagAnchor(document.querySelector('.flask-slot'))
     this.effects.update(s, t, this.camera, this.figures)
     const flame = s.stage === 3 && s.bossPhase === 2 && !ending

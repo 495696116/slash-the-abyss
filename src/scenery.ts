@@ -4,7 +4,7 @@ import { AbyssGate } from './abyss-gate'
 import { SwordWard } from './wards'
 import { Bridge } from './bridge'
 import { bake, box, piece, rod } from './art'
-import { centerX, groundY, placements, randomStream, roadWidth } from './route'
+import { archColumns, centerX, groundY, placements, randomStream, roadWidth } from './route'
 import { availableModels, loader, type AssetMap } from './library'
 import { terrainY } from './terrain'
 import type { World } from './types'
@@ -12,6 +12,55 @@ import type { World } from './types'
 const amber = 0xe8a04e,
   rock = 0x6c7174,
   slate = 0x394650
+
+// A facade can have an open passage. Keep the posts and lintel as separate sight volumes.
+function sightBounds(id: string, root: T.Object3D) {
+  root.updateWorldMatrix(true, false)
+  const box = new T.Box3().setFromObject(root)
+  if (id !== 'P02') return [box]
+  const lintel = box.clone()
+  lintel.min.y += (box.max.y - box.min.y) * 0.60
+  return [...archColumns.map(({ x }) => new T.Box3(
+    new T.Vector3(x - 0.83, box.min.y, box.min.z),
+    new T.Vector3(x + 0.83, lintel.min.y, box.max.z)
+  )), lintel]
+}
+
+class SightOccluder {
+  private opacity = 1
+  private readonly surfaces
+  constructor(readonly bounds: T.Box3[], materials: T.Material[]) {
+    this.surfaces = materials.map(material => {
+      // The hall's hand-built haze and dust have their own alpha and share the live hall clock.
+      const alpha = { value: 1 }
+      if (material instanceof T.ShaderMaterial) {
+        material.uniforms.sightOpacity = alpha
+        material.fragmentShader = 'uniform float sightOpacity;\n' +
+          material.fragmentShader.replace(/void\s+main\s*\(\s*\)/, 'void shadeScenery()') +
+          '\nvoid main(){shadeScenery();gl_FragColor.a *= sightOpacity;}'
+      }
+      return { material, alpha, opacity: material.opacity, transparent: material.transparent, depthWrite: material.depthWrite }
+    })
+  }
+  update(blocked: boolean, dt: number) {
+    const target = blocked ? 0.25 : 1
+    if (this.opacity === target) return
+    const next = T.MathUtils.damp(this.opacity, target, blocked ? 15 : 10, dt)
+    this.opacity = Math.abs(next - target) < 0.002 ? target : next
+    for (const surface of this.surfaces) {
+      const m = surface.material, fading = this.opacity < 1
+      surface.alpha.value = this.opacity
+      m.opacity = surface.opacity * this.opacity
+      m.depthWrite = !fading && surface.depthWrite
+      const transparent = fading || surface.transparent
+      if (m.transparent !== transparent) {
+        m.transparent = transparent
+        m.needsUpdate = true
+      }
+    }
+  }
+}
+
 function fallback(id: string) {
   const g = new T.Group()
   if (id === 'P01') {
@@ -83,11 +132,12 @@ export class Scenery {
   private objects: {
     g: T.Group
     id: string
-    r: number
-    fade: number
     mats: T.Material[]
     height: number
   }[] = []
+  private readonly occluders: SightOccluder[] = []
+  private readonly sight = new T.Ray()
+  private readonly crossing = new T.Vector3()
   private lights: T.PointLight[] = []
   private doors = [new T.Group(), new T.Group()]
   private seals = [new SwordWard(15.7), new SwordWard(-16)]
@@ -109,8 +159,6 @@ export class Scenery {
       this.objects.push({
         g,
         id: p.id,
-        r: p.id === 'P02' ? 4.2 : p.id === 'P04' ? 2.4 : p.id === 'P03' ? 8 : 0.8,
-        fade: 1,
         mats: [],
         height: p.height
       })
@@ -135,11 +183,25 @@ export class Scenery {
     await Promise.all(
       Object.entries(map).map(async ([id, url]) => {
         const model = (await loader.loadAsync(url)).scene
+        if (id === 'P08') model.name = id
         this.models.set(id, model)
       })
     )
-    if (map.P07 && map.P08)
+    if (map.P07 && map.P08) {
       await this.gate.install(this.models.get('P07')!, this.models.get('P08')!, this.models.get('P02')!, maps)
+      this.gate.root.traverse(post => {
+        if (post.name !== 'P08') return
+        const materials = new Map<T.Material, T.Material>()
+        const own = (source: T.Material) => {
+          if (!materials.has(source)) materials.set(source, source.clone())
+          return materials.get(source)!
+        }
+        post.traverse(mesh => {
+          if (mesh instanceof T.Mesh) mesh.material = Array.isArray(mesh.material) ? mesh.material.map(own) : own(mesh.material)
+        })
+        this.occluders.push(new SightOccluder(sightBounds('P08', post), [...materials.values()]))
+      })
+    }
     const noise = maps.noise_erosion
     await Promise.all([stone, ...[...this.seals, ...this.hazards].map((w) => w.load(noise))])
     for (const o of this.objects) {
@@ -156,14 +218,17 @@ export class Scenery {
       pivot.rotation.y = yaw
       pivot.scale.setScalar(scale)
       o.g.add(pivot)
+      const materials = new Map<T.Material, T.Material>()
       node.traverse((n) => {
-        if (!(n instanceof T.Mesh)) return
+        if (!(n instanceof T.Mesh || n instanceof T.Points)) return
         if (o.id === 'P01' || o.id === 'P02' || o.id === 'P03') n.layers.enable(1)
         n.castShadow = true
         n.receiveShadow = true
         const material = (src: T.Material) => {
-          if (src instanceof T.ShaderMaterial && o.id === 'P03') return src
-          const m = src.clone()
+          const existing = materials.get(src)
+          if (existing) return existing
+          const m = src instanceof T.ShaderMaterial && o.id === 'P03' ? src : src.clone()
+          materials.set(src, m)
           if (m instanceof T.MeshStandardMaterial) {
             if (['P04', 'P05', 'P06'].includes(o.id)) {
               m.metalness = 0
@@ -232,6 +297,7 @@ export class Scenery {
         }
         n.material = Array.isArray(n.material) ? n.material.map(material) : material(n.material)
       })
+      this.occluders.push(new SightOccluder(sightBounds(o.id, o.g), o.mats))
     }
   }
   materialEvidence() {
@@ -253,46 +319,28 @@ export class Scenery {
       })
     )
   }
-  update(s: World, time: number, cam: T.PerspectiveCamera, dt: number) {
+  update(s: World, time: number, cam: T.PerspectiveCamera, chest: T.Vector3, dt: number) {
     this.hallClock.value = time
     this.gate.update(s.stage, s.gateOpen, time)
-    const p = s.player,
-      dz = cam.position.z - p.z,
-      dx = cam.position.x - p.x,
-      l2 = dx * dx + dz * dz
+    const ray = this.sight
+    cam.getWorldPosition(ray.origin)
+    ray.direction.subVectors(chest, ray.origin)
+    const lengthSq = ray.direction.lengthSq()
+    ray.direction.normalize()
     for (const o of this.objects) {
-      const pos = o.g.position,
-        dist = pos.distanceToSquared(cam.position)
+      const dist = o.g.position.distanceToSquared(ray.origin)
       o.g.visible = dist < (o.id === 'P03' || o.id === 'P02' ? 172 : 82) ** 2
-      if (
-        s.phase !== 'title' &&
-        o.id !== 'P03' &&
-        o.id !== 'P02' &&
-        Math.hypot(cam.position.x - pos.x, cam.position.z - pos.z) < o.r + 1.45 &&
-        cam.position.y < pos.y + o.height + 0.6
-      ) {
-        o.g.visible = false
-        continue
-      }
-      const u = ((pos.x - p.x) * dx + (pos.z - p.z) * dz) / Math.max(0.001, l2)
-      const hit =
-        u > 0.09 &&
-        u < 1.12 &&
-        Math.hypot(p.x + u * dx - pos.x, p.z + u * dz - pos.z) < o.r &&
-        cam.position.y < pos.y + o.height + 2
-      const fade = T.MathUtils.damp(o.fade, hit ? 0.17 : 1, 13, dt)
-      if (Math.abs(fade - o.fade) > 0.001 || (!hit && o.fade < 1)) {
-        o.fade = Math.abs(1 - fade) < 0.006 ? 1 : fade
-        for (const m of o.mats) {
-          m.opacity = o.fade
-          const transparent = o.fade < 1
-          if (m.transparent !== transparent) {
-            m.transparent = transparent
-            m.depthWrite = !transparent
-            m.needsUpdate = true
-          }
+    }
+    for (const o of this.occluders) {
+      let blocked = false
+      for (const box of o.bounds) {
+        if (lengthSq > 0 && (box.containsPoint(ray.origin) ||
+          (ray.intersectBox(box, this.crossing) && ray.origin.distanceToSquared(this.crossing) < lengthSq))) {
+          blocked = true
+          break
         }
       }
+      o.update(blocked, dt)
     }
     this.lights.forEach((l, i) => {
       l.intensity = (i >= this.lights.length - 2 ? 22 : 13) * (1 + 0.045 * Math.sin(time * 6.5 + i))

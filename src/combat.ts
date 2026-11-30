@@ -32,6 +32,9 @@ import {
 } from './types'
 
 const DT = 1 / 60
+const lightHitstop = 0.065
+const heavyHitstop = 0.11
+const idealCombatSpacing = 1.25
 const health: Record<Kind, number> = {
   student: 120,
   claw: 188,
@@ -100,7 +103,7 @@ function fresh(seed: number, stage: Stage, phase: World['phase']): World {
   return {
     ruleset: '2.0',
     impactRevision: 1,
-    duelRevision: 5,
+    duelRevision: 6,
     chapterRevision: 3,
     seed,
     rng: seed || 1,
@@ -363,6 +366,21 @@ export class Combat {
   private get preciseAim() {
     return this.modern() && (this.state.duelRevision ?? 0) >= 5
   }
+  private get localHits() {
+    return this.modern() && (this.state.duelRevision ?? 0) >= 6
+  }
+  private canRoll(p: Actor) {
+    return p.mode !== 'execute' && (!this.localHits || (p.mode !== 'stun' && p.mode !== 'cast'))
+  }
+  private stopOnHit(victim: Actor, attacker: Actor, heavy: boolean) {
+    if (this.localHits) {
+      const seconds = heavy ? heavyHitstop : lightHitstop
+      victim.stop = Math.max(victim.stop, seconds)
+      if (attacker.mode !== 'dodge') attacker.stop = Math.max(attacker.stop, seconds)
+    } else {
+      victim.stop = attacker.stop = this.modern() ? (heavy ? 0.125 : 0.07) : heavy ? 0.115 : 0.065
+    }
+  }
   private bufferAction(entry: BufferedAction) {
     const s = this.state
     s.buffer = entry.key
@@ -460,6 +478,11 @@ export class Combat {
       victim.id
     )
     impact.source = attacker.id
+    // Posed skin refines this near-side capsule contact when the rig is available.
+    if (this.localHits) {
+      impact.x -= Math.sin(attackAngle) * victim.radius
+      impact.z -= Math.cos(attackAngle) * victim.radius
+    }
     impact.damage = Math.max(1, Math.round(damage))
     impact.emphasis = execute ? 'execute' : broken ? 'break' : heavy ? 'heavy' : undefined
     impact.cut = attacker.combo
@@ -567,7 +590,7 @@ export class Combat {
     const actualDamage = Math.min(e.hp, damage * (back ? 1.18 : 1))
     e.hp = Math.max(0, e.hp - damage * (back ? 1.18 : 1))
     e.posture = Math.max(0, e.posture - posture)
-    e.stop = attacker.stop = this.modern() ? (heavy ? 0.125 : 0.07) : heavy ? 0.115 : 0.065
+    this.stopOnHit(e, attacker, heavy)
     s.stats.landedCount++
     if (back) s.stats.backHits++
     s.stats.backstabRatio = s.stats.backHits / s.stats.landedCount
@@ -697,10 +720,10 @@ export class Combat {
     const roll = s.roll
     if (this.duel ? !roll || s.frame - roll.frame > 10 : p.age > 9) return
     p.burst = 1
-    s.bullet = 21
+    if (!this.localHits) s.bullet = 21
     s.energy = Math.min(100, s.energy + 16)
     this.fx('perfectDodge', roll || p, roll?.facing ?? p.facing, 41, 1.45, 27, p.id)
-    this.highlight('dodge', roll || p)
+    if (!this.localHits) this.highlight('dodge', roll || p)
     this.notice('踏隙　·　极限闪避')
   }
   // A clean sidestep can clear the blade entirely. Test the vacated capsule on the contact beat too.
@@ -712,7 +735,7 @@ export class Combat {
   private takeHit(e: Actor, damage: number, guardDamage = 19) {
     const s = this.state,
       p = s.player
-    if (p.mode === 'execute') return
+    if (p.mode === 'execute' || (this.localHits && p.mode === 'cast')) return
     if (p.mode === 'dodge' && p.age <= 15) {
       this.justDodge()
       return
@@ -744,6 +767,7 @@ export class Combat {
         s.energy = Math.min(100, s.energy + 18)
         const parry = this.fx('parry', p, direction(p, e), 46, 2, 34, e.id)
         if (this.modern()) {
+          if (this.localHits) parry.source = p.id
           parry.emphasis = 'parry'
           this.highlight('parry', e)
           for (const near of living(s))
@@ -768,7 +792,7 @@ export class Combat {
     if (s.ruleset === '2.0' && p.hp > 0 && p.mode === 'idle') action(p, 'stun', 12)
     if (this.modern()) {
       const heavy = e.kind === 'storm_brute' || e.mode === 'rush' || e.mode === 'wave'
-      p.stop = e.stop = heavy ? 0.125 : 0.07
+      this.stopOnHit(p, e, heavy)
       this.contact(p, e, damage, heavy, p.mode === 'stun' && p.posture === 35)
     } else this.fx('wound', p, direction(e, p), 354, 1.1, 26)
     if (p.hp <= 0) {
@@ -847,7 +871,11 @@ export class Combat {
     const mx = Number.isFinite(input.x) ? Math.max(-1, Math.min(1, input.x!)) : 0,
       mz = Number.isFinite(input.z) ? Math.max(-1, Math.min(1, input.z!)) : 0
     const n = Math.hypot(mx, mz)
-    if (s.ruleset === '2.0' && input.ult && s.energy >= 80 && s.soulCooldowns[2] === 0) {
+    if (this.localHits) p.cooldown = Math.max(0, p.cooldown - 1)
+    const canUseItem = !this.localHits || (this.canRoll(p) && p.mode !== 'dodge' &&
+      !(p.cooldown <= 0 && (input.dodge || s.buffer === 'dodge' || s.inputQueue?.some(a => a.key === 'dodge'))))
+    if (canUseItem && s.ruleset === '2.0' && input.ult && s.energy >= 80 && s.soulCooldowns[2] === 0) {
+      if (this.localHits) action(p, 'cast', 12)
       s.energy -= 80
       s.soulCooldowns[2] = 520
       const foe = this.target(input, 6),
@@ -860,7 +888,9 @@ export class Combat {
       }
       this.notice('八卦镇魂刀阵')
     }
-    if (s.ruleset === '2.0' && input.drink && s.flasks > 0 && p.hp < p.maxHp) {
+    if (canUseItem && s.ruleset === '2.0' && input.drink && s.flasks > 0 && p.hp < p.maxHp &&
+        (!this.localHits || (p.mode !== 'cast' && p.mode !== 'recover'))) {
+      if (this.localHits) action(p, 'recover', 18)
       p.hp = Math.min(p.maxHp, p.hp + 45)
       s.flasks--
       this.fx('drink', p, 0, 163, 1.3, 36)
@@ -868,7 +898,10 @@ export class Combat {
     }
     if (this.modern()) {
       const queue = (s.inputQueue ??= [])
-      const startingRoll = input.dodge && p.cooldown <= 0 && p.mode !== 'execute'
+      const leavingAction = this.localHits && p.stop === 0 && p.duration > 0 && p.age + 1 >= p.duration
+      const readyRoll = p.cooldown <= 0 && (this.canRoll(p) || leavingAction)
+      const startingRoll = readyRoll && (input.dodge || (this.localHits &&
+        (s.buffer === 'dodge' || queue.some(entry => entry.key === 'dodge'))))
       const canCounter = this.duel && (startingRoll ||
         (s.roll && s.frame <= s.roll.until && (p.mode === 'dodge' || p.mode === 'idle')))
       for (const [key, pressed] of [
@@ -887,9 +920,12 @@ export class Combat {
       }
       const priority = startingRoll ? 'dodge' : canCounter && queue.some((e) => e.key === 'counter') ? 'counter' : ''
       if (priority && s.buffer !== priority) {
-        if (s.buffer) queue.unshift({ key: s.buffer, frame: s.bufferFrame ?? s.frame, aim: s.bufferAim })
         const i = queue.findIndex((e) => e.key === priority)
-        if (i >= 0) this.bufferAction(queue.splice(i, 1)[0])
+        if (i >= 0) {
+          const next = queue.splice(i, 1)[0]
+          if (s.buffer) queue.unshift({ key: s.buffer, frame: s.bufferFrame ?? s.frame, aim: s.bufferAim })
+          this.bufferAction(next)
+        }
       }
       while (queue.length && s.frame - queue[0].frame > 72) queue.shift()
       if (!s.buffer && queue.length) this.bufferAction(queue.shift()!)
@@ -908,13 +944,17 @@ export class Combat {
       s.bufferTime = 12
     }
     s.guardHeld = !!input.guard
+    if (this.localHits && s.buffer === 'dodge' && p.cooldown <= 0 && this.canRoll(p)) {
+      p.stop = 0
+      delete p.recoil
+    }
     if (p.stop > 0) {
       if (p.freezeFrame !== s.frame) p.stop = Math.max(0, p.stop - DT)
       return
     }
     this.recoil(p)
     p.age++
-    p.cooldown = Math.max(0, p.cooldown - 1)
+    if (!this.localHits) p.cooldown = Math.max(0, p.cooldown - 1)
     p.chain = Math.max(0, p.chain - 1)
     p.posture = Math.min(p.maxPosture, p.posture + (p.mode === 'guard' ? 0.05 : 0.17))
     p.stride = 0
@@ -927,7 +967,7 @@ export class Combat {
       s.guardProtection = false
     }
     if (p.duration && p.age >= p.duration) action(p, 'idle')
-    if (s.buffer === 'dodge' && p.cooldown <= 0 && p.mode !== 'execute') {
+    if (s.buffer === 'dodge' && p.cooldown <= 0 && this.canRoll(p)) {
       const angle = n > 0.1 ? Math.atan2(mx, mz) : p.facing + Math.PI
       p.dx = Math.sin(angle)
       p.dz = Math.cos(angle)
@@ -941,6 +981,7 @@ export class Combat {
       this.fx('dodge', p, angle, 205, 1, 20)
       s.buffer = ''
       this.trigger('on_dodge')
+      if (this.localHits) p.stop = 0
     }
     if (s.buffer === 'counter') {
       if (s.roll && s.frame <= s.roll.until && (p.mode === 'dodge' || p.mode === 'idle')) {
@@ -1034,7 +1075,8 @@ export class Combat {
         const e = living(s).find((a) => a.id === p.lockedTarget)
         if (e) {
           p.facing = direction(p, e)
-          const slide = Math.max(0, Math.min(counter ? 0.54 : heavy ? 0.15 : 0.21, distance(p, e) - 1.25))
+          const stepSlide = counter ? 0.54 : heavy ? 0.15 : 0.21
+          const slide = Math.min(stepSlide, Math.max(0, distance(p, e) - idealCombatSpacing))
           this.move(p, Math.sin(p.facing) * slide, Math.cos(p.facing) * slide)
         } else if (counter) this.move(p, Math.sin(p.facing) * 0.27, Math.cos(p.facing) * 0.27)
       } else if (
@@ -1102,7 +1144,7 @@ export class Combat {
   private enemyTurn(e: Actor, mult: number) {
     const s = this.state,
       p = s.player
-    if (e.hp <= 0) {
+    if (e.hp <= 0 && (!this.localHits || e.stop <= 0)) {
       if (e.mode === 'yield') this.retireBrother(e)
       e.age++
       return
@@ -1474,6 +1516,7 @@ export class Combat {
         if (over <= 0) continue
         const nx = d > 0.0001 ? (b.x - a.x) / d : 1,
           nz = d > 0.0001 ? (b.z - a.z) / d : 0
+        if (this.localHits && a.stop > 0 && b.stop > 0) continue
         const share = a.stop > 0 ? 0 : b.stop > 0 ? 1 : 0.5
         a.x -= nx * over * share
         a.z -= nz * over * share
@@ -1613,7 +1656,7 @@ export class Combat {
       this.focus(i.focus)
       if (s.roll && s.frame > s.roll.until) delete s.roll
       const target = s.focusId && s.enemies.find((e) => e.id === s.focusId)
-      if (target && movingModes.includes(s.player.mode))
+      if (target && (!this.localHits || s.player.stop <= 0) && movingModes.includes(s.player.mode))
         s.player.facing += wrap(direction(s.player, target) - s.player.facing) * 0.32
     }
     s.bullet = Math.max(0, s.bullet - 1)
