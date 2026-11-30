@@ -34,6 +34,8 @@ export function perilous(a: Actor) {
   )
 }
 
+export const dialogueMix = { gain: .45, attack: .065, release: .4 }
+
 export const dialogue = {
   m_intro_1: '十年前，为师把一条腿留在了门外。',
   m_intro_2: '走过这三道坎，我替你开门。',

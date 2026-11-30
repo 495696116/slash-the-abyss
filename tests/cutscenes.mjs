@@ -140,12 +140,13 @@ try {
   )
   const transitions = []
   let installedAfterTitle = false
+  let titleLoop
   game.on('pageerror', (e) => errors.push(e.message))
   game.on('response', (r) => {
     if (r.status() === 404) errors.push(r.url())
   })
   await game.route('**/assets/presentation.json', (r) =>
-    r.fulfill({ json: { ...base, cutscenes: installedAfterTitle ? gameSlots : {} } })
+    r.fulfill({ json: { ...base, titleLoop, cutscenes: installedAfterTitle ? gameSlots : {} } })
   )
   await game.route('**/assets/cutscenes/*.mp4', (r) => r.fulfill({ contentType: 'video/mp4', body: media }))
   await game.goto(url)
@@ -172,8 +173,24 @@ try {
   const enter = game.getByRole('button', { name: '点击踏入山门' })
   await enter.waitFor()
   await game.waitForFunction(() => window.__ZHANYUAN_DEBUG__?.getState().ready)
+  assert.deepEqual(await game.locator('.title-menu button span').allTextContents(), ['踏入山门', '自由演武', '断刃宗卷', '音画键位'])
+  assert.equal(await game.locator('.title-screen video').getAttribute('src'), null)
+  assert.ok(await game.locator('.title-distance').evaluate(img => img.complete && img.naturalWidth >= 1280))
+  await game.getByRole('button', { name: '自由演武' }).click()
+  await game.waitForFunction(() => {
+    const s = window.__ZHANYUAN_DEBUG__.getState()
+    return s.stage === 3 && s.freeTrial && s.souls.length === 2 && s.phase === 'battle'
+  })
+  titleLoop = '/assets/cutscenes/00-title-loop.mp4'
+  await game.evaluate(() => window.__ZHANYUAN_DEBUG__.reset({ initialState: { phase: 'title' } }))
+  await game.waitForFunction(() => {
+    const video = document.querySelector('.title-screen.has-loop video')
+    return video?.loop && video.muted && !video.paused && video.currentTime > 0
+  })
+  const titleVideo = await game.locator('.title-screen video').elementHandle()
   installedAfterTitle = true
   await enter.click()
+  assert.ok(await titleVideo.evaluate(video => video.paused))
   await scene('intro', true)
   await game.evaluate(() => {
     const d = window.__ZHANYUAN_DEBUG__,

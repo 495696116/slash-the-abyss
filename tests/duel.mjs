@@ -56,7 +56,7 @@ try {
     return [rect.left + x * rect.width, rect.top + y * rect.height]
   }, id)
   const mouseHits = []
-  for (const [leftX, rightX, z] of [[2.4, 4.3, 35.2], [1.65, 4.4, 36.7]]) {
+  for (const [leftX, rightX, z] of [[2.4, 4.3, 35.2], [1.65, 4.4, 36.7], [2.2, 4.55, 35.65]]) {
     const targets = foes.map((e, i) => ({ ...e, x: i ? rightX : leftX, z, hp: 1000, maxHp: 1000 }))
     for (const mode of ['idle', 'light', 'heavy']) {
       const player = { ...p, facing: Math.atan2(leftX - p.x, z - p.z), mode, age: 0,
@@ -74,6 +74,7 @@ try {
       mouseHits.push([mode, hit.player.lockedTarget])
     }
   }
+  assert.equal(mouseHits.length, 9)
   evidence.aimedHits = mouseHits
   const neighbors = foes.map((e, i) => ({ ...e, x: i ? 4.3 : 2.4, z: 35.2 }))
   await load({ ...quiet, enemies: neighbors }, true)
@@ -251,6 +252,21 @@ try {
     false
   )
   evidence.dodge = { counterBoundary: counters, perfectWindowTicks: 10, echoLifeTicks: echo.life }
+  await load({ ...quiet, energy: 40, enemies: [{ ...foes[0], mode: 'windup', age: 30, duration: 36 }] })
+  const breath = await page.evaluate(async () => {
+    const d = window.__ZHANYUAN_DEBUG__
+    d.step(1, { dodge: true, x: 1 })
+    d.resume()
+    const start = performance.now(), samples = []
+    while (performance.now() - start < 500) {
+      await new Promise(resolve => requestAnimationFrame(resolve))
+      const s = d.getState()
+      if (s.highlight?.kind === 'dodge') samples.push(s.timeScale)
+    }
+    return { minimum: Math.min(...samples), restored: samples.at(-1), refund: d.getState().energy - 40 }
+  })
+  assert.ok(Math.abs(breath.minimum - .66) < .002 && breath.restored === 1 && breath.refund >= 16, JSON.stringify(breath))
+  evidence.dodge.live = breath
 
   const readyStrike = { ...foes[0], mode: 'strike', duration: 17, age: 4 }
   await load({ ...quiet, enemies: [readyStrike] })
@@ -436,6 +452,30 @@ try {
   }
   assert.ok(pinePixels > 1000 && white === 0, JSON.stringify({ pinePixels, white }))
   evidence.pines = { pinePixels, white }
+
+  // Walk behind a real gatepost, then sight through the opening with the normal follow camera.
+  const [west, east] = base.terracePillars
+  const behindGate = (x) => load({ ...quiet, player: { ...p, x, z: west.z - 2.2 } })
+  await behindGate(west.x - .45)
+  const postMaterial = await page.evaluate(() => {
+    const mesh = window.duelScene.getObjectByName('P02').getObjectByProperty('isMesh', true)
+    return [].concat(mesh.material)[0].uuid
+  })
+  const gateSurface = () => page.evaluate(() => {
+    const mesh = window.duelScene.getObjectByName('P02').getObjectByProperty('isMesh', true)
+    const m = [].concat(mesh.material)[0]
+    return [m.uuid, m.opacity, m.transparent, m.depthWrite]
+  })
+  const gateOpacity = (opacity) => wait(value => {
+    const mesh = window.duelScene.getObjectByName('P02').getObjectByProperty('isMesh', true)
+    return [].concat(mesh.material)[0].opacity === value
+  }, opacity)
+  await gateOpacity(.25)
+  assert.deepEqual(await gateSurface(), [postMaterial, .25, true, false])
+  await behindGate((west.x + east.x) / 2)
+  await gateOpacity(1)
+  assert.deepEqual(await gateSurface(), [postMaterial, 1, false, true])
+  evidence.gateOcclusion = { behindPost: .25, openPassage: 1, reusedMaterial: true }
 
   const master = await page.evaluate(() => window.__ZHANYUAN_DEBUG__.reset({ stage: 3, seed: 73 }))
   const finish = {

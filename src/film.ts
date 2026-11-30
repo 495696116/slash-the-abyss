@@ -1,4 +1,5 @@
 import * as T from 'three'
+import type { Scenery } from './scenery'
 import { dialogue, filmCues, scoreDialogue, speaker, type FilmCue } from './beats'
 import { CutsceneManager, presentationReady, refreshPresentation, type Slot } from './cutscenes'
 
@@ -60,6 +61,7 @@ export class StoryFilms extends CutsceneManager {
             if (slot === 'brothers' && painting && voice[next.line]) {
               const take = this.take = new Audio(voice[next.line])
               take.muted = this.silent()
+              this.painting?.watchVoice(take)
               void take.play().then(() => this.heard.add(new URL(take.src).pathname)).catch(() => {})
             }
           }
@@ -198,13 +200,17 @@ export class Film {
     this.finish.uniforms.px.value.set(1 / w, 1 / h)
     this.finish.uniforms.aspect.value = w / h
   }
-  async warmScene(r: T.WebGLRenderer, scene: T.Scene, camera: T.PerspectiveCamera, art: T.Group) {
+  async warmScene(r: T.WebGLRenderer, scene: T.Scene, camera: T.PerspectiveCamera, art: T.Group, scenery: Scenery) {
     const previous = r.getRenderTarget()
     // Live frames go through a linear HDR target. Prime that variant and the ghosts' bone textures
     // before the first fight. The loading screen never presents this offscreen draw.
     r.setRenderTarget(this.source)
-    const compiled = r.compileAsync(scene, camera)
-    r.setRenderTarget(previous)
+    let compiled
+    try {
+      compiled = Promise.all([r.compileAsync(scene, camera), scenery.warmSightlines(r, scene, camera)])
+    } finally {
+      r.setRenderTarget(previous)
+    }
     await compiled
     r.setRenderTarget(this.source)
     for (const slot of art.children) slot.visible = true

@@ -11,7 +11,6 @@ import { Terrain, FrostGrass, skyAndRanges, terrainY } from './terrain'
 import { Weather } from './weather'
 import { gateX, gateZ } from './abyss-gate'
 import { Rift } from './rift'
-import { updateDebugHud } from './debug-hud'
 import { direction, type World, type Actor, type Kind } from './types'
 
 const v = (x = 0, y = 0, z = 0) => new T.Vector3(x, y, z)
@@ -167,7 +166,7 @@ export class View {
       this.parked.set(kind, [...(this.parked.get(kind) || []), figure])
     }
     this.effects.arts.prepareEchoes(this.figures.get('student'))
-    await this.film.warmScene(this.renderer, this.scene, this.camera, this.effects.arts.root)
+    await this.film.warmScene(this.renderer, this.scene, this.camera, this.effects.arts.root, this.scenery)
     this.ready = true
     performance.mark('zhanyuan:pass-ready')
   }
@@ -628,7 +627,6 @@ export class View {
     this.parked.set(f.kind, [...(this.parked.get(f.kind) || []), f])
   }
   draw(s: World, t: number, snap = false, highlight = 0) {
-    updateDebugHud(s)
     this.highlight = highlight
     this.renderedFrame = s.frame
     const dt = clamp(t - this.lastTime, 1 / 120, 0.12)

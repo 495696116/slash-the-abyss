@@ -1,7 +1,8 @@
-// With the dev server running on 4413: node --test tests/camera-occlusion.test.ts
+// Public controls run on the production preview. Two geometry fixtures also need unbundled classes.
 import assert from 'node:assert/strict'
-import { after, before, test } from 'node:test'
+import { after, before, test, type TestContext } from 'node:test'
 import { chromium, type Browser, type Page } from 'playwright'
+import { createServer, type ViteDevServer } from 'vite'
 import { duelist } from './duelist.mjs'
 import { localSoul } from '../shared/rules.mjs'
 import type { Mesh, MeshStandardMaterial, Object3D, PerspectiveCamera } from 'three'
@@ -9,30 +10,46 @@ import type { Scenery } from '../src/scenery.ts'
 import type { View } from '../src/view.ts'
 
 let browser: Browser, page: Page
+let fixtures: ViteDevServer | undefined
+const preview = process.env.PREVIEW_URL || 'http://127.0.0.1:4399'
 const errors: string[] = []
+function observe(page: Page) {
+  page.on('pageerror', error => errors.push(error.message))
+  page.on('console', message => { if (message.type() === 'error') errors.push(message.text()) })
+}
 before(async () => {
   browser = await chromium.launch({
     channel: process.env.CHROME_CHANNEL || (process.platform === 'darwin' ? 'chrome' : undefined),
     args: process.platform === 'darwin' ? ['--use-angle=metal', '--enable-gpu', '--mute-audio'] : ['--mute-audio']
   })
   page = await browser.newPage({ viewport: { width: 1280, height: 720 } })
-  await page.addInitScript(() => performance.setResourceTimingBufferSize(2000))
-  page.on('pageerror', error => errors.push(error.message))
-  page.on('console', message => { if (message.type() === 'error') errors.push(message.text()) })
-  await page.goto(process.env.PREVIEW_URL || 'http://127.0.0.1:4413')
+  observe(page)
+  await page.goto(preview)
   await page.waitForFunction(() => window.__ZHANYUAN_DEBUG__?.getState().ready)
 })
-async function loadedModule(name: string) {
-  return page.evaluate(name => performance.getEntriesByType('resource')
+async function gameModule(t: TestContext, name: string) {
+  if (!fixtures) {
+    fixtures = await createServer({ logLevel: 'error', server: { host: '127.0.0.1', port: 0, hmr: false } })
+    await fixtures.listen()
+  }
+  const fixture = await browser.newPage({ viewport: { width: 1280, height: 720 } })
+  t.after(() => fixture.close())
+  observe(fixture)
+  await fixture.addInitScript(() => performance.setResourceTimingBufferSize(2000))
+  await fixture.goto(fixtures.resolvedUrls!.local[0])
+  await fixture.waitForFunction(() => window.__ZHANYUAN_DEBUG__?.getState().ready)
+  const url = await fixture.evaluate(name => performance.getEntriesByType('resource')
     .find(entry => new URL(entry.name).pathname.endsWith('/src/' + name + '.ts'))!.name, name)
+  return { fixture, url }
 }
 after(async () => {
-  await browser?.close()
+  try { await browser?.close() } finally { await fixtures?.close() }
   assert.deepEqual(errors, [])
 })
 
-test('loaded scenery fades only on the eye–chest segment and reuses opaque materials across six passes', async () => {
-  const results = await page.evaluate(async url => {
+test('loaded scenery fades only on the eye–chest segment and reuses opaque materials across six passes', async t => {
+  const { fixture, url } = await gameModule(t, 'scenery')
+  const results = await fixture.evaluate(async url => {
     const game = window.__ZHANYUAN_DEBUG__, state = game.reset({ stage: 3 })
     const { Scenery } = await import(url)
     const { archColumns } = await import(new URL('./route.ts', url).href)
@@ -89,7 +106,7 @@ test('loaded scenery fades only on the eye–chest segment and reuses opaque mat
     }
     game.renderFrame()
     return results
-  }, await loadedModule('scenery'))
+  }, url)
   for (const r of results) {
     assert.ok(r.first > 0.25 && r.first < 1, JSON.stringify(r))
     assert.deepEqual(r.faded, [0.25, true, false], r.id)
@@ -110,7 +127,7 @@ test('local hitstop holds both actors, preserves queued aim and yields immediate
       const hit = d.step(key === 'heavy' ? 26 : 10, { [key]: true })
       const held = d.step(1, { heavy: true, aimX: 6, aimZ: 39, parryPressed: true })
       const rolled = d.step(1, { dodge: true, x: 1, aimX: -3, aimZ: 26 })
-      return { key, pair: [hit.player.stop, hit.enemies[0].stop], bullet: hit.bullet,
+      return { key, pair: [hit.player.stop, hit.enemies[0].stop], bullet: hit.bullet, cue: hit.highlight,
         hold: [held.player.age - hit.player.age, held.enemies[0].age - hit.enemies[0].age],
         observer: held.enemies[1].walk - hit.enemies[1].walk,
         roll: [rolled.player.mode, rolled.player.stop, rolled.enemies[0].stop],
@@ -122,6 +139,7 @@ test('local hitstop holds both actors, preserves queued aim and yields immediate
     assert.deepEqual(c.pair, [stop, stop])
     assert.deepEqual(c.hold, [0, 0])
     assert.equal(c.bullet, 0)
+    assert.equal(c.cue, undefined)
     assert.ok(c.observer > 0)
     assert.deepEqual(c.roll.slice(0, 2), ['dodge', 0])
     assert.ok(Number(c.roll[2]) > 0)
@@ -130,8 +148,9 @@ test('local hitstop holds both actors, preserves queued aim and yields immediate
   }
 })
 
-test('a skipped awakening hands back the eye, orientation and FOV over 0.45 seconds', async () => {
-  const result = await page.evaluate(async url => {
+test('a skipped awakening hands back the eye, orientation and FOV over 0.45 seconds', async t => {
+  const { fixture, url } = await gameModule(t, 'view')
+  const result = await fixture.evaluate(async url => {
     const game = window.__ZHANYUAN_DEBUG__, state = game.reset({ stage: 3 })
     const { View } = await import(url)
     const { terrainY } = await import(new URL('./terrain.ts', url).href)
@@ -156,7 +175,7 @@ test('a skipped awakening hands back the eye, orientation and FOV over 0.45 seco
       clearance = Math.min(clearance, y - terrainY(x, z))
     }
     return { first, traveled: view.camera.position.distanceTo(start), farthest, clearance, elapsed: view.cameraEvidence().handoff }
-  }, await loadedModule('view'))
+  }, url)
   assert.ok(result.first.eye < 0.35 && result.first.angle < 0.12 && result.first.fov < 0.4, JSON.stringify(result))
   assert.ok(result.traveled > result.first.eye * 8)
   assert.ok(Math.abs(result.first.elapsed - 1 / 60) < 1e-8 && result.elapsed === 0.45)
@@ -187,22 +206,24 @@ test('roll priority covers both sides of a swing and the flask, with stun and ul
     const enemy = { ...base.enemies[0], x: 3, z: 36.22, mode: 'stun' as const, duration: 9000 }
     d.reset({ initialState: { player, enemies: [enemy] } })
     const cut = d.step(9, { light: true })
-    const dodges = [5, 6].map(duelRevision => {
-      d.reset({ initialState: { duelRevision, player, enemies: [
-        { ...enemy, z: 35.5, facing: 0, mode: 'windup', age: 30, duration: 36 }
+    const dodge = (duelRevision: number, z: number) => {
+      d.reset({ initialState: { duelRevision, player, energy: 40, enemies: [
+        { ...enemy, z, facing: 0, mode: 'windup', age: 30, duration: 36 }
       ], token: enemy.id } })
       d.step(1, { dodge: true, x: 1 })
       const s = d.step(10)
-      return [s.effects.some(e => e.type === 'perfectDodge'), s.highlight?.kind || '', s.bullet > 0]
-    })
+      return { feedback: [s.effects.some(e => e.type === 'perfectDodge'), s.highlight?.kind || '', s.bullet > 0], energy: s.energy }
+    }
+    const legacy = dodge(5, 35.5), perfect = dodge(6, 35.5), miss = dodge(6, 27)
     return { interrupts, drink, stun, afterStun, release, afterRelease, dx: cut.player.x - player.x,
-      dz: cut.player.z - player.z, dodges }
+      dz: cut.player.z - player.z, dodges: [legacy.feedback, perfect.feedback, miss.feedback], refund: perfect.energy - miss.energy }
   })
   assert.deepEqual(result.interrupts, Array(7).fill('dodge'))
   assert.deepEqual([result.drink, result.stun, result.afterStun, result.release, result.afterRelease],
     ['recover', 'stun', 'dodge', 'cast', 'dodge'])
   assert.equal(Math.hypot(result.dx, result.dz), 0)
-  assert.deepEqual(result.dodges, [[true, 'dodge', true], [true, '', false]])
+  assert.deepEqual(result.dodges, [[true, 'dodge', true], [true, 'dodge', false], [false, '', false]])
+  assert.ok(Math.abs(result.refund - 16) < 1e-8)
 })
 
 test('nine adjacent-target clicks retain their ground point through both attack buffers', async () => {
@@ -268,6 +289,33 @@ test('F3 reports the effective held keys and L cancels an attack via live keyboa
   await hud.waitFor({ state: 'hidden' })
 })
 
+test('the Canvas2D fallback keeps F3 in sync through a cutscene and a return to combat', async () => {
+  const flat = await browser.newPage()
+  try {
+    await flat.addInitScript(() => Object.defineProperty(window, 'WebGL2RenderingContext', { value: undefined }))
+    observe(flat)
+    await flat.goto(preview)
+    await flat.waitForFunction(() => window.__ZHANYUAN_DEBUG__?.getState().ready)
+    await flat.getByRole('button', { name: '自由演武' }).click()
+    assert.equal(await flat.evaluate(() => window.__ZHANYUAN_DEBUG__.getState().renderer), 'Canvas2D')
+    await flat.keyboard.press('F3')
+    const panel = flat.locator('.combat-diagnostics')
+    await panel.waitFor({ state: 'visible' })
+    await flat.keyboard.down('KeyD')
+    await flat.waitForFunction(() => document.querySelector('.combat-diagnostics div')?.textContent?.includes('按住 KeyD'))
+    await flat.keyboard.up('KeyD')
+    await flat.evaluate(() => window.__ZHANYUAN_DEBUG__.reset({ stage: 3, initialState: { phase: 'draw' } }))
+    await panel.waitFor({ state: 'hidden' })
+    await flat.evaluate(() => window.__ZHANYUAN_DEBUG__.reset({ stage: 1 }))
+    await panel.waitFor({ state: 'visible' })
+    assert.match(await panel.innerText(), /battle \/ 1/)
+    await flat.keyboard.press('F3')
+    await panel.waitFor({ state: 'hidden' })
+  } finally {
+    await flat.close()
+  }
+})
+
 test('voice playback ducks the real music bus and releases in 0.4 seconds on cancellation', async () => {
   // The preceding live input, or this gesture in a filtered run, unlocks Web Audio.
   await page.keyboard.press('KeyM')
@@ -307,7 +355,8 @@ test('painted dialogue ducks its own detached music element and restores it afte
         }
       })
     })
-    await film.goto(process.env.PREVIEW_URL || 'http://127.0.0.1:4413')
+    observe(film)
+    await film.goto(preview)
     await film.getByRole('button', { name: '点击踏入山门' }).click()
     await film.waitForFunction(() => {
       const media: HTMLAudioElement[] = Reflect.get(window, 'filmTestAudio')
@@ -322,6 +371,25 @@ test('painted dialogue ducks its own detached music element and restores it afte
       const media: HTMLAudioElement[] = Reflect.get(window, 'filmTestAudio')
       return media.some(el => el.loop && !el.paused && Math.abs(el.volume - .19) < .001)
     }, undefined, { timeout: 1000 })
+    await film.keyboard.press('Space')
+    await film.waitForFunction(() => !window.__ZHANYUAN_DEBUG__.getState().cinematicVideo)
+    // The bridge script starts revised takes on its own cues, outside the painting's original voice list.
+    const cast = await fetch(new URL('/assets/presentation.json', preview)).then(r => r.json())
+    const take = new URL(cast.audio.voice.m_intro_1, preview)
+    take.searchParams.set('take', 'bridge')
+    cast.audio.voice.b1_intro = take.href
+    cast.captions.b1_intro.text = '师父少了一条腿，才把你背回山上。回去。'
+    await film.route('**/assets/presentation.json', r => r.fulfill({ json: cast }))
+    await film.evaluate(() => {
+      const d = window.__ZHANYUAN_DEBUG__, s = d.reset({ stage: 2 })
+      d.reset({ stage: 2, initialState: { player: { ...s.player, z: 12 }, brothers: { ...s.brothers!, intro: false } } })
+      d.resume()
+    })
+    await film.waitForFunction(url => Reflect.get(window, 'filmTestAudio').some((el: HTMLAudioElement) =>
+      el.src === url && !el.paused && el.currentTime > .1), take.href)
+    await film.waitForFunction(() => Reflect.get(window, 'filmTestAudio').some((el: HTMLAudioElement) =>
+      el.loop && !el.paused && el.src.includes('bgm_brothers') && Math.abs(el.volume - .19 * .45) < .001),
+    undefined, { timeout: 1200 })
   } finally {
     await film.close()
   }

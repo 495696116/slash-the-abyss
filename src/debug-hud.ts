@@ -11,9 +11,7 @@ for (const [axis, reverse] of [[up, down], [down, up], [left, right], [right, le
 const held = new Set<string>()
 const recent: string[] = []
 const forwarded = new WeakSet<Event>()
-let world: World | undefined
 let info: HTMLElement | undefined
-let probe: HTMLElement | null = null
 let nextRead = 0
 
 function record(event: string) {
@@ -54,7 +52,6 @@ function keyboard(e: KeyboardEvent) {
   if (press) held.add(e.code)
   else held.delete(e.code)
   if (!e.repeat) record((press ? '↓' : '↑') + e.code)
-  if (press && !e.repeat && e.code === 'F3') requestAnimationFrame(showExtra)
   if (press && !e.repeat && e.code === 'KeyL' && !e.altKey && !e.ctrlKey && !e.metaKey &&
       document.querySelector('.story.battle') && !document.querySelector('.pavo-film:not([hidden]), dialog[open]')) {
     e.preventDefault()
@@ -64,9 +61,8 @@ function keyboard(e: KeyboardEvent) {
   }
 }
 
-function showExtra() {
-  probe = document.querySelector<HTMLElement>('#interface .probe')
-  if (!probe || probe.hidden) return
+export function updateDebugHud(s: World, probe?: HTMLElement) {
+  if (!probe) return
   if (!info) {
     const shell = document.createElement('aside'), style = document.createElement('style')
     shell.className = 'combat-diagnostics'
@@ -81,21 +77,9 @@ function showExtra() {
     probe.before(shell)
     shell.append(style, probe, info)
   }
-  nextRead = 0
-  updateInfo()
-  if (!world) scheduleFlatRead()
-}
-let flatRead = 0
-function scheduleFlatRead() {
-  window.clearTimeout(flatRead)
-  if (!probe || probe.hidden || world) return
-  flatRead = window.setTimeout(() => { updateInfo(); scheduleFlatRead() }, 150)
-}
-function updateInfo() {
-  if (!info || !probe || probe.hidden || performance.now() < nextRead) return
-  nextRead = performance.now() + 120
-  const s = world ?? window.__ZHANYUAN_DEBUG__?.getState()
-  if (!s) return
+  const now = performance.now()
+  if (now < nextRead) return
+  nextRead = now + 120
   const p = s.player
   const room = s.ruleset === '2.0'
     ? routeClearance(p.x, p.z, p.radius, s.stage, s.stage === 2 && s.ai.law.arenaShrinkLightning)
@@ -105,11 +89,6 @@ function updateInfo() {
     '距边界 ' + room.toFixed(2) + ' m',
     '最近输入 ' + (recent.join('  ') || '—')
   ].join('\n')
-}
-
-export function updateDebugHud(s: World) {
-  world = s
-  if (info) updateInfo()
 }
 
 window.addEventListener('keydown', keyboard, true)

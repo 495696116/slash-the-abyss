@@ -1,6 +1,5 @@
 import { presentationReady, type Presentation } from './cutscenes'
-import { PaintedScene } from './painted-scene'
-import { perilous } from './beats'
+import { dialogueMix, perilous } from './beats'
 import { brotherLines } from './brothers'
 import { catalog, type AssetMap } from './library'
 import type { Effect, World } from './types'
@@ -9,51 +8,6 @@ type Loop = { element: HTMLAudioElement; gain: GainNode; pauseTimer?: number }
 const effectsGain = 0.86
 const musicGain = effectsGain / 3
 const impactLevel = 0.69
-const dialogueBed = 0.45
-const duckAttack = 0.065, duckRelease = 0.4
-
-// The painted interludes own detached media elements outside the gameplay mixer.
-// Bind their actual playback events during this cutscene, including skips and audio-only lines.
-function mixPaintedDialogue() {
-  const play = PaintedScene.prototype.play
-  let release: (() => void) | undefined
-  function bind(this: PaintedScene, ...args: Parameters<PaintedScene['play']>) {
-    PaintedScene.prototype.play = play
-    const bed = this['bed']
-    if (bed) {
-      const full = bed.volume, listeners = new AbortController()
-      const active = new Set<HTMLAudioElement>()
-      let target = full, fade = 0
-      const change = () => {
-        const next = full * (active.size ? dialogueBed : 1)
-        if (next === target) return
-        target = next
-        cancelAnimationFrame(fade)
-        const from = bed.volume, start = performance.now(), duration = 1000 * (active.size ? duckAttack : duckRelease)
-        const ramp = (now: number) => {
-          const k = Math.min(1, Math.max(0, (now - start) / duration))
-          bed.volume = from + (next - from) * k
-          if (k < 1) fade = requestAnimationFrame(ramp)
-        }
-        fade = requestAnimationFrame(ramp)
-      }
-      for (const { element } of this['voices']) {
-        if (!element) continue
-        element.addEventListener('playing', () => { active.add(element); change() }, { signal: listeners.signal })
-        const ended = () => { active.delete(element); change() }
-        for (const event of ['ended', 'pause', 'waiting', 'error'])
-          element.addEventListener(event, ended, { signal: listeners.signal })
-      }
-      release = () => { listeners.abort(); cancelAnimationFrame(fade); bed.volume = full }
-    }
-    return play.apply(this, args)
-  }
-  PaintedScene.prototype.play = bind
-  return () => {
-    if (PaintedScene.prototype.play === bind) PaintedScene.prototype.play = play
-    release?.()
-  }
-}
 const groups: Record<string, RegExp> = {
   swing: /swing|whoosh|slash|swish/,
   hit: /hit|impact|strike/,
@@ -66,7 +20,6 @@ const groups: Record<string, RegExp> = {
 }
 export class AudioDirector {
   private cinemaOn = false
-  private releaseFilmMix?: () => void
   private introFinished = false
   private warned = new Set<string>()
   private covered = new Set<string>()
@@ -163,13 +116,7 @@ export class AudioDirector {
   }
   cinema(on: boolean) {
     this.cinemaOn = on
-    if (on) {
-      this.stopVoice()
-      this.releaseFilmMix ??= mixPaintedDialogue()
-    } else {
-      this.releaseFilmMix?.()
-      this.releaseFilmMix = undefined
-    }
+    if (on) this.stopVoice()
     if (this.master && this.ctx)
       this.master.gain.setTargetAtTime(on || this.muted ? 0 : 0.83, this.ctx.currentTime, 0.018)
   }
@@ -399,7 +346,7 @@ export class AudioDirector {
     if (!this.music || !this.ctx) return
     const gain = this.music.gain, now = this.ctx.currentTime
     gain.cancelAndHoldAtTime(now)
-    gain.linearRampToValueAtTime(musicGain * (speaking ? dialogueBed : 1), now + (speaking ? duckAttack : duckRelease))
+    gain.linearRampToValueAtTime(musicGain * (speaking ? dialogueMix.gain : 1), now + (speaking ? dialogueMix.attack : dialogueMix.release))
   }
   private stopVoice() {
     this.queueVersion++

@@ -6,6 +6,7 @@ import { Combat } from './combat'
 import { scanWalkableGrid } from './arena'
 import { cameraPresets, View } from './view'
 import { UI } from './ui'
+import { updateDebugHud } from './debug-hud'
 import { AudioDirector } from './sound'
 import { HighlightClock } from './highlight'
 import { scanRoute, roadWidth, centerX, groundY, archColumns, bridgeNorth } from './route'
@@ -252,7 +253,7 @@ function updateUI() {
   const s = combat.state
   ui.setLoading(Math.min(view ? view.progress() : 1, presentationLoaded ? 1 : 0.97), view?.loadError)
   ui.draw(s, films.playing)
-  ui.drawProbe(s, frameStats, lastInput)
+  updateDebugHud(s, ui.drawProbe(s, frameStats, lastInput))
   void judge()
 }
 window.addEventListener('keydown', (e) => {

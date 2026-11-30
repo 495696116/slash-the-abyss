@@ -27,7 +27,7 @@ function sightBounds(id: string, root: T.Object3D) {
 }
 
 class SightOccluder {
-  private opacity = 1
+  opacity = 1
   private readonly surfaces
   constructor(readonly bounds: T.Box3[], materials: T.Material[]) {
     this.surfaces = materials.map(material => {
@@ -46,7 +46,10 @@ class SightOccluder {
     const target = blocked ? 0.25 : 1
     if (this.opacity === target) return
     const next = T.MathUtils.damp(this.opacity, target, blocked ? 15 : 10, dt)
-    this.opacity = Math.abs(next - target) < 0.002 ? target : next
+    this.setOpacity(Math.abs(next - target) < 0.002 ? target : next)
+  }
+  setOpacity(value: number) {
+    this.opacity = value
     for (const surface of this.surfaces) {
       const m = surface.material, fading = this.opacity < 1
       surface.alpha.value = this.opacity
@@ -318,6 +321,17 @@ export class Scenery {
         ]
       })
     )
+  }
+  warmSightlines(renderer: T.WebGLRenderer, scene: T.Scene, camera: T.PerspectiveCamera) {
+    // Double-sided lanterns and architecture use different programs when the eye passes behind them.
+    // compileAsync queues those programs synchronously. Restore the visible state before the next frame.
+    const previous = this.occluders.map(o => o.opacity)
+    try {
+      for (const o of this.occluders) o.setOpacity(.25)
+      return renderer.compileAsync(scene, camera)
+    } finally {
+      this.occluders.forEach((o, i) => o.setOpacity(previous[i]))
+    }
   }
   update(s: World, time: number, cam: T.PerspectiveCamera, chest: T.Vector3, dt: number) {
     this.hallClock.value = time

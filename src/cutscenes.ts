@@ -4,6 +4,7 @@ import { PaintedScene } from './painted-scene'
 
 export type Slot = 'intro' | 'brothers' | 'draw' | 'gate'
 export interface Presentation {
+  titleLoop?: string
   cutscenes: Partial<Record<Slot, string>>
   stills?: Partial<Record<Slot, string>>
   captions?: Record<string, { role: string; text: string; duration?: number }>
@@ -38,6 +39,7 @@ export class CutsceneManager {
   private button = document.createElement('button')
   private muteButton = document.createElement('button')
   private applyMute?: (muted: boolean) => void
+  protected painting: PaintedScene | null = null
   syncMute() {
     const muted = this.isMuted()
     this.applyMute?.(muted)
@@ -105,8 +107,7 @@ export class CutsceneManager {
     const url = available.cutscenes[slot],
       still = available.stills?.[slot]
     if (this.playing || (!url && !still)) return false
-    let video: HTMLVideoElement | null = null,
-      painting: PaintedScene | null = null
+    let video: HTMLVideoElement | null = null
     let timer = 0,
       raf = 0,
       complete = false,
@@ -125,7 +126,8 @@ export class CutsceneManager {
       if (closed) return
       closed = true
       stopVideo()
-      painting?.stop()
+      this.painting?.stop()
+      this.painting = null
       this.layer.hidden = true
       this.layer.classList.remove('dissolve')
       this.layer.replaceChildren()
@@ -146,13 +148,13 @@ export class CutsceneManager {
       timer = window.setTimeout(finish, 400)
     }
     const fallback = () => {
-      if (closed || complete || painting) return
+      if (closed || complete || this.painting) return
       stopVideo()
       if (!still) {
         finish()
         return
       }
-      painting = new PaintedScene(slot, still, available, this.isMuted, (url) =>
+      const painting = this.painting = new PaintedScene(slot, still, available, this.isMuted, (url) =>
         this.heard.add(new URL(url).pathname)
       )
       this.layer.dataset.track = 'painting'
@@ -162,7 +164,7 @@ export class CutsceneManager {
     }
     this.applyMute = (muted) => {
       if (video) video.muted = muted
-      painting?.setMuted(muted)
+      this.painting?.setMuted(muted)
     }
     this.syncMute()
     const uiRoot = document.getElementById('interface')

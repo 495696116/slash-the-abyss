@@ -1,6 +1,7 @@
+import { presentationReady, refreshPresentation, type Presentation } from './cutscenes'
+
 const still = '/assets/cutscenes/00-title-still.webp'
 const wordmark = '/assets/v2/ui/title-zhanyuan-gold.webp'
-const loop = '/assets/cutscenes/00-title-loop.mp4'
 
 // Anchors are in the painting's coordinates, including when the viewport crops it.
 const lamps = [
@@ -32,8 +33,8 @@ export class TitleScreen {
   private frame = 0
   private elapsed = 0
   private previous = 0
-  private probe?: AbortController
-  private probed = false
+  private loopCheck?: Promise<Presentation>
+  private firstCheck = true
   private lastWidth = 0
   private lastHeight = 0
   private snow = Array.from({ length: 96 }, () => [Math.random(), Math.random(), Math.random(), Math.random()])
@@ -83,10 +84,7 @@ export class TitleScreen {
       this.runSnow()
     })
     document.addEventListener('visibilitychange', () => {
-      if (document.hidden && !this.video.hasAttribute('src')) {
-        this.probe?.abort()
-        this.probed = false
-      }
+      if (document.hidden && !this.video.hasAttribute('src')) this.loopCheck = undefined
       this.updateMotion()
     })
     this.reduce.addEventListener('change', () => this.updateMotion())
@@ -125,8 +123,7 @@ export class TitleScreen {
     if (visible === this.active) return
     this.active = visible
     if (!visible) {
-      this.probe?.abort()
-      this.probed = false
+      this.loopCheck = undefined
       this.select(this.buttons[0])
     }
     this.updateMotion()
@@ -142,18 +139,13 @@ export class TitleScreen {
   private get animating() { return this.active && !document.hidden && this.moves }
 
   private async findLoop() {
-    const controller = new AbortController()
-    this.probe = controller
-    this.probed = true
-    try {
-      const response = await fetch(loop, { method: 'HEAD', cache: 'no-store', signal: controller.signal })
-      // Static SPA hosts may answer a missing file with a successful HTML fallback.
-      const type = response.headers.get('Content-Type') || ''
-      if (controller.signal.aborted) return
-      if (response.ok ? /html|json/i.test(type) : ![405, 501].includes(response.status)) return
-      this.video.src = loop
-      if (this.animating) await this.video.play()
-    } catch { /* The painting stays live if video is unavailable or autoplay is denied. */ }
+    const check = this.firstCheck ? presentationReady : refreshPresentation()
+    this.firstCheck = false
+    this.loopCheck = check
+    const { titleLoop } = await check
+    if (this.loopCheck !== check || !titleLoop) return
+    this.video.src = titleLoop
+    if (this.animating) await this.video.play().catch(() => {})
   }
 
   private updateMotion() {
@@ -165,7 +157,7 @@ export class TitleScreen {
       this.context?.clearRect(0, 0, this.canvas.width, this.canvas.height)
     } else if (this.video.getAttribute('src')) {
       void this.video.play().catch(() => {})
-    } else if (!this.probed) {
+    } else if (!this.loopCheck) {
       void this.findLoop()
     }
     this.runSnow()

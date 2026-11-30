@@ -723,7 +723,7 @@ export class Combat {
     if (!this.localHits) s.bullet = 21
     s.energy = Math.min(100, s.energy + 16)
     this.fx('perfectDodge', roll || p, roll?.facing ?? p.facing, 41, 1.45, 27, p.id)
-    if (!this.localHits) this.highlight('dodge', roll || p)
+    this.highlight('dodge', roll || p)
     this.notice('踏隙　·　极限闪避')
   }
   // A clean sidestep can clear the blade entirely. Test the vacated capsule on the contact beat too.

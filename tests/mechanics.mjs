@@ -170,6 +170,10 @@ export async function verifyMountainCombat(page) {
     const light = game.step(10, { light: true })
     start()
     const heavy = game.step(26, { heavy: true })
+    start({}, { duelRevision: 5 })
+    const previousLight = game.step(10, { light: true })
+    start({}, { duelRevision: 5 })
+    const previousHeavy = game.step(26, { heavy: true })
     start({ mode: 'strike', age: 4, duration: 17 })
     const parry = game.step(1, { guard: true })
     const buffered = game.step(1, { light: true })
@@ -228,6 +232,7 @@ export async function verifyMountainCombat(page) {
       queuedInputs: [queuedLight.buffer, ...queuedLight.inputQueue.map((e) => e.key)],
       queueReplay: JSON.stringify(again.inputQueue) === JSON.stringify(queuedLight.inputQueue),
       archivedLightStop: archived.player.stop,
+      v41HitStop: [previousLight.player.stop, previousHeavy.player.stop],
       lightHitStop: light.player.stop,
       heavyHitStop: heavy.player.stop,
       parryHitStop: parry.player.stop,
@@ -252,8 +257,9 @@ export async function verifyMountainCombat(page) {
   assert.deepEqual(result.queuedInputs, ['heavy', 'light'])
   assert.ok(result.queueReplay)
   assert.equal(result.archivedLightStop, 0.065)
-  assert.equal(result.lightHitStop, 0.07)
-  assert.equal(result.heavyHitStop, 0.125)
+  assert.deepEqual(result.v41HitStop, [0.07, 0.125])
+  assert.equal(result.lightHitStop, 0.065)
+  assert.equal(result.heavyHitStop, 0.11)
   assert.equal(result.parryHitStop, 0.125)
   assert.equal(result.finisherFrames, 51)
   assert.equal(result.buffered, 'light')

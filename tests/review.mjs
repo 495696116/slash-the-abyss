@@ -102,12 +102,16 @@ async function shot(name, camera = 'auto', hud = true) {
       const banner = document.querySelector('.phase-challenge').getBoundingClientRect()
       const subjects = window.__ZHANYUAN_DEBUG__.frameSubjects()
       const bar = parseFloat(getComputedStyle(document.querySelector('#interface'), '::after').height)
-      return { center: (banner.top + banner.bottom) / (2 * innerHeight), bottom: banner.bottom,
+      return { center: (banner.top + banner.bottom) / (2 * innerHeight), bottom: banner.bottom, bar,
+        bannerText: document.querySelector('.phase-challenge').textContent.trim(),
+        hudVisible: document.querySelector('.hud').getClientRects().length > 0,
+        subtitleVisible: document.querySelector('.awakening-line').getClientRects().length > 0,
         heads: ['student', 'master'].map(id => subjects[id].head[1] * innerHeight),
         footClearance: ['student', 'master'].map(id => innerHeight * (1 - subjects[id].root[1]) - bar) }
     })
     assert.ok(layout.center >= .13 && layout.center <= .17 && layout.heads.every(y => y - layout.bottom >= 6), JSON.stringify(layout))
     assert.ok(layout.footClearance.every(gap => gap >= 6), JSON.stringify(layout))
+    assert.ok(layout.bar > 0 && !layout.bannerText && !layout.hudVisible && !layout.subtitleVisible, JSON.stringify(layout))
   }
   const jpg = await sharp(await page.screenshot())
     .resize(1280)
@@ -307,6 +311,8 @@ try {
     const g = document.querySelector('canvas').getContext('webgl2')
     return g.getParameter(g.getExtension('WEBGL_debug_renderer_info').UNMASKED_RENDERER_WEBGL)
   })
+  assert.deepEqual(await page.locator('.title-menu button span').allTextContents(), ['踏入山门', '自由演武', '断刃宗卷', '音画键位'])
+  assert.ok(await page.locator('.title-identity h1 img').isVisible() && await page.locator('.title-seal').isVisible())
   await shot('01-斩渊断刃关-侧颜封面')
   await page.getByRole('button', { name: '点击踏入山门' }).click()
   await page.waitForFunction(() => Number(document.querySelector('.paint-frame')?.dataset.elapsed) > 1.05)
@@ -317,6 +323,9 @@ try {
     subtitle: el.querySelector('span').textContent
   }))
   assert.ok(Math.abs(painting.ratio - 2.35) < 0.01 && painting.speaker && painting.subtitle)
+  const visibleLine = page.locator('.film-dialogue:visible')
+  assert.equal(await visibleLine.locator('small').innerText(), '萧断岳')
+  assert.equal(await visibleLine.locator('span').innerText(), '十年前，为师把一条腿留在了门外。')
   await shot('04-山门立威-有声动态画卷')
   await page.keyboard.press('Space')
   await page.waitForFunction(() => !window.__ZHANYUAN_DEBUG__.getState().cinematicVideo)

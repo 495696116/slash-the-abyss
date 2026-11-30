@@ -415,7 +415,13 @@ export class UI {
         input?.setSelectionRange(input.value.length, input.value.length)
       }
     }
-    if (s.phase !== 'battle') return
+    if (s.phase !== 'battle') {
+      if (this.lastHud) {
+        this.hud.querySelector('#notice')?.replaceChildren()
+        this.lastHud = ''
+      }
+      return
+    }
     const p = s.player,
       live = s.enemies.filter((e) => e.hp > 0),
       foe = live.find((e) => e.id === s.focusId) || live.find((e) => e.id === s.token) || live[0]
@@ -528,8 +534,9 @@ export class UI {
   }
   drawProbe(state: World, metrics: { fps: number; p95Ms: number }, input: Input) {
     this.probe.hidden = !this.debug || this.review || this.active?.phase === 'title' || this.cinematic
-    if (!this.debug) return
+    if (this.probe.hidden) return
     const p = state.player
     this.probe.textContent = `F3　状态探针\n${metrics.fps.toFixed(1)} FPS　P95 ${metrics.p95Ms.toFixed(1)} ms\n帧 ${state.frame}　${state.phase} / ${state.stage}\n坐标 ${p.x.toFixed(2)}, ${p.z.toFixed(2)}　${p.mode} ${p.age.toFixed(0)}f\n顿帧 ${(p.stop * 1000).toFixed(0)}ms　缓冲 ${state.buffer || '—'}\n进攻令牌 ${state.token || '—'}　师父 ${state.ai.source}\n输入 ${JSON.stringify(input)}\n镜头 ${cameraPresets.length}　种子 ${state.seed}`
+    return this.probe
   }
 }

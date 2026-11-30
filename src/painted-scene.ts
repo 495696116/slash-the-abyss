@@ -1,4 +1,5 @@
 import { randomStream } from './route'
+import { dialogueMix } from './beats'
 import type { Presentation, Slot } from './cutscenes'
 
 const chapters = {
@@ -7,6 +8,7 @@ const chapters = {
   draw: { lines: ['m_phase1_start'], bed: 'bgm_boss', focus: [62, 54] },
   gate: { lines: ['m_defeat_1', 'm_defeat_2'], bed: 'bgm_explore', focus: [34, 59] }
 }
+const musicLevel = 0.19
 type Track = {
   element?: HTMLAudioElement
   role: string
@@ -30,6 +32,10 @@ export class PaintedScene {
   private context = this.particles.getContext('2d')!
   private voices: Track[] = []
   private bed?: HTMLAudioElement
+  private speaking = new Set<HTMLAudioElement>()
+  private voiceEvents = new AbortController()
+  private targetVolume = musicLevel
+  private volumeFrame = 0
   private cue?: HTMLAudioElement
   private current = -1
   private started = 0
@@ -69,7 +75,7 @@ export class PaintedScene {
     if (bed) {
       this.bed = new Audio(bed)
       this.bed.loop = true
-      this.bed.volume = 0.19
+      this.bed.volume = musicLevel
     }
     const fx = slot === 'draw' && (assets.audio.sfx.blade_draw || assets.audio.sfx.heavy_slash_whoosh)
     if (fx) {
@@ -81,7 +87,10 @@ export class PaintedScene {
         info = assets.captions?.[id]
       if (!url && !info) continue
       const element = url ? new Audio(url) : undefined
-      if (element) element.preload = 'auto'
+      if (element) {
+        element.preload = 'auto'
+        this.watchVoice(element)
+      }
       // The closing phrases are separated by recorded breaths in the two long bridge takes.
       const excerpt =
         id === 'b1_intro'
@@ -99,6 +108,34 @@ export class PaintedScene {
         end: 0
       })
     }
+  }
+  watchVoice(element: HTMLAudioElement) {
+    if (!this.bed || this.stopped) return
+    const options = { signal: this.voiceEvents.signal }
+    element.addEventListener('playing', () => {
+      this.speaking.add(element)
+      this.mixMusic()
+    }, options)
+    const release = () => {
+      this.speaking.delete(element)
+      this.mixMusic()
+    }
+    for (const event of ['ended', 'pause', 'waiting', 'error']) element.addEventListener(event, release, options)
+  }
+  private mixMusic() {
+    const bed = this.bed!
+    const volume = musicLevel * (this.speaking.size ? dialogueMix.gain : 1)
+    if (volume === this.targetVolume) return
+    this.targetVolume = volume
+    cancelAnimationFrame(this.volumeFrame)
+    const start = performance.now(), from = bed.volume
+    const duration = 1000 * (this.speaking.size ? dialogueMix.attack : dialogueMix.release)
+    const ramp = (now: number) => {
+      const t = Math.min(1, Math.max(0, (now - start) / duration))
+      bed.volume = from + (volume - from) * t
+      if (t < 1) this.volumeFrame = requestAnimationFrame(ramp)
+    }
+    this.volumeFrame = requestAnimationFrame(ramp)
   }
   setMuted(value: boolean) {
     for (const el of [this.bed, this.cue, ...this.voices.map((track) => track.element)]) {
@@ -262,6 +299,10 @@ export class PaintedScene {
   }
   stop() {
     this.stopped = true
+    this.voiceEvents.abort()
+    this.speaking.clear()
+    cancelAnimationFrame(this.volumeFrame)
+    if (this.bed) this.bed.volume = musicLevel
     cancelAnimationFrame(this.raf)
     for (const el of [this.bed, this.cue, ...this.voices.map((v) => v.element)]) {
       if (el) {

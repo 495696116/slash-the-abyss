@@ -10,6 +10,9 @@ export async function presentations(roots) {
   const result = { cutscenes: {}, stills: {}, captions: {}, audio: { voice: {}, music: {}, sfx: {} } }
   const stills = { intro: '01-intro', brothers: '02-bridge', draw: '03-blade', gate: '04-gate' }
   for (const root of roots) {
+    const title = 'cutscenes/00-title-loop.mp4'
+    const loop = await stat(path.join(root, title)).catch(() => null)
+    if (loop?.isFile() && loop.size > 32) result.titleLoop = '/assets/' + title + '?v=' + Math.trunc(loop.mtimeMs)
     for (const [key, id] of Object.entries(slots)) {
       for (const [field, name] of [
         ['stills', stills[key] + '-still.webp'],
