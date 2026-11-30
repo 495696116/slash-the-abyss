@@ -27,9 +27,9 @@ const smooth = (n: number) => {
 }
 const gateCenter = { x: gateX, z: gateZ }
 const sendoff = [
-  { kind: 'elder', x: gateX + .85, z: gateZ + 20.25 },
-  { kind: 'master', x: gateX + 2.85, z: gateZ + 20.65 },
-  { kind: 'swift', x: gateX + 5.05, z: gateZ + 20.0 }
+  { kind: 'elder', x: gateX - 1.15, z: gateZ + 18.1 },
+  { kind: 'master', x: gateX + 1.15, z: gateZ + 18.5 },
+  { kind: 'swift', x: gateX + 7.75, z: gateZ + 18.0 }
 ] as const
 
 function departingStudent(s: World): FigurePose {
@@ -626,8 +626,8 @@ export class View {
       const settled = s.phase === 'victory', travel = settled ? 1 : smooth((s.sceneTick - 82) / 294)
       const scroll = portrait ? 0 : settled ? 1 : smooth((s.sceneTick - 453) / 121)
       const summitY = groundY(gateX, gateZ)
-      eye.set(gateX + 5.15 + .58 * travel + .72 * scroll, 0, gateZ + 35.6 - 1.2 * travel)
-      eye.y = Math.max(groundY(eye.x, eye.z), summitY) + 2.45 + .35 * travel
+      eye.set(gateX + 4.85 + .55 * travel + .68 * scroll, 0, gateZ + 29.8 - 1.45 * travel)
+      eye.y = Math.max(groundY(eye.x, eye.z), summitY) + 1.85 + .32 * travel
       const axis = v(gateX - eye.x, 0, gateZ - eye.z), distance = axis.length()
       axis.normalize()
       // Fit the nearest possible eave and the nearest soles inside the *visible*
@@ -638,7 +638,7 @@ export class View {
         Math.atan2(groundY(x, z) - .10 - eye.y, (x - eye.x) * axis.x + (z - eye.z) * axis.z - .42)))
       const pitch = (high + low) * .5
       at.set(gateX, eye.y + distance * Math.tan(pitch), gateZ)
-      const safeHeight = Math.min(.745, .92 * this.camera.aspect / 2.35)
+      const safeHeight = Math.min(.725, .915 * this.camera.aspect / 2.35)
       fov = 2 * T.MathUtils.radToDeg(Math.atan(Math.tan((high - low) * .5) / safeHeight))
       horizontalShift = portrait ? 0 : -.08 + .42 * scroll
     } else if (mode === 'draw' || mode === 'master' || mode === 'duel') {

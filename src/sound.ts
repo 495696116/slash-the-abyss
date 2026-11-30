@@ -592,7 +592,7 @@ export class AudioDirector {
     if (!l) {
       const element = new Audio()
       element.loop = true
-      element.preload = 'metadata'
+      element.preload = 'auto'
       const gain = this.ctx!.createGain()
       gain.gain.value = 0
       this.ctx!.createMediaElementSource(element).connect(gain).connect(this.music!)
@@ -620,8 +620,21 @@ export class AudioDirector {
     }
     const startPlayback = () => {
       if (this.cinemaOn || this.musicMode !== id || element.getAttribute('src') !== url) return
-      if (Number.isFinite(element.duration) && element.duration > 32 && element.currentTime < .05)
-        element.currentTime = element.duration * .28
+      if (Number.isFinite(element.duration) && element.duration > 32 && element.currentTime < .05) {
+        const target = element.duration * .28
+        const bufferedEnd = element.buffered.length ? element.buffered.end(element.buffered.length - 1) : 0
+        if (bufferedEnd < target + .25) {
+          element.onprogress = () => {
+            const end = element.buffered.length ? element.buffered.end(element.buffered.length - 1) : 0
+            if (end >= target + .25 || element.readyState >= 4) {
+              element.onprogress = null
+              startPlayback()
+            }
+          }
+          return
+        }
+        element.currentTime = target
+      }
       if (element.paused) {
         const now = this.ctx!.currentTime
         gain.gain.cancelScheduledValues(now)
