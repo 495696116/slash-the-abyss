@@ -40,6 +40,58 @@ function geometry(p: Patch) {
   g.computeBoundingSphere()
   return g
 }
+
+function latticeWindows(clock: T.IUniform<number>) {
+  const positions: number[] = [], uv: number[] = [], indices: number[] = []
+  // The scan's paper recesses are at z ≈ .36. The carved posts project to .40–.43.
+  for (const side of [-1, 1]) for (const [inner, outer] of [[.317, .468], [.536, .69]]) {
+    const left = Math.min(side * inner, side * outer), right = Math.max(side * inner, side * outer)
+    const base = positions.length / 3
+    positions.push(left,-.429,.389, right,-.429,.389, right,-.191,.389, left,-.191,.389)
+    uv.push(0,0, 1,0, 1,1, 0,1)
+    indices.push(base,base+1,base+2, base,base+2,base+3)
+  }
+  const geometry = new T.BufferGeometry()
+  geometry.setAttribute('position', new T.Float32BufferAttribute(positions, 3))
+  geometry.setAttribute('uv', new T.Float32BufferAttribute(uv, 2))
+  geometry.setIndex(indices)
+  const material = new T.ShaderMaterial({
+    uniforms: { clock },
+    vertexShader: `varying vec2 st;varying float bay;
+      void main(){st=uv;bay=position.x;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}`,
+    fragmentShader: `
+      varying vec2 st;varying float bay;uniform float clock;
+      float opening(float p,float width){
+        float edge=abs(fract(p+.5)-.5), aa=min(.20,max(.012,fwidth(p)));
+        return smoothstep(width-aa,width+aa,edge);
+      }
+      float hash(vec2 p){return fract(sin(dot(p,vec2(47.31,89.17)))*19361.71);}
+      float fiber(vec2 p){
+        vec2 i=floor(p),f=fract(p);f=f*f*(3.-2.*f);
+        return mix(mix(hash(i),hash(i+vec2(1,0)),f.x),mix(hash(i+vec2(0,1)),hash(i+1.),f.x),f.y);
+      }
+      void main(){
+        float border=min(min(st.x,1.-st.x),min(st.y,1.-st.y));
+        float upper=smoothstep(.65,.69,st.y);
+        float pane=opening(st.x*3.,.065)*opening(st.y*3.,.050);
+        pane*=mix(1.,opening(st.x*6.,.083)*opening(st.y*6.,.077),upper);
+        float rebate=smoothstep(.012,.034,border);
+        float pulp=.63*fiber(st*vec2(22.,57.)+bay)+.37*fiber(st*vec2(93.,36.));
+        float wick=exp(-length((st-vec2(.40+.14*sin(bay*13.),.30))*vec2(3.5,2.6)));
+        float shade=smoothstep(0.,.20,border)*(.82+.18*opening(st.x*3.+.09,.17));
+        float flame=.97+.020*sin(clock*2.3+bay*14.)+.010*sin(clock*5.2);
+        vec3 paper=(vec3(.172,.114,.062)+vec3(.40,.265,.127)*wick)
+          *(.64+.25*shade+.24*pulp)*flame;
+        float bevel=opening(st.x*3.-.052,.063)*opening(st.y*3.+.042,.052);
+        vec3 wood=vec3(.035,.023,.016)*(.74+.35*pulp+.72*wick)+vec3(.023,.013,.006)*bevel;
+        gl_FragColor=vec4(mix(wood,paper,pane*rebate),1.);
+      }`
+  })
+  const windows = new T.Mesh(geometry, material)
+  windows.name = '镇渊殿木格纸窗'
+  return windows
+}
+
 // Model-space frame of the painted red leaves in P03. Cut crossing triangles and interpolate
 // their UVs so both working hinges retain the relief and paint from the delivered hall.
 export function rigHall(model: T.Object3D, clock: T.IUniform<number>) {
@@ -112,6 +164,7 @@ export function rigHall(model: T.Object3D, clock: T.IUniform<number>) {
     }
   }
   mesh.geometry = geometry(body)
+  mesh.add(latticeWindows(clock))
   for (let i = 0; i < 2; i++) {
     const hinge = leaves[i],
       x = i === 0 ? -0.222 : 0.224
@@ -124,9 +177,9 @@ export function rigHall(model: T.Object3D, clock: T.IUniform<number>) {
     mesh.add(hinge)
   }
   const wall = new T.MeshStandardMaterial({
-    color: 0x413239,
-    emissive: 0x512922,
-    emissiveIntensity: 0.33,
+    color: 0x393332,
+    emissive: 0x59422b,
+    emissiveIntensity: 0.19,
     roughness: 0.84,
     metalness: 0.06
   })
@@ -140,9 +193,9 @@ export function rigHall(model: T.Object3D, clock: T.IUniform<number>) {
   jamb(0, -0.531, 0.457, 0.018)
   jamb(0, -0.162, 0.457, 0.018)
   const ribs = new T.MeshStandardMaterial({
-    color: 0x44272a,
-    emissive: 0x491d18,
-    emissiveIntensity: 0.31,
+    color: 0x3a2c27,
+    emissive: 0x503b29,
+    emissiveIntensity: 0.17,
     roughness: 0.85
   })
   for (const [i, z] of [-0.115, -0.34, -0.48].entries()) {
@@ -166,7 +219,7 @@ export function rigHall(model: T.Object3D, clock: T.IUniform<number>) {
       vertexShader:
         'varying vec2 st;void main(){st=uv;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}',
       fragmentShader:
-        'varying vec2 st;void main(){vec2 d=(st-vec2(.43,.57))*vec2(1.6,1.);float halo=exp(-dot(d,d)*16.);gl_FragColor=vec4(vec3(.13,.012,.027)+vec3(.57,.15,.031)*halo,1.);}'
+        'varying vec2 st;void main(){vec2 d=(st-vec2(.43,.51))*vec2(1.65,1.);float halo=exp(-dot(d,d)*22.);gl_FragColor=vec4(vec3(.029,.024,.023)+vec3(.26,.132,.052)*halo,1.);}'
     })
   )
   rear.position.set(0, -0.347, -0.52)
@@ -188,8 +241,8 @@ export function rigHall(model: T.Object3D, clock: T.IUniform<number>) {
         float d=.17+.70*noise(drift)+.28*noise(drift*2.33);float slant=p.x+.57*p.y-.105*p.z;
         float shafts=exp(-pow((slant-.025)*30.,2.))+.64*exp(-pow((slant+.079)*49.,2.))+.32*exp(-pow((slant-.133)*39.,2.));
         float glow=exp(-length((p.xy-vec2(.053,.054))*vec2(7.,5.)))*(.32+.83*deep);
-        vec3 light=vec3(.049,.006,.018)+vec3(.26,.027,.024)*deep+vec3(.57,.128,.033)*glow+vec3(1.21,.55,.17)*shafts*(.34+.66*deep);
-        float alpha=1.-exp(-stepSize*d*(2.15+1.72*deep));scatter+=trans*alpha*light;trans*=1.-alpha;}
+        vec3 light=vec3(.023,.022,.021)+vec3(.072,.045,.026)*deep+vec3(.26,.142,.058)*glow+vec3(.58,.34,.16)*shafts*(.34+.66*deep);
+        float alpha=1.-exp(-stepSize*d*(1.52+1.32*deep));scatter+=trans*alpha*light;trans*=1.-alpha;}
       float op=1.-trans;gl_FragColor=vec4(scatter/max(.001,op),op);}`
   })
   const volume = new T.Mesh(new T.BoxGeometry(0.438, 0.358, 0.81), haze)
@@ -218,7 +271,7 @@ export function rigHall(model: T.Object3D, clock: T.IUniform<number>) {
       depthWrite: false,
       blending: T.AdditiveBlending,
       vertexShader: `uniform float clock;varying float glow;void main(){vec3 p=position;float f=fract(position.y*17.+position.x*63.);p.y=mod(p.y+clock*(.012+.012*f),.32)-.16;p.x+=sin(clock*.7+f*23.)*.008;glow=sin((p.y+.16)/.32*3.14159)*(.35+.65*f);vec4 m=modelViewMatrix*vec4(p,1.);gl_PointSize=clamp(44./max(1.,-m.z),1.,3.3);gl_Position=projectionMatrix*m;}`,
-      fragmentShader: `varying float glow;void main(){float d=length(gl_PointCoord-.5)*2.;gl_FragColor=vec4(1.12,.41,.10,glow*(1.-smoothstep(.05,1.,d)));}`
+      fragmentShader: `varying float glow;void main(){float d=length(gl_PointCoord-.5)*2.;gl_FragColor=vec4(.63,.39,.17,glow*(1.-smoothstep(.05,1.,d)));}`
     })
   )
   sparks.position.copy(volume.position)

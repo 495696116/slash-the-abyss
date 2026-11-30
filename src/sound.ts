@@ -3,43 +3,64 @@ import { dialogue, dialogueMix, perilous, speaker } from './beats'
 import { brotherCalls } from './brothers'
 import { catalog, type AssetMap } from './library'
 import { bridgeSouth } from './route'
-import type { Effect, World } from './types'
+import type { Effect, Kind, World } from './types'
 type VoiceLine = { id: string; text: string; role: string }
 type Loop = { element: HTMLAudioElement; gain: GainNode; pauseTimer?: number }
+type Weather = 'pines' | 'bridge' | 'storm' | 'dawn'
 const effectsGain = 0.86
 const musicGain = effectsGain / 3
 const confirmationGain = .62
 // The score's fader, through the music bus, sits at 35% of a full confirmation.
 const scoreLevel = confirmationGain * 1.05
 const impactLevel = .56
+// The first fight's theme opens more quietly than the bridge and master cues.
+const weatherLevel = (musicMode: string) => musicMode === 'combat' ? .40 : .90
+function weatherOf(s: World): Weather {
+  if (s.phase === 'ending' || s.phase === 'victory') return 'dawn'
+  return s.stage === 1 ? 'pines' : s.stage === 2 ? 'bridge' : 'storm'
+}
+function place(ctx: BaseAudioContext, gain: GainNode, out: AudioNode, pan: number) {
+  if (!pan) {
+    gain.connect(out)
+    return
+  }
+  const position = ctx.createStereoPanner()
+  position.pan.value = pan
+  gain.connect(position).connect(out)
+  return position
+}
 // Each partial has its own decay so the struck metal loses its bright edge before the body stops ringing.
 function partial(ctx: BaseAudioContext, out: AudioNode, when: number, hz: number, level: number,
-  duration: number, endHz = hz, attack = .005) {
+  duration: number, endHz = hz, attack = .005, pan = 0) {
   const tone = ctx.createOscillator(), gain = ctx.createGain()
   tone.frequency.setValueAtTime(hz, when)
   if (hz !== endHz) tone.frequency.exponentialRampToValueAtTime(endHz, when + duration * .82)
   gain.gain.setValueAtTime(0, when)
   gain.gain.linearRampToValueAtTime(level, when + attack)
   gain.gain.exponentialRampToValueAtTime(.0001, when + duration)
-  tone.connect(gain).connect(out)
-  tone.onended = () => { tone.disconnect(); gain.disconnect() }
+  tone.connect(gain)
+  const position = place(ctx, gain, out, pan)
+  tone.onended = () => { tone.disconnect(); gain.disconnect(); position?.disconnect() }
   tone.start(when)
   tone.stop(when + duration)
 }
 function grit(ctx: BaseAudioContext, out: AudioNode, noise: AudioBuffer, when: number, hz: number,
-  endHz: number, level: number, duration: number, attack: number, q: number) {
+  endHz: number, level: number, duration: number, attack: number, q: number, pan = 0, attackHz = hz) {
   const source = ctx.createBufferSource(), band = ctx.createBiquadFilter(), gain = ctx.createGain()
   source.buffer = noise
+  source.loop = duration > noise.duration
   band.type = 'bandpass'
   band.Q.value = q
   band.frequency.setValueAtTime(hz, when)
-  if (endHz !== hz) band.frequency.exponentialRampToValueAtTime(endHz, when + duration)
+  if (attackHz !== hz) band.frequency.exponentialRampToValueAtTime(attackHz, when + attack)
+  if (endHz !== attackHz) band.frequency.exponentialRampToValueAtTime(endHz, when + duration)
   gain.gain.setValueAtTime(0, when)
   gain.gain.linearRampToValueAtTime(level, when + attack)
   gain.gain.exponentialRampToValueAtTime(.0001, when + duration)
-  source.connect(band).connect(gain).connect(out)
-  source.onended = () => { source.disconnect(); band.disconnect(); gain.disconnect() }
-  source.start(when, Math.random() * (noise.duration - duration), duration)
+  source.connect(band).connect(gain)
+  const position = place(ctx, gain, out, pan)
+  source.onended = () => { source.disconnect(); band.disconnect(); gain.disconnect(); position?.disconnect() }
+  source.start(when, Math.random() * Math.max(0, noise.duration - duration), duration)
 }
 function parryRing(ctx: BaseAudioContext, bus: AudioNode, noise: AudioBuffer, now: number) {
   partial(ctx, bus, now, 88, .21, .090, 42, .003)
@@ -74,13 +95,106 @@ function bladeAccent(ctx: BaseAudioContext, bus: AudioNode, noise: AudioBuffer, 
   partial(ctx, bus, strike + .004, broken ? 1790 : 1170, .095, execute ? .32 : .21)
   return strike
 }
-function footfall(ctx: BaseAudioContext, bus: AudioNode, noise: AudioBuffer, e: Effect) {
-  const now = ctx.currentTime, stone = e.z <= bridgeSouth
+function footfall(ctx: BaseAudioContext, bus: AudioNode, noise: AudioBuffer, e: Effect, weather: Weather) {
+  const now = ctx.currentTime
   const weight = .6 + Math.min(.4, (e.force ?? .12) * 2.2)
-  grit(ctx, bus, noise, now, stone ? 1150 : 1780, stone ? 460 : 840,
-    weight * (stone ? .075 : .092), stone ? .041 : .079, .005, .85)
-  if (stone) partial(ctx, bus, now, 196, weight * .043, .055, 111)
-  else grit(ctx, bus, noise, now + .022, 2350, 1250, weight * .044, .056, .009, 1.15)
+  if (weather === 'pines' && e.z > bridgeSouth) {
+    grit(ctx, bus, noise, now, 1780, 840, weight * .17, .093, .008, 1.2, 0, 1850)
+    grit(ctx, bus, noise, now + .026, 2350, 1250, weight * .105, .069, .007, 1.5, 0, 2600)
+  } else if (weather === 'bridge' || weather === 'pines') {
+    // The northern end of the first trail already meets bare bridge stone.
+    grit(ctx, bus, noise, now, weather === 'pines' ? 1150 : 1280, 670, weight * .14, .037, .003, 1.3, 0, 1280)
+    partial(ctx, bus, now, 210, weight * .105, .095, 174, .003)
+  } else if (weather === 'storm') {
+    partial(ctx, bus, now, 175, weight * .095, .10, 128, .003)
+    grit(ctx, bus, noise, now, 3200, 1960, weight * .23, .087, .006, 1.3)
+    grit(ctx, bus, noise, now + .029, 4800, 3380, weight * .14, .070, .004, 2.1, .25)
+  } else {
+    partial(ctx, bus, now, 308, weight * .08, .10, 242, .004)
+    grit(ctx, bus, noise, now + .012, 910, 620, weight * .08, .05, .006, 1.1)
+  }
+}
+// Render the weather once per location. The live mixer only needs a stereo loop and a crossfade.
+async function renderWeather(weather: Weather, wind?: AudioBuffer) {
+  const seconds = { pines: 22, bridge: 16, storm: 18, dawn: 23 }[weather]
+  const rate = 24000, ctx = new OfflineAudioContext(2, seconds * rate, rate)
+  const mix = ctx.createGain(), noise = ctx.createBuffer(2, 2 * rate, rate)
+  for (let channel = 0; channel < 2; channel++) {
+    const pcm = noise.getChannelData(channel)
+    for (let i = 0; i < pcm.length; i++) pcm[i] = Math.random() * 2 - 1
+  }
+  mix.gain.setValueAtTime(0, 0)
+  mix.gain.linearRampToValueAtTime(1, .008)
+  mix.gain.setValueAtTime(1, seconds - .008)
+  mix.gain.linearRampToValueAtTime(0, seconds)
+  mix.connect(ctx.destination)
+  const air = (low: number, high: number, level: number, cycles: number, q = .82) => {
+    const source = ctx.createBufferSource(), band = ctx.createBiquadFilter(), gain = ctx.createGain()
+    source.buffer = noise
+    source.loop = true
+    band.type = 'bandpass'
+    band.Q.value = q
+    for (let i = 0; i <= 64; i++) {
+      const phase = Math.PI * 2 * i / 64, at = seconds * i / 64
+      const gust = .5 - .32 * Math.cos(cycles * phase) - .18 * Math.cos((cycles + 2) * phase)
+      band.frequency.linearRampToValueAtTime(low + (high - low) * gust, at)
+      gain.gain.linearRampToValueAtTime(level * (.48 + .52 * gust), at)
+    }
+    source.connect(band).connect(gain).connect(mix)
+    source.onended = () => { source.disconnect(); band.disconnect(); gain.disconnect() }
+    source.start()
+    source.stop(seconds)
+  }
+  if (weather === 'pines') {
+    air(770, 1910, .080, 4)
+    if (wind) {
+      const sample = ctx.createBufferSource(), gain = ctx.createGain()
+      sample.buffer = wind
+      sample.loop = true
+      gain.gain.value = .05
+      sample.connect(gain).connect(mix)
+      sample.onended = () => { sample.disconnect(); gain.disconnect() }
+      sample.start()
+      sample.stop(seconds)
+    }
+    for (const at of [2.8, 16.1]) {
+      partial(ctx, mix, at, 294, .028, 2.9, 294, .085, -.40)
+      partial(ctx, mix, at + .019, 771, .011, 1.8, 771, .09, -.34)
+    }
+  } else if (weather === 'bridge') {
+    air(155, 820, .16, 3)
+    air(740, 1490, .064, 4, 3.6)
+    for (const [at, side] of [[.65, -.55], [5.8, .42], [11.4, -.35]]) {
+      grit(ctx, mix, noise, at, 220, 470, .19, .56, .26, 2.7, side)
+      partial(ctx, mix, at, 118, .088, .57, 164, .24, side)
+      for (const lag of [.38, .49]) {
+        partial(ctx, mix, at + lag, 1470, .082, .26, 1470, .002, side)
+        partial(ctx, mix, at + lag, 2335, .042, .18, 2335, .002, side)
+      }
+    }
+  } else if (weather === 'storm') {
+    air(2600, 4450, .12, 2) // Rain curtain beyond the eaves.
+    air(145, 370, .19, 9)  // Low, fluttering brazier flame.
+    for (let at = .04; at < seconds - .2; at += .065 + Math.random() * .14) {
+      grit(ctx, mix, noise, at, 3100 + Math.random() * 2400, 2100, .16, .039, .002, 2.3, Math.random() * 1.6 - .8)
+    }
+    for (const at of [.9, 10.6]) {
+      grit(ctx, mix, noise, at, 170, 58, .27, 1.7, .42, .75)
+      partial(ctx, mix, at + .14, 71, .08, 1.6, 39, .28, -.23)
+      partial(ctx, mix, at + .69, 58, .046, 1.3, 36, .22, .39)
+    }
+  } else {
+    air(360, 740, .052, 2)
+    for (const at of [.24, 9.2, 16.8]) {
+      for (const [hz, level, decay, pan] of [[392, .092, 4.7, -.12], [588, .041, 3.8, .23],
+        [784, .032, 3.1, -.26], [1181, .017, 2.1, .34]]) {
+        partial(ctx, mix, at, hz, level, decay, hz, .042, pan)
+      }
+    }
+  }
+  const buffer = await ctx.startRendering()
+  mix.disconnect()
+  return buffer
 }
 function lootChime(ctx: BaseAudioContext, bus: AudioNode, rare: boolean, pickup: boolean) {
   const now = ctx.currentTime, base = rare ? 932 : 659
@@ -120,12 +234,112 @@ function judgmentSound(ctx: BaseAudioContext, bus: AudioNode, noise: AudioBuffer
   partial(ctx, bus, landing + .009, 761, .065, .68)
   partial(ctx, bus, landing + .015, 1785, .033, .35)
 }
+const guardians = new Set<Kind>(['sentinel', 'elder', 'swift', 'master'])
+function weaponSound(ctx: BaseAudioContext, bus: AudioNode, noise: AudioBuffer, at: number,
+  kind: Kind, contact: boolean, awakened: boolean, pan: number) {
+  if (kind === 'sentinel') {
+    if (contact) {
+      grit(ctx, bus, noise, at, 2860, 1060, .27, .049, .002, 1.5, pan)
+      for (const [hz, level, decay] of [[330, .25, .52], [545, .15, .37], [890, .105, .26]])
+        partial(ctx, bus, at, hz, level, decay, hz, .003, pan)
+    } else {
+      grit(ctx, bus, noise, at, 310, 690, .29, .135, .028, 2.8, pan)
+      partial(ctx, bus, at, 185, .085, .15, 132, .018, pan)
+      grit(ctx, bus, noise, at + .064, 910, 265, .34, .23, .047, .8, pan)
+    }
+  } else if (kind === 'elder') {
+    if (contact) {
+      partial(ctx, bus, at, 172, .23, .17, 154, .003, pan)
+      partial(ctx, bus, at + .014, 381, .09, .11, 358, .002, pan)
+      grit(ctx, bus, noise, at, 1050, 360, .25, .071, .003, 1.2, pan)
+    } else {
+      partial(ctx, bus, at, 72, .34, .36, 38, .039, pan)
+      grit(ctx, bus, noise, at, 510, 130, .45, .29, .064, .67, pan)
+    }
+  } else if (kind === 'swift') {
+    if (contact) {
+      grit(ctx, bus, noise, at, 2250, 1150, .18, .052, .002, 1.4, pan)
+      partial(ctx, bus, at, 1660, .105, .12, 1580, .002, pan)
+    } else {
+      partial(ctx, bus, at, 2450, .17, .105, 920, .004, pan)
+      grit(ctx, bus, noise, at + .008, 4370, 1720, .27, .087, .006, 1.65, pan)
+    }
+  } else {
+    if (contact) {
+      partial(ctx, bus, at, 468, .15, .26, 449, .003, pan)
+      partial(ctx, bus, at, 1277, .084, .19, 1277, .002, pan)
+      grit(ctx, bus, noise, at + .011, 2510, 760, .19, .13, .007, 1.5, pan)
+    } else {
+      partial(ctx, bus, at, awakened ? 85 : 96, awakened ? .34 : .25, awakened ? .48 : .28, 41, .018, pan)
+      grit(ctx, bus, noise, at, 330, 107, .32, .24, .035, .8, pan)
+      grit(ctx, bus, noise, at + .031, awakened ? 5220 : 3470, 1490, awakened ? .40 : .26, .21, .016, 1.5, pan)
+      if (awakened) partial(ctx, bus, at + .12, 126, .14, .34, 47, .022, pan)
+    }
+  }
+}
+function soulSound(ctx: BaseAudioContext, bus: AudioNode, noise: AudioBuffer, e: Effect) {
+  const now = ctx.currentTime
+  switch (e.type) {
+    case 'wave_triple':
+      for (let i = 0; i < 3; i++) {
+        const at = now + i * .062, side = (i - 1) * .48
+        partial(ctx, bus, at, 880 + i * 360, .15, .102, 620 + i * 260, .005, side)
+        grit(ctx, bus, noise, at, 2020 + i * 420, 640, .26, .15, .016, 1.2, side)
+      }
+      break
+    case 'frost_nova':
+      partial(ctx, bus, now, 670, .15, .18, 145, .048)
+      grit(ctx, bus, noise, now, 1740, 560, .24, .16, .058, 1.7)
+      for (const [i, [hz, side]] of [[2900, .48], [3570, -.36], [4390, -.58], [5200, .28]].entries()) {
+        const at = now + .105 + i * .026
+        partial(ctx, bus, at, hz, .11 - i * .012, .33 - i * .039, hz, .002, side)
+        grit(ctx, bus, noise, at, hz, hz * .85, .18, .032, .002, 3.2, side)
+      }
+      break
+    case 'thunder_chain':
+      for (const [i, lag] of [0, .026, .083, .129, .185].entries()) {
+        grit(ctx, bus, noise, now + lag, 5100 + i * 490, 3400, .52, .027, .0015, 4.8, i % 2 ? .52 : -.5)
+      }
+      partial(ctx, bus, now + .09, 108, .33, .56, 39, .008)
+      grit(ctx, bus, noise, now + .14, 270, 58, .41, .64, .075, .76, .16)
+      break
+    case 'vortex_pull': {
+      const pull = (30 - e.age) / 60
+      partial(ctx, bus, now, 155, .22, pull, 44, pull * .78, -.19)
+      partial(ctx, bus, now, 159, .19, pull, 45, pull * .78, .19)
+      grit(ctx, bus, noise, now, 370, 1360, .28, pull, pull * .82, 2.1)
+      partial(ctx, bus, now + pull, 74, .32, .27, 29, .003)
+      break
+    }
+    case 'meteor_cleave': {
+      const fall = (18 - e.age) / 60, impact = now + fall
+      partial(ctx, bus, now, 980, .18, fall, 140, .035, -.31)
+      grit(ctx, bus, noise, now, 2850, 230, .32, fall, fall * .56, 1.1, .26)
+      partial(ctx, bus, impact, 118, .36, .51, 34, .003)
+      grit(ctx, bus, noise, impact, 1180, 92, .52, .37, .006, .74)
+      grit(ctx, bus, noise, impact + .06, 1740, 410, .24, .21, .011, 1.4, .48)
+      break
+    }
+    case 'phantom_clone': {
+      const strike = now + (28 - e.age) / 60
+      grit(ctx, bus, noise, now, 410, 3800, .37, .13, .10, 1.3, -.62)
+      partial(ctx, bus, now + .10, 425, .16, .33, 457, .021, .48)
+      partial(ctx, bus, now + .11, 437, .13, .32, 468, .025, .29)
+      grit(ctx, bus, noise, strike, 6100, 1650, .46, .082, .002, 2.4, .59)
+      partial(ctx, bus, strike, 178, .20, .16, 82, .003, .40)
+      break
+    }
+    default: return false
+  }
+  return true
+}
 const groups: Record<string, RegExp> = {
   swing: /swing|whoosh|slash|swish/,
   hit: /hit|impact|strike/,
   parry: /parry|clang|clash|block/,
   wind: /wind|snow|ambient|blizzard/,
   step: /step|foot/,
+  loot_chime: /^loot_chime$/,
   magic: /magic|soul|burst|spell|thunder|slam/,
   drink: /drink|potion|gourd/
 }
@@ -147,6 +361,9 @@ export class AudioDirector {
   private bank: Record<string, string[]> = {}
   private tracks: Record<string, string> = {}
   private loops = new Map<string, Loop>()
+  private weather?: Weather
+  private weatherBuffers = new Map<Weather, Promise<AudioBuffer>>()
+  private ambience?: { weather: Weather; source: AudioBufferSourceNode; gain: GainNode }
   private prev = new Map<string, string>()
   private lines = new Map<string, VoiceLine>()
   private voices: AssetMap = {}
@@ -229,9 +446,9 @@ export class AudioDirector {
     this.cinemaOn = on
     if (on) {
       this.stopVoice()
+      void this.setWeather()
       // Keep the combat score at its entry cue while the film plays its own soundtrack.
-      for (const [id, loop] of this.loops) {
-        if (id === 'wind') continue
+      for (const loop of this.loops.values()) {
         clearTimeout(loop.pauseTimer)
         loop.pauseTimer = undefined
         loop.element.pause()
@@ -282,8 +499,6 @@ export class AudioDirector {
             .flatMap(([, v]) => v)
         ))
           void this.buffer(url).catch(() => {})
-        const wind = this.bank.wind?.[0]
-        if (wind) this.loop('wind', wind, this.effects!, .13)
       })
     }
     if (this.loops.get(this.musicMode)?.element.paused) this.musicMode = ''
@@ -293,6 +508,7 @@ export class AudioDirector {
   }
   reset() {
     this.stopVoice()
+    void this.setWeather()
     this.introFinished = false
     this.warned.clear()
     this.covered.clear()
@@ -325,10 +541,56 @@ export class AudioDirector {
     }
     return value
   }
+  private async setWeather(weather?: Weather) {
+    if (this.weather === weather) return
+    this.weather = weather
+    if (this.ambience?.weather === weather) return
+    const ctx = this.ctx!
+    let buffer: AudioBuffer | undefined
+    if (weather) {
+      let rendering = this.weatherBuffers.get(weather)
+      if (!rendering) {
+        const wind = weather === 'pines' && this.bank.wind?.[0]
+        rendering = wind
+          ? this.buffer(wind).catch(() => undefined).then(sample => renderWeather(weather, sample))
+          : renderWeather(weather)
+        this.weatherBuffers.set(weather, rendering)
+      }
+      try { buffer = await rendering } catch { this.weatherBuffers.delete(weather) }
+      // A cutscene, retry or another stage may have taken the mixer while the bed was rendering.
+      if (this.weather !== weather || this.ambience?.weather === weather || ctx.state === 'closed') return
+    }
+    const now = ctx.currentTime, fade = weather ? .95 : .035
+    if (this.ambience) {
+      const { gain, source } = this.ambience
+      if (ctx.state === 'running') {
+        gain.gain.cancelAndHoldAtTime(now)
+        gain.gain.linearRampToValueAtTime(0, now + fade)
+        source.stop(now + fade)
+      } else {
+        // A paused audio clock cannot finish a release envelope.
+        source.onended = null
+        source.stop()
+        source.disconnect()
+        gain.disconnect()
+      }
+      this.ambience = undefined
+    }
+    if (!buffer || !weather) return
+    const source = ctx.createBufferSource(), gain = ctx.createGain()
+    source.buffer = buffer
+    source.loop = true
+    gain.gain.setValueAtTime(0, now)
+    gain.gain.linearRampToValueAtTime(weatherLevel(this.musicMode), now + fade)
+    source.connect(gain).connect(this.effects!)
+    source.onended = () => { source.disconnect(); gain.disconnect() }
+    this.ambience = { weather, source, gain }
+    source.start(now)
+  }
   private loop(id: string, url: string, out: GainNode, volume: number) {
     let l = this.loops.get(id)
     if (!l) {
-      const element = new Audio(url)
+      const element = new Audio()
       element.loop = true
       element.preload = 'auto'
       const gain = this.ctx!.createGain()
@@ -339,18 +601,32 @@ export class AudioDirector {
     }
     window.clearTimeout(l.pauseTimer)
     l.pauseTimer = undefined
-    if (l.element.getAttribute('src') !== url) l.element.src = url
-    if (l.element.paused)
-      void l.element
-        .play()
-        .then(() => {
-          if (id !== 'wind') this.heard.music.add(id)
-        })
-        .catch(() => {})
-    const now = this.ctx!.currentTime
-    l.gain.gain.cancelAndHoldAtTime(now)
-    l.gain.gain.linearRampToValueAtTime(volume, now + 0.75)
-    return l
+    const { element, gain } = l
+    if (element.getAttribute('src') !== url) {
+      const cue = () => {
+        if (!Number.isFinite(element.duration) || !element.duration) return
+        element.onloadedmetadata = element.ondurationchange = null
+        if (element.duration > 32 && element.currentTime < .05) element.currentTime = element.duration * .28
+      }
+      element.onloadedmetadata = element.ondurationchange = cue
+      element.src = url
+    }
+    const fadeIn = () => {
+      const now = this.ctx!.currentTime
+      gain.gain.cancelAndHoldAtTime(now)
+      gain.gain.linearRampToValueAtTime(volume, now + .75)
+    }
+    if (element.paused) {
+      const now = this.ctx!.currentTime
+      gain.gain.cancelScheduledValues(now)
+      gain.gain.setValueAtTime(0, now)
+      void element.play().then(() => {
+        if (!this.cinemaOn && this.musicMode === id && element.getAttribute('src') === url) {
+          fadeIn()
+          this.heard.music.add(id)
+        }
+      }).catch(() => {})
+    } else fadeIn()
   }
   private async pickSample(id: string) {
     const direct = this.replacements.sfx[id === 'peril' ? 'parry_clang_heavy' : id]
@@ -384,9 +660,10 @@ export class AudioDirector {
       g.disconnect()
     }
   }
-  private event(e: Effect) {
+  private event(e: Effect, s: World) {
     if ((e.type === 'lootLanded' || e.type === 'pickup') && this.ctx && this.effects) {
       lootChime(this.ctx, this.effects, e.hue === 43, e.type === 'pickup')
+      if (e.type === 'pickup') void this.sample('loot_chime', .085)
       this.heard.sfx.add(e.type)
       return
     }
@@ -395,7 +672,31 @@ export class AudioDirector {
       this.heard.sfx.add('sword_judgment')
       return
     }
-    if (e.type === 'earthStrike' && e.source === 'sword_judgment') return
+    if (e.type === 'earthStrike' && (e.source === 'sword_judgment' || s.effects.some(fx =>
+      fx.type === 'meteor_cleave' && fx.age === e.age + 18 && fx.x === e.x && fx.z === e.z))) return
+    const ctx = this.ctx!, bus = this.effects!, noise = this.swordWind!
+    if (soulSound(ctx, bus, noise, e)) {
+      this.heard.sfx.add(e.type)
+      return
+    }
+    const contact = e.type === 'hit' || e.type === 'bladeImpact'
+    if (contact || e.type === 'enemySlash' || e.type === 'swordWave' || e.type === 'thrust' || e.type === 'heavySlash') {
+      const id = contact ? (e.target || e.owner) : (e.source || e.owner)
+      const actor = s.enemies.find(a => a.id === id)
+      if (actor && guardians.has(actor.kind)) {
+        const at = contact && (e.emphasis === 'heavy' || e.emphasis === 'break')
+          ? bladeAccent(ctx, bus, noise, e.emphasis) : ctx.currentTime
+        const dx = actor.x - s.player.x, dz = actor.z - s.player.z, facing = s.player.facing
+        const pan = .72 * (Math.sin(facing) * dz - Math.cos(facing) * dx) / Math.max(2, Math.hypot(dx, dz))
+        weaponSound(ctx, bus, noise, at, actor.kind, contact, s.bossPhase === 2, pan)
+        if (contact && actor.kind !== 'sentinel')
+          void this.sample(this.replacements.sfx.hit_flesh_armor ? 'hit_flesh_armor' : 'hit', impactLevel * .32, at)
+        else if (e.type === 'heavySlash')
+          void this.sample(this.replacements.sfx.heavy_slash_whoosh ? 'heavy_slash_whoosh' : 'swing', .20, at)
+        this.heard.sfx.add(actor.kind + (contact ? 'Impact' : 'Slash'))
+        return
+      }
+    }
     if (e.type === 'parry' && this.ctx && this.confirmation && this.swordWind) {
       const ctx = this.ctx, bus = this.confirmation, strike = ctx.currentTime + .006
       parryRing(ctx, bus, this.swordWind, strike)
@@ -416,7 +717,7 @@ export class AudioDirector {
       return
     }
     if (e.type === 'footprint' && this.ctx && this.effects && this.swordWind) {
-      footfall(this.ctx, this.effects, this.swordWind, e)
+      footfall(this.ctx, this.effects, this.swordWind, e, weatherOf(s))
       if (this.bank.step?.length) void this.sample('step', .07)
       this.heard.sfx.add('footprint')
       return
@@ -476,7 +777,7 @@ export class AudioDirector {
           thrust: 'swing',
           wound: 'hit'
         } as Record<string, string>
-      )[e.type] || (/nova|cleave|triple|chain|vortex|phantom/.test(e.type) ? 'magic' : '')
+      )[e.type]
     if (group) void this.sample(group, group === 'swing' ? .53 : group === 'hit' ? impactLevel : .73)
   }
   private duckMusic(speaking: boolean) {
@@ -551,9 +852,11 @@ export class AudioDirector {
   }
   update(s: World, playEffects = true, sceneWillNarrate = false) {
     if (!this.ctx || !this.inputReady || this.cinemaOn) return
+    const weather = weatherOf(s)
+    if (weather !== this.weather) void this.setWeather(weather)
     if (s.serial < this.lastFx) this.lastFx = -1
     // One display frame can span six simulation ticks on a busy GPU.
-    if (playEffects) for (const e of s.effects) if (e.id > this.lastFx && e.age <= 6) this.event(e)
+    if (playEffects) for (const e of s.effects) if (e.id > this.lastFx && e.age <= 6) this.event(e, s)
     this.lastFx = s.serial
     const tells = s.enemies.filter((a) => perilous(a) && a.age >= a.duration * 0.37)
     for (const a of tells) if (!this.warned.has(a.id) && playEffects) void this.sample('peril', 0.55)
@@ -569,8 +872,13 @@ export class AudioDirector {
             : 'explore'
     if (musicMode !== this.musicMode) {
       this.musicMode = musicMode
+      if (this.ambience?.weather === weather) {
+        const level = this.ambience.gain.gain, now = this.ctx.currentTime
+        level.cancelAndHoldAtTime(now)
+        level.linearRampToValueAtTime(weatherLevel(musicMode), now + .75)
+      }
       for (const [id, l] of this.loops)
-        if (id !== 'wind' && id !== musicMode && !l.element.paused && l.pauseTimer === undefined) {
+        if (id !== musicMode && !l.element.paused && l.pauseTimer === undefined) {
           const now = this.ctx.currentTime
           l.gain.gain.cancelAndHoldAtTime(now)
           l.gain.gain.linearRampToValueAtTime(0, now + 0.75)
