@@ -1,6 +1,7 @@
 import type { AssetMap } from './library'
 import type { Phase } from './types'
 import { PaintedScene } from './painted-scene'
+import { SceneAudio } from './scene-audio'
 
 export type Slot = 'intro' | 'brothers' | 'draw' | 'gate'
 export interface Presentation {
@@ -39,7 +40,6 @@ export class CutsceneManager {
   private button = document.createElement('button')
   private muteButton = document.createElement('button')
   private applyMute?: (muted: boolean) => void
-  protected painting: PaintedScene | null = null
   syncMute() {
     const muted = this.isMuted()
     this.applyMute?.(muted)
@@ -107,6 +107,8 @@ export class CutsceneManager {
     const url = available.cutscenes[slot],
       still = available.stills?.[slot]
     if (this.playing || (!url && !still)) return false
+    const audio = new SceneAudio(slot, available, this.isMuted, url => this.heard.add(new URL(url, location.href).pathname))
+    let painting: PaintedScene | undefined
     let video: HTMLVideoElement | null = null
     let timer = 0,
       raf = 0,
@@ -126,8 +128,8 @@ export class CutsceneManager {
       if (closed) return
       closed = true
       stopVideo()
-      this.painting?.stop()
-      this.painting = null
+      painting?.stop()
+      audio.stop()
       this.layer.hidden = true
       this.layer.classList.remove('dissolve')
       this.layer.replaceChildren()
@@ -148,28 +150,26 @@ export class CutsceneManager {
       timer = window.setTimeout(finish, 400)
     }
     const fallback = () => {
-      if (closed || complete || this.painting) return
+      if (closed || complete || painting) return
       stopVideo()
       if (!still) {
         finish()
         return
       }
-      const painting = this.painting = new PaintedScene(slot, still, available, this.isMuted, (url) =>
-        this.heard.add(new URL(url).pathname)
-      )
+      painting = new PaintedScene(slot, still, audio)
       this.layer.dataset.track = 'painting'
       this.layer.replaceChildren(painting.frame, this.button, this.muteButton)
       this.layer.hidden = false
       void painting.play(dissolve, dissolve)
     }
     this.applyMute = (muted) => {
-      if (video) video.muted = muted
-      this.painting?.setMuted(muted)
+      if (video) video.muted = audio.externalTrack || muted
+      audio.setMuted(muted)
     }
     this.syncMute()
     const uiRoot = document.getElementById('interface')
     if (uiRoot) uiRoot.inert = true
-    this.close = dissolve
+    this.close = () => { audio.stop(); dissolve() }
     this.cancel = finish
     this.layer.dataset.slot = slot
     this.mix(true)
@@ -184,14 +184,18 @@ export class CutsceneManager {
       return this.playing
     }
     this.layer.dataset.track = 'video'
-    this.layer.replaceChildren(player, this.button, this.muteButton)
+    this.layer.replaceChildren(player, audio.caption, this.button, this.muteButton)
     player.playsInline = true
     player.preload = 'auto'
-    player.muted = this.isMuted()
+    player.muted = audio.externalTrack || this.isMuted()
     const check = () => {
       if (closed || complete || video !== player) return
-      if (Number.isFinite(player.duration) && player.duration - player.currentTime <= 0.4) dissolve()
-      else raf = requestAnimationFrame(check)
+      if (player.ended || (Number.isFinite(player.duration) && player.duration - player.currentTime <= 0.4)) {
+        if (audio.finished) return dissolve()
+        // Hold the closing picture until the last complete take, even for a short replacement clip.
+        if (!player.paused) player.pause()
+      }
+      raf = requestAnimationFrame(check)
     }
     const stalled = () => {
       if (complete || closed) return
@@ -202,10 +206,11 @@ export class CutsceneManager {
       if (closed || complete) return
       clearTimeout(timer)
       this.layer.hidden = false
+      audio.start()
       cancelAnimationFrame(raf)
       check()
     }
-    player.onended = dissolve
+    player.onended = () => { cancelAnimationFrame(raf); check() }
     player.onwaiting = player.onstalled = stalled
     player.onerror = fallback
     stalled()

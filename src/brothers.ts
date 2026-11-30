@@ -1,14 +1,9 @@
 import type { Actor } from './types'
 import * as T from 'three'
-export const brotherLines: Record<string, [string, string]> = {
-  b1_intro: ['沈重山', '小师弟，桥窄。接住我的刀，再谈下山。'],
-  b2_intro: ['陆惊鸿', '山下那东西不肯让你第二招。师兄们肯。'],
-  b1_cover: ['沈重山', '休伤你二师兄！'],
-  b2_taunt: ['陆惊鸿', '眼睛别只跟着刀尖！'],
-  b1_defeated: ['沈重山', '好沉的刀……二师弟，小心他的破势斩！'],
-  b2_defeated: ['陆惊鸿', '这回算你快。别在师父跟前丢了这口气。'],
-  b1_yield: ['沈重山', '臭小子……你的刀，真的成了。'],
-  b2_yield: ['陆惊鸿', '咳……别站在雪里发呆了！去吧，师父还在镇渊殿前等着最后试你一刀！']
+import type { LineId } from './beats'
+export const brotherCalls: Readonly<Record<string, LineId | undefined>> = {
+  b1_intro: 'b1_intro', b2_intro: 'b2_intro', b1_cover: 'b1_cover', b2_taunt: 'b2_taunt',
+  b1_defeated: 'b1_down', b2_defeated: 'b2_down', b1_yield: 'b1_yield', b2_yield: 'b2_yield'
 }
 const v = () => new T.Vector3(),
   q = () => new T.Quaternion()

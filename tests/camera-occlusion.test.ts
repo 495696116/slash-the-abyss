@@ -373,12 +373,11 @@ test('painted dialogue ducks its own detached music element and restores it afte
     }, undefined, { timeout: 1000 })
     await film.keyboard.press('Space')
     await film.waitForFunction(() => !window.__ZHANYUAN_DEBUG__.getState().cinematicVideo)
-    // The bridge script starts revised takes on its own cues, outside the painting's original voice list.
+    // A refreshed cast must use its new URL for the same speaker and line.
     const cast = await fetch(new URL('/assets/presentation.json', preview)).then(r => r.json())
-    const take = new URL(cast.audio.voice.m_intro_1, preview)
+    const take = new URL(cast.audio.voice.b1_intro, preview)
     take.searchParams.set('take', 'bridge')
     cast.audio.voice.b1_intro = take.href
-    cast.captions.b1_intro.text = '师父少了一条腿，才把你背回山上。回去。'
     await film.route('**/assets/presentation.json', r => r.fulfill({ json: cast }))
     await film.evaluate(() => {
       const d = window.__ZHANYUAN_DEBUG__, s = d.reset({ stage: 2 })

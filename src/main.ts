@@ -1,6 +1,6 @@
 import './style.css'
 import { CLIENT_ORACLE_TIMEOUT_MS } from '../shared/oracle-policy.mjs'
-import { StoryFilms, storyReady, refreshStory } from './film'
+import { CutsceneManager, presentationReady, refreshPresentation } from './cutscenes'
 import { fullstack } from './deployment'
 import { Combat } from './combat'
 import { scanWalkableGrid } from './arena'
@@ -17,7 +17,7 @@ let canvas = document.querySelector<HTMLCanvasElement>('#world')!
 const combat = new Combat(),
   highlight = new HighlightClock(),
   sound = new AudioDirector()
-const films = new StoryFilms(
+const films = new CutsceneManager(
   (active) => {
     clearInput()
     sound.cinema(active)
@@ -224,7 +224,7 @@ const ui = new UI({
       updateUI()
       return
     }
-    if (c === 'continue') void refreshStory().then((x) => sound.overrides(x.audio))
+    if (c === 'continue') void refreshPresentation().then(cast => sound.overrides(cast))
     submit({ command: c })
     snap = true
   },
@@ -244,8 +244,8 @@ const ui = new UI({
   }
 })
 let presentationLoaded = false
-void storyReady.then((cast) => {
-  sound.overrides(cast.audio)
+void presentationReady.then((cast) => {
+  sound.overrides(cast)
   presentationLoaded = true
   updateUI()
 })

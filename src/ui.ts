@@ -136,7 +136,6 @@ export class UI {
   private panel = document.createElement('div')
   private hud = document.createElement('div')
   private phaseBanner = document.createElement('div')
-  private awakeningLine = document.createElement('p')
   private tools = document.createElement('div')
   private probe = document.createElement('pre')
   private dialog = document.createElement('dialog')
@@ -186,11 +185,8 @@ export class UI {
     this.phaseBanner.id = 'awakening-banner'
     this.phaseBanner.setAttribute('aria-hidden', 'true')
     this.phaseBanner.hidden = true
-    this.awakeningLine.className = 'awakening-line'
-    this.awakeningLine.textContent = dialogue.m_phase2_roar
-    this.awakeningLine.hidden = true
     this.tools.hidden = true
-    layer.append(this.tools, this.hud, this.panel, this.phaseBanner, this.awakeningLine, this.probe, this.dialog)
+    layer.append(this.tools, this.hud, this.panel, this.phaseBanner, this.probe, this.dialog)
     this.tools.innerHTML = `<span class="ai-status" aria-live="polite"></span><button data-act="mute" class="icon-btn"></button><button data-act="help" class="icon-btn" aria-label="招式谱与暂停" title="招式谱与暂停 (Esc)">${icon('help')}</button>`
     this.soundIcon()
     this.dialog.className = 'mountain-scroll'
@@ -361,7 +357,6 @@ export class UI {
     this.panel.hidden = this.review && s.phase !== 'title'
     const awaken = s.phase === 'battle' && s.stage === 3 && s.enemies[0]?.mode === 'awaken'
     this.phaseBanner.hidden = !awaken
-    this.awakeningLine.hidden = !awaken || this.review || playing
     const cinematic = playing || awaken || ['bridgeIntro', 'bridgeYield', 'draw', 'ending'].includes(s.phase)
     this.filmPlaying = playing
     this.cinematic = cinematic

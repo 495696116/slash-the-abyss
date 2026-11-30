@@ -1,6 +1,6 @@
 import { presentationReady, type Presentation } from './cutscenes'
-import { dialogueMix, perilous } from './beats'
-import { brotherLines } from './brothers'
+import { dialogue, dialogueMix, perilous, speaker } from './beats'
+import { brotherCalls } from './brothers'
 import { catalog, type AssetMap } from './library'
 import type { Effect, World } from './types'
 type VoiceLine = { id: string; text: string; role: string }
@@ -55,22 +55,23 @@ export class AudioDirector {
     try {
       this.muted = localStorage.getItem('zy-muted') === '1'
     } catch {}
-    this.subtitle.className = 'voice-caption'
+    this.subtitle.className = 'voice-caption awakening-line'
+    this.subtitle.hidden = true
     this.subtitle.setAttribute('aria-live', 'polite')
     document.querySelector('#interface')?.append(this.subtitle)
     this.loadTask = this.prepare()
   }
   private async prepare() {
     const [lib, pres] = await Promise.all([catalog, presentationReady])
-    this.replacements = pres.audio
     const a = {
-      voice: { ...lib.audio.voice, ...pres.audio.voice },
       sfx: { ...lib.audio.sfx, ...pres.audio.sfx },
       music: { ...lib.audio.music, ...pres.audio.music }
     }
-    for (const [id, [role, text]] of Object.entries(brotherLines)) this.lines.set(id, { id, role, text })
+    for (const [id, text] of Object.entries(dialogue)) {
+      this.voices[id] = '/assets/audio/voice/' + id + '.mp3'
+      this.lines.set(id, { id, role: speaker(id), text })
+    }
     if (a.music.bgm_brothers) this.tracks.brothers = a.music.bgm_brothers
-    this.voices = a.voice
     for (const [key, re] of Object.entries(groups))
       this.bank[key] = Object.entries(a.sfx)
         .filter(([id]) => re.test(id.toLowerCase()))
@@ -83,15 +84,12 @@ export class AudioDirector {
       const track = Object.entries(a.music).find(([id]) => re.test(id.toLowerCase()))
       if (track) this.tracks[key] = track[1]
     }
-    const manifest = a.voice['voice-manifest']
-    if (manifest) {
-      const data: VoiceLine[] = await fetch(manifest).then((r) => r.json())
-      data.forEach((line) => this.lines.set(line.id, line))
-    }
-    for (const [id, info] of Object.entries(pres.captions || {})) this.lines.set(id, { id, ...info })
+    this.overrides(pres)
     this.inputReady = true
   }
-  overrides(replacement: Presentation['audio']) {
+  overrides(cast: Presentation) {
+    const replacement = cast.audio
+    for (const [id, info] of Object.entries(cast.captions || {})) this.lines.set(id, { id, ...info })
     this.replacements = replacement
     Object.assign(this.voices, replacement.voice)
     for (const [id, url] of Object.entries(replacement.music)) {
@@ -288,9 +286,9 @@ export class AudioDirector {
       this.heard.sfx.add('perfectDodge')
       return
     }
-    if (e.type in brotherLines) {
-      const id = e.type === 'b1_defeated' ? 'b1_down' : e.type === 'b2_defeated' ? 'b2_down' : e.type
-      void this.say([this.voices[id] ? id : e.type])
+    const call = brotherCalls[e.type]
+    if (call) {
+      void this.say([call])
       return
     }
     const direct = (
@@ -356,6 +354,7 @@ export class AudioDirector {
       this.duckMusic(false)
     }
     this.subtitle.replaceChildren()
+    this.subtitle.hidden = true
     this.subtitle.classList.remove('on')
   }
   private async say(ids: string[]) {
@@ -368,10 +367,12 @@ export class AudioDirector {
       if (!line && !url) continue
       const b = url ? await this.buffer(url).catch(() => null) : null
       if (version !== this.queueVersion) return
+      this.subtitle.hidden = !line
       this.subtitle.classList.toggle('on', !!line)
       if (line) {
         const role = document.createElement('small')
         role.textContent = line.role
+        this.subtitle.dataset.line = id
         this.subtitle.dataset.brother = String(/^b[12]_/.test(id))
         this.subtitle.replaceChildren(role, document.createTextNode(line.text))
       }
@@ -394,6 +395,7 @@ export class AudioDirector {
           source.disconnect()
           if (this.speaking === source) {
             this.speaking = null
+            this.subtitle.hidden = true
             this.duckMusic(false)
           }
           resolve()
@@ -404,6 +406,7 @@ export class AudioDirector {
       if (version !== this.queueVersion) return
     }
     if (version === this.queueVersion) {
+      this.subtitle.hidden = true
       this.subtitle.classList.remove('on')
     }
   }
@@ -453,7 +456,7 @@ export class AudioDirector {
       let ids: string[] = []
       if (s.stage === 1 && s.phase === 'battle' && !prev.startsWith('1/battle/'))
         ids = this.introFinished
-          ? ['m_intro_2', 'h_determination']
+          ? ['h_determination']
           : ['m_intro_1', 'm_intro_2', 'h_determination']
       if (s.phase === 'bridgeIntro' && !this.covered.has('bridgeIntro')) ids = ['b1_intro', 'b2_intro']
       if (s.phase === 'bridgeYield') {

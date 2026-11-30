@@ -1617,7 +1617,7 @@ dialog::backdrop {
   display: none !important;
   visibility: hidden !important;
 }
-#interface.is-awakening .voice-caption, .has-film-script .paint-caption { display: none !important; }
+#interface.is-awakening .voice-caption:not([data-line="m_phase2_roar"]) { display: none !important; }
 .phase-challenge {
   position: absolute;
   top: 15.5%;
@@ -1626,7 +1626,7 @@ dialog::backdrop {
   height: 1px;
   pointer-events: none;
 }
-.film-dialogue, .awakening-line {
+.film-dialogue, #interface.is-awakening .awakening-line {
   position: absolute;
   inset-inline: 7%;
   text-align: center;
@@ -1637,9 +1637,10 @@ dialog::backdrop {
   text-wrap: balance;
   text-shadow: 0 2px 5px #060a0ef5, 0 1px 13px #05080b;
 }
-.film-dialogue { bottom: max(7%, calc((100dvh - 100vw / 2.35) / 2 + 2dvh)); z-index: 2; }
+.film-dialogue:not(.paint-caption) { bottom: max(7%, calc((100dvh - 100vw / 2.35) / 2 + 2dvh)); z-index: 2; }
 .film-dialogue small { display: block; color: #c7ad85; font: 500 .62em/1.85 var(--song); letter-spacing: .22em; }
-.awakening-line { bottom: max(3%, calc((100dvh - 100vw / 2.35) / 4 - .85em)); z-index: 5; }
+#interface.is-awakening .awakening-line { transform: none; width: auto; max-width: none; background: none; padding: 0; bottom: max(3%, calc((100dvh - 100vw / 2.35) / 4 - .85em)); z-index: 5; }
+#interface.is-awakening .awakening-line small { display: none; }
 .is-film .cinema h2 { font: 500 clamp(15px, 1.5vw, 23px)/1.7 var(--song); letter-spacing: .15em; }
 .is-film .cinema .chapter { font: 11px/1.6 var(--song); }
 @media (min-width: 700px) and (max-height: 820px) {

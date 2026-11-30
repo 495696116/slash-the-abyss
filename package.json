@@ -1,6 +1,6 @@
 {
   "name": "slash-the-abyss",
-  "version": "5.0.0",
+  "version": "5.1.0",
   "private": true,
   "type": "module",
   "license": "MIT",
@@ -18,7 +18,8 @@
     "sync-v3-assets": "node scripts/sync-v3-assets.mjs",
     "test:seal": "node tests/seal.mjs",
     "test:duel": "node tests/duel.mjs",
-    "test:camera": "node --test tests/camera-occlusion.test.ts"
+    "test:camera": "node --test tests/camera-occlusion.test.ts",
+    "test:voices": "node tests/voices.mjs"
   },
   "dependencies": {
     "three": "0.187.0"
