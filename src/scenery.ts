@@ -6,7 +6,7 @@ import { Bridge } from './bridge'
 import { bake, box, piece, rod } from './art'
 import { archColumns, centerX, groundY, placements, randomStream, roadWidth } from './route'
 import { availableModels, loader, type AssetMap } from './library'
-import { terrainY } from './terrain'
+import { environmentClock, terrainY } from './terrain'
 import type { World } from './types'
 
 const amber = 0xe8a04e,
@@ -87,7 +87,7 @@ function fallback(id: string) {
       rod(g, [u * 0.07, u * 0.79, 0], [x, u * 0.87 + 0.12, z], 0.008, 0x414850)
       const f = piece(g, new T.IcosahedronGeometry(1, 0), 0x334d50, x, u * 0.9 + 0.14, z)
       f.scale.set(0.095 + l * 0.36, 0.048, l * 0.32 + 0.11)
-      const snow = piece(g, new T.IcosahedronGeometry(1, 0), 0x9dacae, x, u * 0.9 + 0.17, z)
+      const snow = piece(g, new T.IcosahedronGeometry(1, 0), 0x87999c, x, u * 0.9 + 0.17, z)
       snow.scale.set(0.08 + l * 0.22, 0.026, l * 0.26 + 0.09)
     }
   } else if (id === 'P06' || id === 'P05') {
@@ -129,7 +129,7 @@ export class Scenery {
   root = new T.Group()
   readonly gate = new AbyssGate()
   private bridge = new Bridge()
-  private hallClock = { value: 0 }
+  private readonly hallClock: T.IUniform<number>
   models = new Map<string, T.Object3D>()
   lamps: T.Vector3[] = []
   private objects: {
@@ -146,6 +146,7 @@ export class Scenery {
   private seals = [new SwordWard(15.7), new SwordWard(-16)]
   private hazards = [new SwordWard(4, true), new SwordWard(-6, true)]
   constructor(scene: T.Scene) {
+    this.hallClock = environmentClock(scene)
     scene.add(this.root)
     // Keep the light list stable across chapters so skin and ghost shaders stay warm.
     this.root.add(this.bridge.root, this.gate.root, this.gate.spill)
@@ -167,14 +168,20 @@ export class Scenery {
       })
       if (p.id === 'P01') this.lamps.push(new T.Vector3(p.x, y + p.height * 0.61, p.z))
     }
-    for (const side of [-1, 1]) this.lamps.push(new T.Vector3(side * 4.25, groundY(0, -50.8) + 3.7, -47.43))
-    this.lamps.forEach((p, i) => {
-      const temple = i >= this.lamps.length - 2,
-        l = new T.PointLight(temple ? 0xff6a39 : 0xffa95f, temple ? 22 : 13, temple ? 12 : 8.5, 2)
+    // Only exposed lantern wicks have atmospheric halos. The paper windows diffuse
+    // the candles inside the hall and cast a smaller pool under the eaves.
+    const lightAt = (p: T.Vector3, temple: boolean) => {
+      const l = new T.PointLight(temple ? 0xedbd85 : 0xffb479, temple ? 10 : 13, temple ? 6.8 : 7.4, 2)
       l.position.copy(p)
+      if (!temple) {
+        l.position.x += Math.sign(centerX(p.z) - p.x) * .20
+        l.position.y -= .08
+      }
       scene.add(l)
       this.lights.push(l)
-    })
+    }
+    this.lamps.forEach(p => lightAt(p, false))
+    for (const side of [-1, 1]) lightAt(new T.Vector3(side * 3.95, groundY(0, -50.8) + 3.45, -49.35), true)
     this.root.add(...[...this.seals, ...this.hazards].map((ward) => ward.root))
   }
   async load(props: AssetMap, maps: AssetMap) {
@@ -259,41 +266,40 @@ export class Scenery {
                       outgoingLight=diffuseColor.rgb*vec3(.21,.25,.30)+vec3(.012,.015,.018);
                     }
                     vec3 outsideNormal = inverseTransformDirection(normal, viewMatrix);
-                    float ceiling = mix(.14,.40,smoothstep(-.55,.42,outsideNormal.y));
+                    float ceiling = mix(.105,.29,smoothstep(-.46,.68,outsideNormal.y));
                     float peak = max(outgoingLight.r,max(outgoingLight.g,outgoingLight.b));
-                    outgoingLight *= min(1.,ceiling/max(peak,.0001));
+                    outgoingLight *= ceiling*(1.-exp(-peak/ceiling))/max(peak,.0001);
                     #include <opaque_fragment>`
                   )
               }
               m.customProgramCacheKey = () => 'matte-mountain-stone-and-pine'
             }
-            if (o.id === 'P04') m.color.multiply(new T.Color(0.39, 0.47, 0.51))
+            if (o.id === 'P04') m.color.multiply(new T.Color(.35, .43, .45))
+            if (o.id === 'P05') m.color.multiply(new T.Color(.62, .66, .68))
             if (o.id === 'P06') m.color.multiply(new T.Color(0.48, 0.56, 0.61))
             if (o.id === 'P02') {
               m.color.multiply(new T.Color(0.73, 0.61, 0.43))
               m.metalness = Math.max(0.2, m.metalness)
             }
           }
-          if (m instanceof T.MeshStandardMaterial && m.map && (o.id === 'P01' || o.id === 'P03')) {
-            const house = o.id === 'P03'
-            m.onBeforeCompile = (program) => {
-              program.vertexShader =
-                'varying vec3 modelPoint;\n' +
-                program.vertexShader.replace(
-                  '#include <begin_vertex>',
-                  '#include <begin_vertex>\nmodelPoint=position;'
-                )
-              program.fragmentShader =
-                'varying vec3 modelPoint;\n' +
-                program.fragmentShader.replace(
-                  '#include <emissivemap_fragment>',
-                  '#include <emissivemap_fragment>\n' +
-                    (house
-                      ? 'float windowMask=step(.31,abs(modelPoint.x))*step(abs(modelPoint.x),.69)*step(-.49,modelPoint.y)*step(modelPoint.y,-.17)*step(.23,modelPoint.z);totalEmissiveRadiance+=vec3(1.2,.33,.058)*windowMask*smoothstep(.24,.59,diffuseColor.r);'
-                      : 'float wick=smoothstep(.15,.42,diffuseColor.r-diffuseColor.b)*smoothstep(.31,.7,diffuseColor.r);totalEmissiveRadiance+=wick*vec3(1.15,.40,.079);')
-                )
+          if (m instanceof T.MeshStandardMaterial && m.map && o.id === 'P03') {
+            m.envMapIntensity = .36
+            m.metalness = .045
+            m.roughness = Math.max(.78, m.roughness)
+            m.onBeforeCompile = shader => {
+              shader.fragmentShader = shader.fragmentShader.replace('#include <roughnessmap_fragment>',
+                '#include <roughnessmap_fragment>\nroughnessFactor=max(.73,roughnessFactor);')
             }
-            m.customProgramCacheKey = () => (house ? 'hall-windows' : 'lamp-flame')
+            m.customProgramCacheKey = () => 'hall-painted-timber'
+          }
+          if (m instanceof T.MeshStandardMaterial && m.map && o.id === 'P01') {
+            m.onBeforeCompile = (program) => {
+              program.fragmentShader = program.fragmentShader.replace('#include <emissivemap_fragment>',
+                `#include <emissivemap_fragment>
+                float wick=smoothstep(.16,.43,diffuseColor.r-diffuseColor.b)*smoothstep(.33,.70,diffuseColor.r);
+                totalEmissiveRadiance+=wick*vec3(.94,.43,.135);`)
+            }
+            m.customProgramCacheKey = () => 'lamp-flame'
           }
           o.mats.push(m)
           return m
@@ -357,7 +363,7 @@ export class Scenery {
       o.update(blocked, dt)
     }
     this.lights.forEach((l, i) => {
-      l.intensity = (i >= this.lights.length - 2 ? 22 : 13) * (1 + 0.045 * Math.sin(time * 6.5 + i))
+      l.intensity = (i >= this.lamps.length ? 10 : 13) * (1 + .029 * Math.sin(time * 4.8 + i))
     })
     this.hazards.forEach((ward, i) => {
       const active = s.stage === 2 && s.phase === 'battle' && s.ai.law.arenaShrinkLightning

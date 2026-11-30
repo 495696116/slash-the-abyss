@@ -25,6 +25,22 @@ float hash2(vec2 p){return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5);}
 float n2(vec2 p){vec2 i=floor(p),u=fract(p);u=u*u*(3.-2.*u);return mix(mix(hash2(i),hash2(i+vec2(1,0)),u.x),mix(hash2(i+vec2(0,1)),hash2(i+1.),u.x),u.y);}
 float fb(vec2 p){return n2(p)*.55+n2(p*2.08+19.)*.28+n2(p*4.23)*.17;}
 `
+const bankGrid = { minZ: -57, maxZ: 58, width: 66, nx: 70, nz: 136 }
+
+// Barycentric height on the same two triangles that the camera sees. Near a
+// convex shoulder the continuous height field can sit above the rendered snow.
+function bankHeight(x: number, z: number) {
+  const { minZ, maxZ, width, nx, nz } = bankGrid
+  const v = (z - minZ) * nz / (maxZ - minZ), j = Math.floor(v), t = v - j
+  const z0 = minZ + j * (maxZ - minZ) / nz, z1 = z0 + (maxZ - minZ) / nz
+  const left0 = centerX(z0) - width / 2, left1 = centerX(z1) - width / 2
+  const u = (x - T.MathUtils.lerp(left0, left1, t)) * nx / width, i = Math.floor(u), s = u - i
+  const x0 = left0 + i * width / nx, x1 = left1 + i * width / nx
+  const b = terrainY(x0 + width / nx, z0), c = terrainY(x1, z1)
+  return s + t <= 1
+    ? (1 - s - t) * terrainY(x0, z0) + s * b + t * c
+    : (s + t - 1) * terrainY(x1 + width / nx, z1) + (1 - t) * b + (1 - s) * c
+}
 function solid(r: number, g: number, b: number) {
   const t = new T.DataTexture(new Uint8Array([r, g, b, 255]), 1, 1)
   t.needsUpdate = true
@@ -154,7 +170,7 @@ export class Terrain {
           )
     }
     this.ground = m
-    this.surface(-57, 58, 70, 136, false)
+    this.surface(bankGrid.minZ, bankGrid.maxZ, bankGrid.nx, bankGrid.nz, false)
     this.surface(-16.4, 18.15, 16, 96, true)
   }
   get rockUniforms() {
@@ -169,7 +185,7 @@ export class Terrain {
     for (let j = 0; j <= nz; j++) {
       const z = minZ + ((maxZ - minZ) * j) / nz
       for (let i = 0; i <= nx; i++) {
-        const x = centerX(z) + (i / nx - 0.5) * (bridge ? roadWidth(z) * 2 : 66),
+        const x = centerX(z) + (i / nx - 0.5) * (bridge ? roadWidth(z) * 2 : bankGrid.width),
           y = bridge ? groundY(x, z) + 0.045 : terrainY(x, z)
         const slope = bridge
           ? 0
@@ -295,6 +311,161 @@ function meadowNoise(x: number, z: number) {
     fade(v)
   )
 }
+// The path edge can move laterally by 1.19 m per metre along the steepest bend.
+// Its clearance (and the protected prop distances) thus changes by less than 1.7 m/m.
+function footprintMargin(x: number, z: number, radius: number) {
+  if (z - radius < 19.75 && z + radius > -21.7) return -1
+  let clearance = grassClearance(x, z)
+  if (Math.abs(z + 32) <= radius) clearance = Math.min(clearance, grassClearance(x, -32.00001))
+  return clearance - 1.7 * radius
+}
+
+const reedHeight = .44
+function sedgeBlade() {
+  const position: number[] = [], uv: number[] = [], indices: number[] = []
+  // The flag twists as the arch turns downwind. Keep the crest round in a close shot.
+  for (let row = 0; row <= 11; row++) {
+    const t = row / 11, width = (.35 + .65 * smooth(0, .26, t)) * (1 - .989 * t ** 1.42)
+    const twist = .24 + t * 1.02
+    for (const rib of [-1, 1]) {
+      position.push(.29*t + .71*t*t + rib*width*.012*Math.sin(twist),
+        reedHeight * (t*(3.18 - 2.54*t) + rib*width*.018*Math.sin(twist)),
+        rib*width*Math.cos(twist) + .23*Math.sin(Math.PI*t))
+      uv.push((rib + 1) * .5, t)
+    }
+    if (row > 0) {
+      const a = 2 * (row - 1)
+      indices.push(a, a + 2, a + 1, a + 1, a + 2, a + 3)
+    }
+  }
+  const g = new T.BufferGeometry()
+  g.setAttribute('position', new T.Float32BufferAttribute(position, 3))
+  g.setAttribute('uv', new T.Float32BufferAttribute(uv, 2))
+  g.setIndex(indices)
+  return g
+}
+
+function sedgeMaterial(clock: T.IUniform<number>) {
+  return new T.ShaderMaterial({
+    side: T.DoubleSide,
+    transparent: true,
+    depthWrite: false,
+    forceSinglePass: true,
+    uniforms: { clock },
+    vertexShader: `
+      uniform float clock;
+      varying vec2 leaf;
+      varying float variation, lampSide, depthV;
+      void main(){
+        leaf=uv;
+        vec3 anchor=instanceMatrix[3].xyz;
+        vec3 bent=(instanceMatrix*vec4(position,1.)).xyz;
+        float phase=dot(anchor.xz,vec2(.39,.26));
+        float gust=.061*sin(phase-clock*1.48)+.024*sin(phase*2.17-clock*2.05);
+        float s=uv.y*uv.y;
+        bent+=s*vec3(gust,-.26*gust,.36*gust+.014*sin(anchor.z*2.4-clock*2.6));
+        variation=instanceColor.g;
+        lampSide=instanceColor.r*(.24+.76*instanceColor.b);
+        vec4 eye=modelViewMatrix*vec4(bent,1.);
+        depthV=-eye.z;gl_Position=projectionMatrix*eye;
+      }`,
+    fragmentShader: `
+      varying vec2 leaf;
+      varying float variation, lampSide, depthV;
+      void main(){
+        vec3 root=vec3(.004,.006,.011), sedge=vec3(.015,.024,.034);
+        vec3 straw=mix(sedge,vec3(.028,.021,.016),smoothstep(.44,.98,variation));
+        float fold=1.-abs(leaf.x*2.-1.);
+        vec3 ink=mix(root,straw,smoothstep(.08,.70,leaf.y))*(.46+.25*fold+.17*variation);
+        float frost=smoothstep(.79,.98,leaf.y)*smoothstep(.30,.92,leaf.x)*(.35+.65*variation);
+        ink+=vec3(.005,.008,.010)*fold*smoothstep(.16,.66,leaf.y);
+        ink+=vec3(.055,.068,.079)*frost+vec3(.039,.023,.009)*lampSide*leaf.x*leaf.y;
+        float mist=(1.-exp(-depthV*depthV*.00022))*.36;
+        float pixels=1./max(.001,fwidth(leaf.x));
+        float edge=(.5-abs(leaf.x-.5))*pixels;
+        float coverage=min(1.,pixels)*smoothstep(-.48,.58,edge);
+        gl_FragColor=vec4(mix(ink,vec3(.036,.053,.078),mist),coverage);
+      }`
+  })
+}
+
+// Fracture an irregular ellipsoid along oblique planes. Shared positions get
+// the same cut, while each triangle keeps its own rock normal beneath the snow.
+function schistGeometry(rd: () => number) {
+  const g = new T.IcosahedronGeometry(1, 2)
+  const points = g.getAttribute('position'), drape: number[] = []
+  const seed = rd() * 24, tilt = rd() * .34 - .17, chippedEnd = .69 + .21 * rd()
+  for (let i = 0; i < points.count; i++) {
+    const x = points.getX(i), y = points.getY(i), z = points.getZ(i)
+    const bed = meadowNoise(x * 1.7 + seed + y * .62, z * 2.1 - y * .34)
+    const chip = meadowNoise(x * 4.7 + y * 1.6, z * 4.5 + seed)
+    const size = .86 + .19 * bed + .09 * chip
+    const end = Math.min(x * size, chippedEnd - .20 * z + .07 * y)
+    const flank = Math.max(z * size, -.78 + .21 * x + .05 * y)
+    const crown = .79 + tilt * x + .16 * z + bed * .12
+    points.setXYZ(i, end + .105 * y, Math.min(y * (1.06 + .23 * bed), crown) + chip * .054, flank - .072 * y)
+    drape.push(x, y + .17, z)
+  }
+  g.setAttribute('drapeNormal', new T.Float32BufferAttribute(drape, 3))
+  g.computeVertexNormals()
+  return g
+}
+
+function schistMaterial() {
+  const material = new T.ShaderMaterial({
+    uniforms: { rockMap: { value: null }, rockNormals: { value: null } },
+    vertexShader: `
+      attribute vec3 drapeNormal;
+      varying vec3 worldP, facet, driftN;
+      varying float heightV, seed, depthV;
+      void main(){
+        mat3 basis=mat3(instanceMatrix);
+        vec3 metric=vec3(dot(basis[0],basis[0]),dot(basis[1],basis[1]),dot(basis[2],basis[2]));
+        facet=normalize(basis*(normal/metric));
+        driftN=normalize(basis*(drapeNormal/metric));
+        worldP=(modelMatrix*instanceMatrix*vec4(position,1.)).xyz;
+        heightV=position.y;seed=dot(instanceMatrix[3].xz,vec2(.43,.72));
+        vec4 eye=viewMatrix*vec4(worldP,1.);depthV=-eye.z;gl_Position=projectionMatrix*eye;
+      }`,
+    fragmentShader: noise + `
+      varying vec3 worldP, facet, driftN;
+      varying float heightV, seed, depthV;
+      uniform sampler2D rockMap,rockNormals;
+      void main(){
+        vec3 n=normalize(facet), drift=normalize(driftN), w=pow(abs(drift),vec3(2.));
+        w/=max(.001,w.x+w.y+w.z);
+        vec3 p=worldP*1.18+seed;
+        vec3 ore=texture2D(rockMap,p.zy).rgb*w.x+texture2D(rockMap,p.xz).rgb*w.y+texture2D(rockMap,p.xy).rgb*w.z;
+        vec3 relief=texture2D(rockNormals,p.zy).rgb*w.x+texture2D(rockNormals,p.xz).rgb*w.y+texture2D(rockNormals,p.xy).rgb*w.z;
+        float grain=clamp((sqrt(dot(ore,vec3(.25,.62,.13)))-.20)*2.6,0.,1.);
+        float grit=relief.g-relief.r, fracture=fb(p.xz*3.+p.y*.78);
+        float powderField=fb(worldP.xz*3.4+seed);
+        float exposure=.29*n.y+.71*drift.y+.82*(grain-.46)+.67*(fracture-.5)+grit*.64;
+        float snow=smoothstep(.51,.82,exposure)*smoothstep(.07,.64,heightV+.29*powderField);
+        vec3 l=normalize(vec3(.48,.65,-.62));
+        float moon=max(dot(n,l)+.60*grit,0.), skylight=max(dot(drift,l)*.8+.2+grit*.42,0.);
+        vec3 slate=mix(vec3(.015,.026,.036),vec3(.104,.133,.139),grain)*(.62+moon*.63);
+        float ice=clamp(.47+.73*(powderField-.5)+grit*.47+.29*(grain-.5),0.,1.);
+        vec3 powder=mix(vec3(.068,.091,.110),vec3(.135,.163,.184),ice)*(.69+.33*skylight);
+        float bedding=1.-smoothstep(.035,.16,abs(fract(worldP.y*7.3+worldP.z*.9+fracture*.72)-.5));
+        vec3 c=mix(slate*(1.-.21*bedding),powder,snow);
+        c*=mix(.54,1.,smoothstep(-.13,.57,heightV));
+        gl_FragColor=vec4(mix(c,vec3(.048,.072,.103),(1.-exp(-depthV*depthV*.00016))*.58),1.);
+      }`
+  })
+  // Bind the terrain's already-loaded survey textures when this batch enters a scene.
+  material.onBeforeRender = (_renderer, scene) => {
+    const rock = sceneRocks.get(scene)
+    if (rock?.rockMap) material.uniforms.rockMap = rock.rockMap
+    if (rock?.rockNormals) material.uniforms.rockNormals = rock.rockNormals
+  }
+  return material
+}
+
+type ShoulderStone = { x: number; z: number; length: number; width: number; height: number; yaw: number }
+type ReedClump = { x: number; z: number; yaw: number; vigor: number; count: number; margin: number }
+const vergeBands = [[-56.5, -40], [-40, -21.75], [19.8, 33], [33, 45], [45, 56.5]]
+
 export class FrostGrass {
   root = new T.Group()
   readonly count = 60000
@@ -307,237 +478,252 @@ export class FrostGrass {
   }
   private time = { value: 0 }
   constructor() {
-    const geo = new T.BufferGeometry(),
-      v: number[] = [],
-      c: number[] = [],
-      indices: number[] = []
-    const leaf = (x: number, z: number, lean: number, h: number, w: number) => {
-      const start = v.length / 3
-      for (let k = 0; k < 4; k++) {
-        const u = k / 3,
-          spread = w * (k === 3 ? 0.035 : k === 2 ? 0.61 : 1),
-          cx = x + lean * u * u
-        v.push(cx - spread, h * u, z + u * u * 0.065, cx + spread, h * u, z + u * u * 0.065)
-        c.push(u, 0, 0, u, 0, 0)
-        if (k < 3) {
-          const a = start + 2 * k
-          indices.push(a, a + 1, a + 2, a + 1, a + 3, a + 2)
+    const rd = randomStream(419621), pose = new T.Object3D()
+    const stones: ShoulderStone[][] = [[], [], [], []]
+    const stoneBands: ShoulderStone[][] = vergeBands.flatMap(() => [[], []])
+    const check = (margin: number) => {
+      if (margin < .6) this.placement.violations++
+      this.placement.minimumMargin = Math.min(this.placement.minimumMargin, margin)
+    }
+    for (const [band, [lo, hi]] of vergeBands.entries()) for (const side of [-1, 1]) {
+      const local = stoneBands[2 * band + Number(side > 0)]
+      for (let spine = lo + rd() * 2; spine < hi; spine += 2.6 + rd() * 4.2) {
+        const drift = 1.45 + 3.0 * rd(), strike = -.47 + .97 * rd()
+        const fragments = 4 + Math.floor(rd() * 6)
+        for (let i = 0; i < fragments; i++) {
+          const z = spine + (i ? (rd() - .5) * 4.5 : 0)
+          const offset = drift + (i ? (rd() - .5) * 2.9 : 0)
+          if (z < lo || z > hi || offset < .85 || offset > 6.5) continue
+          const x = centerX(z) + side * (roadWidth(z) + offset)
+          const length = i === 0 ? .83 + .73 * rd() : .16 + .83 * rd() ** 1.7
+          const width = length * (.44 + .34 * rd()), height = length * (.34 + .37 * rd())
+          const margin = footprintMargin(x, z, 1.14 * length)
+          if (margin < .6) continue
+          const stone = { x, z, length, width, height, yaw: strike + .6 * (rd() - .5) }
+          stones[Math.floor(rd() * stones.length)].push(stone)
+          local.push(stone)
+          check(margin)
         }
       }
     }
-    leaf(0, 0, 0.12, 0.72, 0.021)
-    leaf(-0.04, 0.036, -0.24, 0.55, 0.036)
-    leaf(0.03, -0.032, 0.23, 0.43, 0.028)
-    const a = v.length / 3
-    v.push(0.08, 0.55, 0.055, 0.088, 0.72, 0.07, 0.125, 0.91, 0.077, 0.153, 0.736, 0.073)
-    c.push(0.67, 1, 0, 0.84, 1, 0, 1, 1, 0, 0.85, 1, 0)
-    indices.push(a, a + 1, a + 2, a, a + 2, a + 3)
-    geo.setAttribute('position', new T.Float32BufferAttribute(v, 3))
-    geo.setAttribute('color', new T.Float32BufferAttribute(c, 3))
-    geo.setIndex(indices)
-    const mat = new T.ShaderMaterial({
-      side: T.DoubleSide,
-      vertexColors: true,
-      uniforms: { clock: this.time },
-      vertexShader: `
-      varying vec3 ink;varying float depthV;uniform float clock;void main(){
-      vec3 p=position;vec3 anchor=instanceMatrix[3].xyz;float scaleX=length(instanceMatrix[0].xyz),scaleZ=length(instanceMatrix[2].xyz);
-      float w=.14*sin(anchor.x*.39+anchor.z*.23+clock*1.8)+.055*sin(anchor.z*.84-anchor.x*.25+clock*3.32);
-      float variation=fract(sin(dot(anchor.xz,vec2(4.41,67.3)))*4235.);
-      vec2 wind=vec2(w,w*.33)*p.y*p.y;
-      p.x+=dot(wind,instanceMatrix[0].xz/max(.001,scaleX))/max(.001,scaleX);
-      p.z+=dot(wind,instanceMatrix[2].xz/max(.001,scaleZ))/max(.001,scaleZ);
-      vec4 mv=modelViewMatrix*instanceMatrix*vec4(p,1.);depthV=-mv.z;gl_Position=projectionMatrix*mv;
-      float h=color.r, frost=smoothstep(.83,1.,h)*(.24+.71*variation);
-      vec3 root=vec3(.00212,.00335,.007),mid=vec3(.008,.016,.028);
-      ink=mix(root,mid,smoothstep(.03,.70,h))*(.74+.64*variation);
-      ink+=vec3(.008,.014,.020)*h*(1.-color.g);
-      ink=mix(ink,vec3(.29,.39,.50),frost*.82);
-      vec2 lightDir=normalize(instanceColor.gb*2.-1.+vec2(.00001));
-      float rim=instanceColor.r*pow(h,1.7)*(.23+.77*abs(dot(normalize(instanceMatrix[2].xz),lightDir)));
-      ink+=vec3(.37,.123,.020)*rim;
-      }`,
-      fragmentShader: `varying vec3 ink;varying float depthV;void main(){float f=1.-exp(-depthV*depthV*.00027);gl_FragColor=vec4(mix(ink,vec3(.052,.074,.113),f*.70),1.);}`
-    })
-    const rd = randomStream(419621),
-      o = new T.Object3D()
-    const bands = [
-      [-57, -40],
-      [-40, -29],
-      [-29, -21.8],
-      [19.8, 27],
-      [27, 34],
-      [34, 41],
-      [41, 48],
-      [48, 57]
-    ]
-    const lights = placements.filter((p) => p.id === 'P01'),
-      tint = new T.Color()
-    for (const [lo, hi] of bands)
-      for (const side of [-1, 1]) {
-        const n = this.count / (bands.length * 2),
-          mesh = new T.InstancedMesh(geo, mat, n)
-        let i = 0
-        while (i < n) {
-          const z = lo + rd() * (hi - lo),
-            offset = roadWidth(z) + 0.6 + Math.pow(rd(), 1.16) * 12.8
-          const x = centerX(z) + side * offset,
-            margin = grassClearance(x, z)
-          if (margin < 0.6) continue
-          const patch = T.MathUtils.clamp(
-            0.5 + 1.18 * meadowNoise(x * 0.23, z * 0.22) + 0.5 * meadowNoise(x * 0.51 + 7, z * 0.49),
-            0,
-            1
-          )
-          const verge = smooth(0.2, 2.12 + meadowNoise(z * 0.19, side * 9.4), margin)
-          if (rd() > (0.018 + 0.982 * smooth(0.17, 0.86, patch) ** 2.15) * (0.2 + 0.8 * verge)) continue
-          const h = 0.45 + 0.9 * T.MathUtils.clamp(0.73 * patch + 0.27 * rd(), 0, 1) * (0.15 + 0.85 * verge)
-          o.position.set(x, terrainY(x, z) - 0.022, z)
-          o.rotation.y = rd() * Math.PI * 2
-          o.scale.set(0.59 + rd() * 0.68, h, 0.59 + rd() * 0.68)
-          o.updateMatrix()
-          mesh.setMatrixAt(i, o.matrix)
-          let lamp = 0,
-            lx = 0,
-            lz = 1
-          for (const l of lights) {
-            const dx = l.x - x,
-              dz = l.z - z,
-              d2 = dx * dx + dz * dz,
-              b = Math.exp(-d2 / 11)
-            if (b > lamp) {
-              const dist = Math.max(0.001, Math.sqrt(d2))
-              lamp = b
-              lx = dx / dist
-              lz = dz / dist
-            }
-          }
-          mesh.setColorAt(i, tint.setRGB(lamp, lx * 0.5 + 0.5, lz * 0.5 + 0.5))
+    const stoneMaterial = schistMaterial()
+    for (const pieces of stones) {
+      const mesh = new T.InstancedMesh(schistGeometry(rd), stoneMaterial, pieces.length)
+      mesh.name = '路肩覆雪青岩'
+      pieces.forEach((s, i) => {
+        const dx = .73 * s.length * Math.cos(s.yaw), dz = -.73 * s.length * Math.sin(s.yaw)
+        const bed = Math.min(bankHeight(s.x, s.z), bankHeight(s.x + dx, s.z + dz), bankHeight(s.x - dx, s.z - dz))
+        pose.position.set(s.x, bed - s.height * .12, s.z)
+        pose.rotation.y = s.yaw
+        pose.scale.set(s.length, s.height, s.width)
+        pose.updateMatrix()
+        mesh.setMatrixAt(i, pose.matrix)
+      })
+      mesh.computeBoundingSphere()
+      this.root.add(mesh)
+    }
+
+    const clumps: ReedClump[][] = vergeBands.flatMap(() => [[], []])
+    // Paired fans have 12 leaves between them, keeping the public blade count exact.
+    let previous = 6
+    for (let i = 0; i < this.count / 6;) {
+      const band = Math.floor(rd() * vergeBands.length), [lo, hi] = vergeBands[band]
+      const side = rd() < .5 ? -1 : 1, bucket = band * 2 + Number(side > 0)
+      const z = lo + rd() * (hi - lo), x = centerX(z) + side * (roadWidth(z) + .85 + rd() * 14)
+      const patch = meadowNoise(x * .24, z * .16) + .44 * meadowNoise(x * .65 + 8, z * .43)
+      if (rd() > .06 + .84 * smooth(-.23, .50, patch)) continue
+      const margin = footprintMargin(x, z, .95)
+      if (margin < .6 || stoneBands[bucket].some(s => (x - s.x) ** 2 + (z - s.z) ** 2 < (s.length + .11) ** 2)) continue
+      const count = i % 2 ? 12 - previous : 5 + Math.floor(rd() * 3)
+      previous = count
+      const yaw = -.34 + .64 * meadowNoise(x * .17, z * .13) + (rd() - .5) * 1.16
+      const vigor = .25 * smooth(-.3, .6, patch) + .75 * rd()
+      clumps[bucket].push({ x, z, count, margin, yaw, vigor })
+      i++
+    }
+    const blade = sedgeBlade(), material = sedgeMaterial(this.time), tint = new T.Color()
+    const lamps = placements.filter(p => p.id === 'P01')
+    for (const tufts of clumps) {
+      const mesh = new T.InstancedMesh(blade, material, tufts.reduce((sum, tuft) => sum + tuft.count, 0))
+      mesh.name = '卧雪寒苇'
+      let index = 0
+      for (const tuft of tufts) {
+        check(tuft.margin)
+        const { x, z, vigor } = tuft
+        const distanceSq = (l: typeof lamps[number]) => (x - l.x) ** 2 + (z - l.z) ** 2
+        const nearest = lamps.reduce((a, b) => distanceSq(a) < distanceSq(b) ? a : b)
+        const dx = nearest.x - x, dz = nearest.z - z, distance = Math.hypot(dx, dz)
+        const lamp = Math.exp(-distance * distance / 12)
+        for (let j = 0; j < tuft.count; j++) {
+          const fan = (j + rd() * .48) / (tuft.count - .52) - .5
+          const yaw = tuft.yaw + fan * 2.9
+          const size = .44 * vigor + .56 * rd()
+          const lean = .42 + .33 * (.27 * vigor + .73 * rd())
+          const height = .22 + .36 * size * (1 - .66 * Math.abs(fan))
+          pose.rotation.y = yaw
+          const root = .025 + .050 * rd()
+          const rx = x + root * Math.cos(yaw), rz = z - root * Math.sin(yaw), scale = height / reedHeight
+          pose.position.set(rx, bankHeight(rx, rz) - .032, rz)
+          pose.scale.set(lean, scale, .007 + .008 * rd())
+          pose.updateMatrix()
+          mesh.setMatrixAt(index, pose.matrix)
+          const incidence = Math.abs(Math.sin(yaw) * dx + Math.cos(yaw) * dz) / Math.max(.01, distance)
+          mesh.setColorAt(index++, tint.setRGB(lamp, rd(), incidence))
           this.placement.checked++
-          if (margin < 0) this.placement.violations++
-          this.placement.minimumMargin = Math.min(this.placement.minimumMargin, margin)
-          this.placement.minimumScale = Math.min(this.placement.minimumScale, h)
-          this.placement.maximumScale = Math.max(this.placement.maximumScale, h)
-          i++
+          this.placement.minimumScale = Math.min(this.placement.minimumScale, scale)
+          this.placement.maximumScale = Math.max(this.placement.maximumScale, scale)
         }
-        mesh.computeBoundingSphere()
-        this.root.add(mesh)
       }
+      mesh.computeBoundingSphere()
+      mesh.boundingSphere!.radius += .10
+      this.root.add(mesh)
+    }
   }
   update(time: number) {
     this.time.value = time
   }
 }
 
+const sceneClocks = new WeakMap<T.Scene, T.IUniform<number>>()
+const sceneRocks = new WeakMap<T.Scene, Record<string, T.IUniform>>()
+export function environmentClock(scene: T.Scene) {
+  let clock = sceneClocks.get(scene)
+  if (!clock) {
+    clock = { value: 0 }
+    sceneClocks.set(scene, clock)
+  }
+  return clock
+}
+
 export function skyAndRanges(scene: T.Scene, rockUniforms: Record<string, T.IUniform>) {
+  sceneRocks.set(scene, rockUniforms)
+  const moonAxis = { value: new T.Vector3(.61, .30, -1) }
   const sky = new T.Mesh(
     new T.SphereGeometry(215, 42, 20),
     new T.ShaderMaterial({
       side: T.BackSide,
       depthWrite: false,
-      uniforms: { moonAxis: { value: new T.Vector3(.61,.30,-1) } },
+      uniforms: { moonAxis, clock: environmentClock(scene) },
       vertexShader: `varying vec3 dir;void main(){dir=position;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}`,
-      fragmentShader:
-        noise +
-        `varying vec3 dir;uniform vec3 moonAxis;void main(){
-      vec3 d=normalize(dir);float e=max(0.,d.y), horizon=exp(-e*4.2);
-      vec3 col=mix(vec3(.009,.014,.043),vec3(.076,.119,.184),horizon);
-      float breach=exp(-pow((d.x+.33)*2.9,2.))*(1.-smoothstep(-.06,.31,d.y))*max(0.,-d.z);
-      col=mix(col,vec3(.36,.061,.055),breach*.89);
-      vec3 moon=normalize(moonAxis);float m=distance(d,moon);
-      col+=vec3(.47,.55,.57)*exp(-m*11.6)+vec3(1.1,1.06,.90)*(1.-smoothstep(.038,.040,m))*(.86+.14*fb(d.xz*95.));
-      vec2 uv=d.xz/max(.12,d.y+.16);
-      float cloud=fb(uv*vec2(2.7,6.8)+vec2(7.,19.));
-      col=mix(col,vec3(.059,.094,.163)+horizon*.08,smoothstep(.42,.84,cloud)*.56);
-      float star=step(.9993,hash2(floor(d.xy*910.)))*smoothstep(.15,.47,e);
-      gl_FragColor=vec4(col+star*.48,1.);}`
+      fragmentShader: noise + `
+        varying vec3 dir;
+        uniform vec3 moonAxis;
+        uniform float clock;
+
+        float basin(vec2 p,vec2 center,vec2 axes){
+          return 1.-smoothstep(.58,1.1,length((p-center)/axes));
+        }
+        void main(){
+          vec3 d=normalize(dir), moon=normalize(moonAxis);
+          float horizon=exp(-4.4*max(d.y,0.)), angle=length(d-moon);
+          vec3 skyColor=mix(vec3(.010,.018,.041),vec3(.078,.112,.151),horizon);
+          vec3 east=normalize(cross(moon,vec3(0.,1.,0.))), up=cross(east,moon);
+          vec2 face=vec2(dot(d,east),dot(d,up))/.022;
+          float radius=angle/.022;
+          float ice=exp(-angle*angle/.017)+.18*exp(-pow((angle-.103)/.039,2.));
+          float silver=exp(-angle*angle/.00165);
+          skyColor+=vec3(.046,.081,.119)*ice+vec3(.17,.15,.122)*silver;
+
+          float disc=1.-smoothstep(.76,1.12,radius);
+          if(disc>0.){
+            vec2 p=face+(vec2(n2(face*3.+11.),n2(face*3.-5.))-.5)*.21;
+            float maria=basin(p,vec2(-.30,.23),vec2(.53,.42))
+              +.65*basin(p,vec2(.32,.15),vec2(.33,.29))
+              +.49*basin(p,vec2(-.40,-.27),vec2(.24,.37));
+            float relief=.88-.30*min(1.,maria)+.14*(fb(face*9.)-.5);
+            float limb=.66+.34*sqrt(max(0.,1.-dot(face,face)));
+            skyColor+=vec3(.59,.56,.47)*disc*relief*limb;
+          }
+          vec2 uv=d.xz/max(.14,d.y+.23);
+          vec2 drift=vec2(clock*.012,-clock*.0028);
+          vec2 high=uv*vec2(3.5,9.4)+drift+vec2(7.,-14.);
+          high.y+=1.32*n2(high*.52)+.34*sin(high.x*1.7);
+          float threads=fb(high)+.15*(n2(high*vec2(1.44,3.8))-.5);
+          float cirrus=smoothstep(.32,.70,threads);
+          vec2 low=uv*vec2(1.85,4.8)-drift*.57+vec2(4.1,18.7);
+          low.y+=.84*n2(low*.68);
+          float bank=smoothstep(.45,.79,fb(low));
+          vec2 silk=vec2((d.x-.24*d.z)*15.1,(d.y+.15*d.x)*57.)+vec2(clock*.019,clock*.007);
+          silk.y+=4.9*n2(vec2(silk.x*.44,d.z*1.7))+.83*sin(silk.x*1.22);
+          float fibers=fb(silk)+.12*(n2(silk*vec2(2.2,3.8))-.5);
+          float veil=smoothstep(.36,.70,fibers)*(.65+.35*cirrus);
+          float trans=exp(-.48*cirrus-1.26*bank-1.08*veil);
+          float nearMoon=exp(-angle*angle/.020);
+          vec3 vapor=mix(vec3(.018,.030,.056),vec3(.061,.087,.126),horizon);
+          vapor+=vec3(.059,.074,.092)*nearMoon;
+          vapor+=vec3(.049,.062,.075)*nearMoon*(1.-veil)*cirrus;
+          float star=step(.9995,hash2(floor(d.xy*920.)))*smoothstep(.16,.48,d.y)*.29;
+          gl_FragColor=vec4(mix(vapor,skyColor+star,trans),1.);
+        }`
     })
   )
+  sky.name = '层云晕月'
   sky.renderOrder = -10
   scene.add(sky)
   const rd = randomStream(8713)
   for (let layer = 0; layer < 3; layer++) {
-    const pos: number[] = [],
-      colors: number[] = [],
-      idx: number[] = [],
-      r = 118 + layer * 26,
-      segments = 576,
-      rows = 23,
-      phase = rd() * 8
-    for (let j = 0; j <= rows; j++)
-      for (let i = 0; i <= segments; i++) {
-        const a = (i / segments) * Math.PI * 2,
-          u = j / rows
-        const ca = Math.cos(a),
-          sa = Math.sin(a)
-        const shoulder = T.MathUtils.clamp(
-          0.52 +
-            0.76 * meadowNoise(ca * 4.3 + phase, sa * 4.3) +
-            0.36 * meadowNoise(ca * 11.8 + 3, sa * 11.8),
-          0,
-          1
-        )
-        const peak =
-          10 +
-          layer * 5 +
-          (30 + layer * 6) * Math.pow(shoulder, 1.35) +
-          6.4 * meadowNoise(ca * 25 + phase, sa * 25) +
-          3.7 * meadowNoise(ca * 61, sa * 61 + phase)
-        const y =
-            -13 +
-            u * (peak + 13) +
-            4.9 * Math.sin(Math.PI * u) * meadowNoise(ca * 21 + u * 4, sa * 21 - u * 6),
-          dist =
-            r -
-            30 * (1 - u ** 1.35) +
-            9 * meadowNoise(Math.cos(a) * 14 + u * 2, Math.sin(a) * 14 + u * 3) +
-            2.3 * Math.sin(a * 11 + u * 7)
-        pos.push(Math.sin(a) * dist, y, Math.cos(a) * dist - 9)
-        const ridge = 0.52 + 0.34 * Math.sin(a * 24 + phase + u * 3) + 0.1 * Math.cos(a * 145 + u)
-        const snowy = smooth(0.51, 0.95, u + ridge * 0.28 - 0.16)
-        const col = new T.Color()
-          .setRGB(0.05 + layer * 0.039, 0.088 + layer * 0.047, 0.132 + layer * 0.052)
-          .multiplyScalar(0.63 + ridge * 0.55)
-          .lerp(new T.Color(0.46, 0.55, 0.6), snowy * (0.31 + 0.45 * ridge))
-        colors.push(col.r, col.g, col.b)
+    const pos: number[] = [], ridgeData: number[] = [], idx: number[] = []
+    const r = 112 + layer * 29, segments = 1024, rows = 25, phase = rd() * 19
+    for (let i = 0; i <= segments; i++) {
+      const a = (i % segments) / segments * Math.PI * 2, ca = Math.cos(a), sa = Math.sin(a)
+      const fold = meadowNoise(ca * 5.4 + phase, sa * 5.4)
+      const saddle = 1 - Math.abs(meadowNoise(ca * 7.8, sa * 7.8 + phase)) * 1.85
+      const crest = T.MathUtils.clamp(.37 + fold * .91 + saddle * .40, .06, 1.22)
+      const peak = 6 + layer * 7 + (23 + layer * 4.5) * crest ** 1.8
+        + 5.8 * meadowNoise(ca * 24 + phase, sa * 24) + 3.25 * meadowNoise(ca * 67, sa * 67 + phase)
+        + 1.48 * meadowNoise(ca * 124 - phase, sa * 124)
+      for (let j = 0; j <= rows; j++) {
+        const u = j / rows, buttress = meadowNoise(ca * 18 + u * 2.9 + phase, sa * 18 - u * 2.2)
+        const dist = r - 31 * (1 - u ** 1.45) + 9 * fold + 10 * buttress + 3.1 * saddle
+        const y = -15 + u * (peak + 15) + 3.8 * Math.sin(Math.PI * u) * buttress
+        pos.push(sa * dist, y, ca * dist - 9)
+        ridgeData.push(u, saddle * .5 + .5, buttress * .5 + .5)
         if (j < rows && i < segments) {
-          const a = j * (segments + 1) + i,
-            b = a + segments + 1
-          idx.push(a, b, a + 1, a + 1, b, b + 1)
+          const n = i * (rows + 1) + j, east = n + rows + 1
+          idx.push(n, n + 1, east, east, n + 1, east + 1)
         }
       }
+    }
     const geo = new T.BufferGeometry()
     geo.setAttribute('position', new T.Float32BufferAttribute(pos, 3))
-    geo.setAttribute('color', new T.Float32BufferAttribute(colors, 3))
+    geo.setAttribute('color', new T.Float32BufferAttribute(ridgeData, 3))
     geo.setIndex(idx)
     geo.computeVertexNormals()
-    scene.add(
-      new T.Mesh(
-        geo,
-        new T.ShaderMaterial({
-          vertexColors: true,
-          side: T.DoubleSide,
-          uniforms: { layer: { value: layer }, ...rockUniforms },
-          vertexShader:
-            'varying vec3 mountain,base,ridgeN;void main(){mountain=position;base=color;ridgeN=normal;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}',
-          fragmentShader:
-            noise +
-            `varying vec3 mountain,base,ridgeN;uniform float layer;uniform sampler2D rockMap,rockNormals;void main(){
-        vec3 n=normalize(ridgeN),w=pow(abs(n),vec3(3.));w/=max(.001,w.x+w.y+w.z);
-        vec3 p=mountain*.19;vec3 stone=texture2D(rockMap,p.zy).rgb*w.x+texture2D(rockMap,p.xz).rgb*w.y+texture2D(rockMap,p.xy).rgb*w.z;
-        vec3 bump=texture2D(rockNormals,p.zy).rgb*w.x+texture2D(rockNormals,p.xz).rgb*w.y+texture2D(rockNormals,p.xy).rgb*w.z;
-        float ledge=smoothstep(.26,.70,abs(n.y)+fb(mountain.xz*.13)*.38-.22);
-        float snow=ledge*smoothstep(0.,26.,mountain.y+fb(p.xz)*11.);
-        float light=.37+.46*max(0.,dot(n,normalize(vec3(.52,.79,-.32))))+.16*(bump.g-.34);
-        stone=mix(vec3(dot(stone,vec3(.2126,.7152,.0722))),stone,.45);float talus=fb(mountain.xz*.19+mountain.y*.24);snow*=smoothstep(.24,.76,talus+.21*bump.r);
-        vec3 c=mix(stone*vec3(.58,.67,.82),vec3(.26,.34,.43)*(.37+.63*talus),snow)*light;
-        float haze=clamp(.20+layer*.17+exp(-max(0.,mountain.y)*.12)*.31,0.,.82);
-        c=mix(c,vec3(.058,.083,.137)+base*.07,haze);
-        float red=exp(-pow((normalize(mountain).x+.33)*3.5,2.))*max(0.,-normalize(mountain).z);c+=vec3(.044,.005,.005)*red;
-        gl_FragColor=vec4(c,1.);}`
-        })
-      )
-    )
+    const ridge = new T.Mesh(geo, new T.ShaderMaterial({
+      vertexColors: true,
+      side: T.DoubleSide,
+      uniforms: { layer: { value: layer }, moonAxis, ...rockUniforms },
+      vertexShader: `varying vec3 mountain,profile,ridgeN;
+        void main(){mountain=position;profile=color;ridgeN=normal;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}`,
+      fragmentShader: noise + `
+        varying vec3 mountain,profile,ridgeN;
+        uniform float layer;
+        uniform vec3 moonAxis;
+        uniform sampler2D rockMap,rockNormals;
+        void main(){
+          vec3 n=normalize(ridgeN), w=pow(abs(n),vec3(3.));w/=max(.001,w.x+w.y+w.z);
+          vec3 p=mountain*.095;
+          vec3 stone=texture2D(rockMap,p.zy).rgb*w.x+texture2D(rockMap,p.xz).rgb*w.y+texture2D(rockMap,p.xy).rgb*w.z;
+          vec3 bump=texture2D(rockNormals,p.zy).rgb*w.x+texture2D(rockNormals,p.xz).rgb*w.y+texture2D(rockNormals,p.xy).rgb*w.z;
+          float grain=clamp((sqrt(dot(stone,vec3(.24,.61,.15)))-.18)*2.7,0.,1.);
+          float cleft=fb(vec2(mountain.x*.31+mountain.z*.18+mountain.y*.11,mountain.y*.12));
+          float grit=bump.g-bump.r;
+          float lit=clamp(.23+.77*dot(n,normalize(moonAxis+vec3(.35,.67,0.)))+.72*grit,0.,1.);
+          float altitude=profile.x+.36*(cleft-.5)+.16*(profile.y-.5);
+          float shelf=smoothstep(.29,.81,n.y+.86*(grain-.43)+.75*(cleft-.5)+grit*.61);
+          float snow=smoothstep(.37,.88,altitude)*shelf;
+          float rim=smoothstep(.90,1.,profile.x)*(.12+.88*lit);
+          vec3 rock=mix(vec3(.014,.024,.040),vec3(.088,.114,.14),grain)*(.53+.69*lit);
+          vec3 c=mix(rock,vec3(.134,.175,.205)*(.47+.45*lit+.37*cleft),snow);
+          c+=vec3(.031,.047,.051)*rim;
+          float valley=1.-smoothstep(.13,.82,profile.x+.16*(cleft-.5));
+          float haze=.11+.18*layer+valley*.35;
+          vec3 mist=mix(vec3(.040,.062,.093),vec3(.075,.102,.133),layer*.32+valley*.24);
+          gl_FragColor=vec4(mix(c,mist,haze),1.);
+        }`
+    }))
+    ridge.name = '幽谷山脊' + layer
+    scene.add(ridge)
   }
   return sky
 }
