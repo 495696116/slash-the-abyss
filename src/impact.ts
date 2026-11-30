@@ -6,10 +6,10 @@ import { randomStream } from './route'
 const v = (x = 0, y = 0, z = 0) => new T.Vector3(x, y, z)
 const clamp = T.MathUtils.clamp
 
-// Preserve hue through the HDR shoulder. The asymptote is 2.3 in linear light.
-export const bladeRadianceLimit = (rgb: string) => `
+// Preserve hue through the HDR shoulder, with a 2.3 linear peak for blades.
+export const bladeRadianceLimit = (rgb: string, shoulder = .8) => `
   float bladePeak=max(${rgb}.r,max(${rgb}.g,${rgb}.b));
-  if(bladePeak>1.5) ${rgb}*=(1.5+.8*(1.-exp(-(bladePeak-1.5)/.8)))/bladePeak;`
+  if(bladePeak>1.5) ${rgb}*=(1.5+${shoulder}*(1.-exp(-(bladePeak-1.5)/${shoulder})))/bladePeak;`
 
 // Nearest contact on two finite cutting edges, including strikes near the pommel.
 export function clashPoint(attacker?: Figure, defender?: Figure) {
@@ -44,6 +44,7 @@ export function skinContact(effect: Effect, figures: Map<string, Figure>) {
   const target = figures.get(effect.owner),
     source = figures.get(effect.source || '')
   if (!target?.external) return null
+  if (effect.type === 'bladeImpact') target.resolveBladeImpact(effect, source?.bladeTravel)
   target.root.updateMatrixWorld(true)
   const center = target.root.getWorldPosition(v()).add(v(0, 1.07, 0))
   const grip = source?.gripMeasurement()
@@ -107,22 +108,29 @@ export function coatMaterial(mat: T.Material, flash: { value: number }, side: { 
       (dashMist ? 'uniform float dashMist;\n' : '') + 'uniform float strikeFlash,frostSheen; uniform vec3 strikeSide;\n' +
       sh.fragmentShader.replace(
         '#include <opaque_fragment>',
-        `float rim=pow(1.-abs(dot(normalize(normal),normalize(vViewPosition))),3.4);
-      float litSide=max(dot(normalize(normal),normalize(mat3(viewMatrix)*strikeSide)),0.);
+        `vec3 coatNormal = transformNormalByInverseViewMatrix(normal, viewMatrix);
+      float grazing = 1. - clamp(abs(dot(normal, geometryViewDir)), 0., 1.);
+      float rim = pow(grazing, 2.9);
+      float moon = smoothstep(-.14, .88, dot(coatNormal, normalize(vec3(.62, .70, -.47))));
+      float lantern = smoothstep(-.08, .89, dot(coatNormal, normalize(vec3(-.83, -.48, .28))));
+      outgoingLight *= mix(.90, 1.065, smoothstep(-.8, .86, coatNormal.y));
+      outgoingLight += rim * (vec3(.245, .385, .47) * moon + vec3(.23, .107, .043) * lantern);
       outgoingLight=mix(outgoingLight,outgoingLight*vec3(.65,.89,1.05)+vec3(.11,.43,.69)*(.10+rim),frostSheen);
-      outgoingLight+=strikeFlash*(vec3(1.5,.76,.24)*rim*(.27+.73*litSide)
-        +vec3(.40,.17,.035)*pow(litSide,5.)*(.16+.84*diffuseColor.rgb));
+      float litSide = max(dot(coatNormal, normalize(strikeSide)), 0.);
+      float glint = rim * smoothstep(.08, .80, litSide) * mix(.76, 1.15, metalnessFactor);
+      outgoingLight += strikeFlash * strikeFlash * (vec3(3.7, 2.68, 1.53) * glint
+        + vec3(.32, .135, .035) * pow(litSide, 6.) * (.22 + .78 * grazing));
       ${dashMist ? `if(dashMist>0.){
-        float silk=pow(1.-abs(dot(normalize(normal),normalize(vViewPosition))),2.8);
+        float silk=pow(grazing,2.8);
         vec3 ink=outgoingLight*vec3(.83,.95,.98)+vec3(.003,.010,.014);
         vec3 jade=mix(vec3(.17,.39,.46),vec3(.63,1.04,1.12),silk);
         outgoingLight=mix(outgoingLight,ink+.64*jade*silk,dashMist);
-        outgoingLight*=min(1.,2.3/max(.001,max(outgoingLight.r,max(outgoingLight.g,outgoingLight.b))));
       }` : ''}
+      ${bladeRadianceLimit('outgoingLight', .75)}
       #include <opaque_fragment>`
       )
   }
-  copy.customProgramCacheKey = () => dashMist ? 'zy-rim-impact-mist' : 'zy-rim-impact-v3'
+  copy.customProgramCacheKey = () => dashMist ? 'zy-dual-rim-mist' : 'zy-dual-rim'
   return copy
 }
 

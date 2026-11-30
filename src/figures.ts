@@ -1,6 +1,6 @@
 import * as T from 'three'
 import { clone as skeletonClone } from 'three/addons/utils/SkeletonUtils.js'
-import { sentinelName, type Kind } from './types'
+import { sentinelName, type Effect, type Kind } from './types'
 import { CharacterAnimator, type FigurePose, type HeroBladeState } from './animator'
 import { HeroClothSpring, reachBackGrip } from './hero-motion'
 import { bladeFlame, offHand } from './equipment'
@@ -8,6 +8,150 @@ import { YieldStance } from './brothers'
 import { bladeRadianceLimit, edgeEmbers } from './impact'
 import { groundY } from './route'
 import { WeaponSocket, thumbAxis, type Weapon } from './sockets'
+
+// Closed-form displacement from one angular-velocity impulse, normalized to a
+// unit first peak. Muscle recovery takes up the tail as the spine crosses neutral.
+const decay = 24 * .42, frequency = 24 * Math.sqrt(1 - .42 ** 2)
+const peakTime = Math.atan2(frequency, decay) / frequency
+const peak = Math.exp(-decay * peakTime) * Math.sin(frequency * peakTime)
+const headLag = .012, settleTime = .22, springEnd = settleTime - headLag
+function hitSpring(seconds: number) {
+  if (seconds <= 0 || seconds >= springEnd) return 0
+  return Math.exp(-decay * seconds) * Math.sin(frequency * seconds) / peak *
+    (1 - T.MathUtils.smoothstep(seconds, .15, springEnd))
+}
+
+type HitImpulse = { frame: number; toLocal: T.Quaternion; bend: T.Vector3 }
+class EnemyHitReaction {
+  private torso = new T.Vector3()
+  private head = new T.Vector3()
+  private arm = new T.Vector3()
+  private joints: { bone: T.Object3D; base: T.Quaternion; bend: T.Vector3; share: number }[] = []
+  private axis = new T.Vector3()
+  private parent = new T.Quaternion()
+  private rotation = new T.Quaternion()
+  private actorRotation = new T.Quaternion()
+  private hits: HitImpulse[] = []
+  private applied = false
+  private owner = ''
+  private frame = -1
+  private struck?: number
+  private window = 0
+  private opened?: number
+  private guardStart = -Infinity
+  private guardClosed = Infinity
+  private guardFromHit = false
+  constructor(rig: T.Group) {
+    // C01–C06 all number their spine from the shoulders down: Spine is the chest.
+    for (const [name, bend, share] of [
+      ['Spine02', this.torso, .16], ['Spine01', this.torso, .19], ['Spine', this.torso, .45],
+      ['neck', this.head, .12], ['Head', this.head, .08],
+      ['RightShoulder', this.arm, .45], ['RightArm', this.arm, .55]
+    ] as const) {
+      const bone = rig.getObjectByName(name)
+      if (bone?.parent) this.joints.push({ bone, base: new T.Quaternion(), bend, share })
+    }
+  }
+  restore() {
+    if (!this.applied) return
+    for (const j of this.joints) j.bone.quaternion.copy(j.base)
+    this.applied = false
+  }
+  reset(owner: string, frame: number, muted?: FigurePose) {
+    this.owner = owner
+    this.frame = frame
+    this.struck = muted?.struckFrame
+    this.window = muted?.parryWindow ?? 0
+    this.opened = muted?.executionOpenedFrame
+    this.guardStart = -Infinity
+    this.guardClosed = Infinity
+    this.hits.length = 0
+  }
+  private direct(hit: HitImpulse, x: number, z: number, degrees: number) {
+    // UP cross travel is the bend axis. Store it in the victim's facing at contact.
+    hit.bend.set(z, 0, -x).applyQuaternion(hit.toLocal).setLength(T.MathUtils.degToRad(degrees))
+  }
+  contact(e: Effect, travel?: T.Vector3) {
+    const hit = this.hits.find(h => h.frame === this.frame - e.age)
+    if (!hit) return false
+    let x = Math.sin(e.angle), z = Math.cos(e.angle)
+    if (e.age <= 2 && travel && travel.lengthSq() > 1e-6) {
+      // A horizontal cut follows the measured blade. A vertical chop carries the
+      // attacker's thrust through the chest even when its tip moves straight down.
+      const vertical = Math.abs(travel.y)
+      const dx = travel.x + vertical * x, dz = travel.z + vertical * z
+      if (Math.hypot(dx, dz) > .001) { x = dx; z = dz }
+    }
+    this.direct(hit, x, z, e.emphasis === 'execute' ? 18 : e.emphasis === 'break' ? 17.5 : e.emphasis === 'heavy' ? 16 : 10.5)
+    return e.age > 0
+  }
+  pose(a: FigurePose, frame: number, root: T.Group, strikeSide: T.Vector3) {
+    if (this.owner !== a.id || frame < this.frame || (this.struck !== undefined && a.struckFrame === undefined))
+      this.reset(a.id, frame)
+    this.frame = frame
+    // A readback, hitstop, or two renders of one simulation tick must sample the same spring.
+    while (this.hits.length && (frame - this.hits[0].frame) / 60 >= settleTime) this.hits.shift()
+    if (a.struckFrame !== this.struck && a.struckFrame !== undefined && a.struckFrame <= frame) {
+      this.struck = a.struckFrame
+      if ((frame - this.struck) / 60 < settleTime) {
+        const hit = { frame: this.struck, toLocal: root.getWorldQuaternion(new T.Quaternion()).invert(), bend: new T.Vector3() }
+        const recoil = (a.recoil?.remaining ?? 0) / (a.kind === 'master' ? .26 : 1)
+        const strong = recoil > .38 || (!a.recoil && a.stop > .085) || a.executionOpenedFrame === this.struck
+        this.direct(hit, -strikeSide.x, -strikeSide.z, recoil > .95 ? 18 : strong ? 16 : 10.5)
+        this.hits.push(hit)
+      }
+    }
+    if (a.parryWindow > 0 && (this.window === 0 || a.parryWindow > this.window || this.opened !== a.executionOpenedFrame)) {
+      this.guardStart = a.executionOpenedFrame ?? frame
+      this.guardClosed = Infinity
+      this.guardFromHit = this.guardStart === a.struckFrame
+    } else if (this.window > 0 && a.parryWindow === 0) this.guardClosed = frame
+    this.window = a.parryWindow
+    this.opened = a.executionOpenedFrame
+    this.apply(root)
+  }
+  apply(root: T.Group) {
+    const frame = this.frame
+    const guardAge = (frame - this.guardStart) / 60
+    if (!this.hits.length && guardAge >= .34) return
+
+    this.torso.set(0, 0, 0)
+    this.head.set(0, 0, 0)
+    this.arm.set(0, 0, 0)
+    for (const hit of this.hits) {
+      const age = (frame - hit.frame) / 60
+      this.torso.addScaledVector(hit.bend, hitSpring(age))
+      this.head.addScaledVector(hit.bend, hitSpring(age - headLag))
+      this.arm.addScaledVector(hit.bend, .23 * hitSpring(age * 1.28))
+    }
+    if (guardAge >= 0 && guardAge < .34) {
+      const release = 1 - T.MathUtils.smoothstep((frame - this.guardClosed) / 60, 0, .06)
+      const open = T.MathUtils.smoothstep(guardAge, 0, .075) * (1 - T.MathUtils.smoothstep(guardAge, .14, .34))
+      const jolt = hitSpring(guardAge)
+      // An armor break already carries a full directional hit; send the extra recoil into the guard arm.
+      const arch = (.12 * open + .18 * jolt) * release * (this.guardFromHit ? .12 : 1)
+      this.torso.x -= arch
+      this.head.x -= .78 * arch
+      this.arm.x += (.18 * open + .24 * jolt) * release
+      this.arm.y -= .16 * open * release
+      this.arm.z -= (.48 * open + .21 * jolt + .09 * open * Math.sin(guardAge * 75)) * release
+    }
+    const limit = Math.PI / 10
+    this.torso.clampLength(0, limit)
+    this.head.clampLength(0, limit)
+    if (this.torso.lengthSq() + this.head.lengthSq() + this.arm.lengthSq() < 1e-12) return
+    root.getWorldQuaternion(this.actorRotation)
+    for (const { bone, base, bend, share } of this.joints) {
+      base.copy(bone.quaternion)
+      const angle = bend.length()
+      if (!angle) continue
+      this.axis.copy(bend).divideScalar(angle).applyQuaternion(this.actorRotation)
+        .applyQuaternion(bone.parent!.getWorldQuaternion(this.parent).invert())
+      bone.quaternion.premultiply(this.rotation.setFromAxisAngle(this.axis, angle * share))
+    }
+    this.applied = true
+  }
+}
 
 export class Figure {
   root = new T.Group()
@@ -44,6 +188,7 @@ export class Figure {
   edgeMaterials: Partial<Record<Weapon, T.MeshStandardMaterial[]>> = {}
   private edgeSparks = edgeEmbers()
   private stance = new YieldStance()
+  private hitReaction?: EnemyHitReaction
   private leftCrutch?: T.Group
   private crutchLength = 0
   private farewellArms = new Map<T.Object3D, T.Quaternion>()
@@ -69,6 +214,7 @@ export class Figure {
   readonly bladeTravel = new T.Vector3()
   private previousTip = new T.Vector3()
   private tipFrame = -1
+  private continuousTip = false
   private bladeSweep = { value: -2 }
   private sweepTint = { value: new T.Color() }
   private prepareBladeSweep(weapon: T.Object3D) {
@@ -106,6 +252,32 @@ export class Figure {
     this.shadow.rotation.x = -Math.PI * 0.5
     this.shadow.renderOrder = 1
   }
+  resolveBladeImpact(effect: Effect, travel?: T.Vector3) {
+    if (this.hitReaction?.contact(effect, travel)) {
+      // At 30 Hz the first visible sample may already be a tick past contact.
+      // Resolve its measured blade direction before this frame's skin raycast and draw.
+      this.hitReaction.restore()
+      this.hitReaction.apply(this.root)
+      this.poseOffHand(this.lastPoseTime ?? 0)
+      if (this.currentWeapon) this.socket?.pose(this.blade, this.currentWeapon, this.sheathed)
+      const tip = !this.sheathed && this.blade.getObjectByName('tipPoint')
+      if (tip) {
+        tip.getWorldPosition(this.pivot).sub(this.root.position)
+        if (this.continuousTip) {
+          this.bladeTravel.sub(this.previousTip).add(this.pivot)
+          this.edgeSparks.material.uniforms.travel.value.copy(this.bladeTravel).clampLength(0, .32)
+        }
+        this.previousTip.copy(this.pivot)
+      }
+    }
+  }
+  private poseOffHand(t: number) {
+    if (!this.leftHand || !this.accessory.children.length) return
+    this.leftHand.getWorldPosition(this.pivot)
+    this.accessory.position.copy(this.root.worldToLocal(this.pivot))
+    this.accessory.position.z += 0.09
+    this.accessory.rotation.y = this.kind === 'caster' ? t * 1.3 : 0
+  }
   pose(
     a: FigurePose,
     t: number,
@@ -125,7 +297,7 @@ export class Figure {
     this.frost.value = Math.max(0, Math.min(1, ((a.frostUntil ?? 0) - frame) / 21))
     const impactAge = (frame - (a.struckFrame ?? -1000)) / 60
     this.flash.value = impactAge >= 0 && impactAge < 0.065 ? 1 - (impactAge / 0.065) ** 1.8 : 0
-    if (this.flash.value) {
+    if (impactAge >= 0 && impactAge < settleTime) {
       const angle = a.recoil?.angle ?? a.facing + Math.PI
       this.strikeSide.value.set(-Math.sin(angle), 0.26, -Math.cos(angle))
     }
@@ -197,12 +369,17 @@ export class Figure {
                 : 'attack'
             : undefined
     if (this.kind !== 'student') this.socket?.restoreCarry()
+    this.hitReaction?.restore()
     this.stance.restore()
     for (const [joint, rotation] of this.farewellArms) joint.quaternion.copy(rotation)
     if (!a.farewell && this.farewellArms.size) this.farewellArms.clear()
     this.animator?.update(a, t, observer, override, {
       forceBack, nearFoe, guardHeld, ground: groundY, socketPose: this.heroSocketPose
     })
+    if (this.kind !== 'student' && !observer && a.mode !== 'yield' && this.external) {
+      this.hitReaction ??= new EnemyHitReaction(this.external)
+      this.hitReaction.pose(a, frame, this.root, this.strikeSide.value)
+    } else this.hitReaction?.reset(a.id, frame, a)
     const motion = this.animator?.hero
     const sheathed = this.sheathed = motion?.sheathed ?? (this.kind === 'student' || forceBack)
     if (a.mode === 'yield' && this.external) {
@@ -229,12 +406,7 @@ export class Figure {
       }
     }
     if (this.yieldLabel) this.yieldLabel.visible = a.mode === 'yield'
-    if (this.leftHand && this.accessory.children.length) {
-      this.leftHand.getWorldPosition(this.pivot)
-      this.accessory.position.copy(this.root.worldToLocal(this.pivot))
-      this.accessory.position.z += 0.09
-      this.accessory.rotation.y = this.kind === 'caster' ? t * 1.3 : 0
-    }
+    this.poseOffHand(t)
     const wid: Weapon | null =
       this.kind === 'master'
         ? observer
@@ -337,8 +509,8 @@ export class Figure {
       this.blade.worldToLocal(this.edgeSparks.material.uniforms.tipAnchor.value.copy(this.pivot))
       this.pivot.sub(this.root.position)
       // Measure the cutting motion without counting the attacker's forward slide.
-      if (this.tipFrame >= 0 && frame > this.tipFrame && frame - this.tipFrame <= 4)
-        this.bladeTravel.subVectors(this.pivot, this.previousTip)
+      this.continuousTip = this.tipFrame >= 0 && frame > this.tipFrame && frame - this.tipFrame <= 4
+      if (this.continuousTip) this.bladeTravel.subVectors(this.pivot, this.previousTip)
       else this.bladeTravel.set(0, 0, 0)
       this.edgeSparks.material.uniforms.travel.value.copy(this.bladeTravel).clampLength(0, .32)
       this.previousTip.copy(this.pivot)
