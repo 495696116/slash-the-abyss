@@ -37,7 +37,7 @@ before(async () => {
       name: 'character-hit-fixture',
       resolveId(id) { if (id === '/fixture/three.js') return id },
       load(id) {
-        if (id === '/fixture/three.js') return 'export * from "three"; export { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js"'
+        if (id === '/fixture/three.js') return 'export * from "three"'
       },
       configureServer(s) {
         s.middlewares.use('/fixture.html', (_, res) => {
@@ -166,7 +166,10 @@ test('unstruck C01 and C06 separate both rim colors from the dark center in one 
       camera.lookAt(0, y, 0)
       const pairs: { mesh: Three.Mesh; coat: Three.Material; plain: Three.Material }[] = []
       f.external!.traverse(o => {
-        if (o instanceof T.SkinnedMesh) pairs.push({ mesh: o, coat: o.material, plain: o.material.clone() })
+        if ((o as Three.SkinnedMesh).isSkinnedMesh) {
+          const m = o as Three.SkinnedMesh
+          pairs.push({ mesh: m, coat: m.material, plain: (m.material as Three.Material).clone() })
+        }
       })
       const idle = pixels(), coatCalls = renderer.info.render.calls
       for (const p of pairs) p.mesh.material = p.plain

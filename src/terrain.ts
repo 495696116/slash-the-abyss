@@ -373,18 +373,18 @@ function sedgeMaterial(clock: T.IUniform<number>) {
       varying vec2 leaf;
       varying float variation, lampSide, depthV;
       void main(){
-        vec3 root=vec3(.004,.006,.011), sedge=vec3(.015,.024,.034);
-        vec3 straw=mix(sedge,vec3(.028,.021,.016),smoothstep(.44,.98,variation));
+        vec3 root=vec3(.0018,.0028,.0052), sedge=vec3(.0060,.0096,.0142);
+        vec3 straw=mix(sedge,vec3(.0118,.0090,.0070),smoothstep(.44,.98,variation));
         float fold=1.-abs(leaf.x*2.-1.);
-        vec3 ink=mix(root,straw,smoothstep(.08,.70,leaf.y))*(.46+.25*fold+.17*variation);
-        float frost=smoothstep(.79,.98,leaf.y)*smoothstep(.30,.92,leaf.x)*(.35+.65*variation);
-        ink+=vec3(.005,.008,.010)*fold*smoothstep(.16,.66,leaf.y);
-        ink+=vec3(.055,.068,.079)*frost+vec3(.039,.023,.009)*lampSide*leaf.x*leaf.y;
-        float mist=(1.-exp(-depthV*depthV*.00022))*.36;
+        vec3 ink=mix(root,straw,smoothstep(.08,.70,leaf.y))*(.44+.23*fold+.15*variation);
+        float frost=smoothstep(.81,.98,leaf.y)*smoothstep(.34,.92,leaf.x)*(.28+.55*variation);
+        ink+=vec3(.0020,.0035,.0046)*fold*smoothstep(.16,.66,leaf.y);
+        ink+=vec3(.017,.022,.027)*frost+vec3(.014,.0085,.004)*lampSide*leaf.x*leaf.y;
+        float mist=(1.-exp(-depthV*depthV*.00019))*.18;
         float pixels=1./max(.001,fwidth(leaf.x));
         float edge=(.5-abs(leaf.x-.5))*pixels;
-        float coverage=min(1.,pixels)*smoothstep(-.48,.58,edge);
-        gl_FragColor=vec4(mix(ink,vec3(.036,.053,.078),mist),coverage);
+        float coverage=clamp(min(1.,pixels*1.22)*smoothstep(-.28,.28,edge),0.,1.);
+        gl_FragColor=vec4(mix(ink,vec3(.013,.020,.030),mist),coverage);
       }`
   })
 }
@@ -444,13 +444,13 @@ function schistMaterial() {
         float snow=smoothstep(.51,.82,exposure)*smoothstep(.07,.64,heightV+.29*powderField);
         vec3 l=normalize(vec3(.48,.65,-.62));
         float moon=max(dot(n,l)+.60*grit,0.), skylight=max(dot(drift,l)*.8+.2+grit*.42,0.);
-        vec3 slate=mix(vec3(.015,.026,.036),vec3(.104,.133,.139),grain)*(.62+moon*.63);
+        vec3 slate=mix(vec3(.011,.019,.027),vec3(.074,.096,.102),grain)*(.58+moon*.56);
         float ice=clamp(.47+.73*(powderField-.5)+grit*.47+.29*(grain-.5),0.,1.);
-        vec3 powder=mix(vec3(.068,.091,.110),vec3(.135,.163,.184),ice)*(.69+.33*skylight);
+        vec3 powder=mix(vec3(.046,.063,.078),vec3(.094,.115,.132),ice)*(.65+.30*skylight);
         float bedding=1.-smoothstep(.035,.16,abs(fract(worldP.y*7.3+worldP.z*.9+fracture*.72)-.5));
         vec3 c=mix(slate*(1.-.21*bedding),powder,snow);
-        c*=mix(.54,1.,smoothstep(-.13,.57,heightV));
-        gl_FragColor=vec4(mix(c,vec3(.048,.072,.103),(1.-exp(-depthV*depthV*.00016))*.58),1.);
+        c*=mix(.50,.94,smoothstep(-.13,.57,heightV));
+        gl_FragColor=vec4(mix(c,vec3(.032,.049,.072),(1.-exp(-depthV*depthV*.00016))*.46),1.);
       }`
   })
   // Bind the terrain's already-loaded survey textures when this batch enters a scene.

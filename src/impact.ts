@@ -113,8 +113,8 @@ export function coatMaterial(mat: T.Material, flash: { value: number }, side: { 
       float rim = pow(grazing, 2.9);
       float moon = smoothstep(-.14, .88, dot(coatNormal, normalize(vec3(.62, .70, -.47))));
       float lantern = smoothstep(-.08, .89, dot(coatNormal, normalize(vec3(-.83, -.48, .28))));
-      outgoingLight *= mix(.90, 1.065, smoothstep(-.8, .86, coatNormal.y));
-      outgoingLight += rim * (vec3(.245, .385, .47) * moon + vec3(.23, .107, .043) * lantern);
+      outgoingLight *= mix(1.72, 2.62, smoothstep(-.8, .86, coatNormal.y));
+      outgoingLight += rim * (vec3(.265, .415, .505) * moon + vec3(.248, .116, .047) * lantern);
       outgoingLight=mix(outgoingLight,outgoingLight*vec3(.65,.89,1.05)+vec3(.11,.43,.69)*(.10+rim),frostSheen);
       float litSide = max(dot(coatNormal, normalize(strikeSide)), 0.);
       float glint = rim * smoothstep(.08, .80, litSide) * mix(.76, 1.15, metalnessFactor);
