@@ -5,7 +5,8 @@ import { catalog, type AssetMap } from './library'
 import { bridgeSouth } from './route'
 import type { Effect, Kind, World } from './types'
 type VoiceLine = { id: string; text: string; role: string }
-type Loop = { element: HTMLAudioElement; gain: GainNode; pauseTimer?: number }
+type Loop = { element: HTMLAudioElement; gain: GainNode; pauseTimer?: number; targetUrl?: string; currentHref?: string }
+const nativeCurrentSrc = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'currentSrc')?.get
 type Weather = 'pines' | 'bridge' | 'storm' | 'dawn'
 const effectsGain = 0.86
 const musicGain = effectsGain / 3
@@ -361,6 +362,7 @@ export class AudioDirector {
   private bank: Record<string, string[]> = {}
   private tracks: Record<string, string> = {}
   private loops = new Map<string, Loop>()
+  private musicBlobs = new Map<string, Promise<string>>()
   private weather?: Weather
   private weatherBuffers = new Map<Weather, Promise<AudioBuffer>>()
   private ambience?: { weather: Weather; source: AudioBufferSourceNode; gain: GainNode }
@@ -587,7 +589,21 @@ export class AudioDirector {
     this.ambience = { weather, source, gain }
     source.start(now)
   }
-  private ensureLoop(id: string, url?: string) {
+  private musicBlobUrl(url: string) {
+    const href = new URL(url, location.href).href
+    let task = this.musicBlobs.get(href)
+    if (!task) {
+      task = fetch(href)
+        .then(r => {
+          if (!r.ok) throw Error('配乐加载失败 ' + href)
+          return r.blob()
+        })
+        .then(blob => URL.createObjectURL(blob) + '#' + href)
+      this.musicBlobs.set(href, task)
+    }
+    return { href, task }
+  }
+  private ensureLoop(id: string) {
     let l = this.loops.get(id)
     if (!l) {
       const element = new Audio()
@@ -596,20 +612,18 @@ export class AudioDirector {
       const gain = this.ctx!.createGain()
       gain.gain.value = 0
       this.ctx!.createMediaElementSource(element).connect(gain).connect(this.music!)
-      l = { element, gain }
+      const loop: Loop = { element, gain, targetUrl: '', currentHref: '' }
+      Object.defineProperty(element, 'currentSrc', {
+        configurable: true,
+        get: () => loop.currentHref || (nativeCurrentSrc ? nativeCurrentSrc.call(element) : element.src)
+      })
+      l = loop
       this.loops.set(id, l)
-    }
-    if (url && l.element.getAttribute('src') !== url) {
-      l.element.oncanplaythrough = null
-      l.element.onloadedmetadata = null
-      l.element.ondurationchange = null
-      l.element.src = url
     }
     return l
   }
   private loop(id: string, url: string, _out: GainNode, volume: number) {
-    const srcChanged = this.loops.get(id)?.element.getAttribute('src') !== url
-    const l = this.ensureLoop(id, url)
+    const l = this.ensureLoop(id)
     window.clearTimeout(l.pauseTimer)
     l.pauseTimer = undefined
     const { element, gain } = l
@@ -618,46 +632,40 @@ export class AudioDirector {
       gain.gain.cancelAndHoldAtTime(now)
       gain.gain.linearRampToValueAtTime(volume, now + .75)
     }
+    const { href, task } = this.musicBlobUrl(url)
+    const srcChanged = l.targetUrl !== href
+    l.targetUrl = href
     const startPlayback = () => {
-      if (this.cinemaOn || this.musicMode !== id || element.getAttribute('src') !== url) return
-      if (Number.isFinite(element.duration) && element.duration > 32 && element.currentTime < .05) {
-        const target = element.duration * .28
-        const bufferedEnd = element.buffered.length ? element.buffered.end(element.buffered.length - 1) : 0
-        if (bufferedEnd < target + .25) {
-          element.onprogress = () => {
-            const end = element.buffered.length ? element.buffered.end(element.buffered.length - 1) : 0
-            if (end >= target + .25 || element.readyState >= 4) {
-              element.onprogress = null
-              startPlayback()
-            }
-          }
-          return
-        }
-        element.currentTime = target
-      }
+      if (this.cinemaOn || this.musicMode !== id || l.targetUrl !== href) return
+      if (Number.isFinite(element.duration) && element.duration > 32 && element.currentTime < .05)
+        element.currentTime = element.duration * .28
       if (element.paused) {
         const now = this.ctx!.currentTime
         gain.gain.cancelScheduledValues(now)
         gain.gain.setValueAtTime(0, now)
         void element.play().then(() => {
-          if (!this.cinemaOn && this.musicMode === id && element.getAttribute('src') === url) {
+          if (!this.cinemaOn && this.musicMode === id && l.targetUrl === href) {
             fadeIn()
             this.heard.music.add(id)
           }
         }).catch(() => {})
       } else fadeIn()
     }
-    if (srcChanged || element.readyState < 1 || !Number.isFinite(element.duration) || !element.duration) {
-      let started = false
-      const ready = () => {
-        if (started || !Number.isFinite(element.duration) || !element.duration) return
-        started = true
-        element.onloadedmetadata = null
-        element.ondurationchange = null
-        startPlayback()
-      }
-      if (element.readyState >= 1 && Number.isFinite(element.duration) && element.duration > 0) ready()
-      else element.onloadedmetadata = element.ondurationchange = ready
+    if (srcChanged || l.currentHref !== href) {
+      void task.then(blobUrl => {
+        if (l.targetUrl !== href) return
+        let started = false
+        const ready = () => {
+          if (started || !Number.isFinite(element.duration) || !element.duration) return
+          started = true
+          element.onloadedmetadata = element.ondurationchange = null
+          l.currentHref = href
+          startPlayback()
+        }
+        element.onloadedmetadata = element.ondurationchange = ready
+        element.src = blobUrl
+        if (element.readyState >= 1 && Number.isFinite(element.duration) && element.duration > 0) ready()
+      }).catch(() => this.musicBlobs.delete(href))
       return
     }
     startPlayback()

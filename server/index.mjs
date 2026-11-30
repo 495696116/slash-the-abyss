@@ -84,16 +84,15 @@ const server = http.createServer(async (req, res) => {
         const file = path.join(base, url),
           s = await stat(file).catch(() => null)
         if (!s?.isFile()) continue
-        const isMusic = url.startsWith('/assets/audio/music/')
         const headers = {
           'Content-Type': mime[path.extname(file)],
-          ...(isMusic ? {} : { 'Accept-Ranges': 'bytes' }),
-          'Cache-Control': isMusic ? 'public, max-age=3600' : 'no-cache'
+          'Accept-Ranges': 'bytes',
+          'Cache-Control': 'no-cache'
         }
         let start = 0,
           end = s.size - 1,
           status = 200
-        if (req.headers.range && !isMusic) {
+        if (req.headers.range) {
           const r = /^bytes=(\d*)-(\d*)$/.exec(req.headers.range)
           if (!r || (!r[1] && !r[2])) {
             res.writeHead(416, { 'Content-Range': 'bytes */' + s.size })
