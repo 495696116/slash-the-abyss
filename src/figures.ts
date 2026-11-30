@@ -2,6 +2,7 @@ import * as T from 'three'
 import { clone as skeletonClone } from 'three/addons/utils/SkeletonUtils.js'
 import { sentinelName, type Actor, type Kind } from './types'
 import { CharacterAnimator } from './animator'
+import { HeroFooting } from './hero-motion'
 import { bladeFlame, offHand } from './equipment'
 import { YieldStance } from './brothers'
 import { edgeEmbers } from './impact'
@@ -41,6 +42,7 @@ export class Figure {
   edgeMaterials: Partial<Record<Weapon, T.MeshStandardMaterial[]>> = {}
   private edgeSparks = edgeEmbers()
   private stance = new YieldStance()
+  private footing?: HeroFooting
   private yieldLabel: T.Sprite | null = null
   private pivot = new T.Vector3()
   readonly bladeTravel = new T.Vector3()
@@ -158,8 +160,13 @@ export class Figure {
                 : 'attack'
             : nearFoe && this.kind === 'student' && a.mode === 'idle' && a.stride <= .01 ? 'ready_idle' : undefined
     this.socket?.restoreCarry()
+    this.footing?.restore()
     this.stance.restore()
     this.animator?.update(a, t, observer, override)
+    if (this.kind === 'student' && this.external && a.mode === 'idle' && a.y < .02 && !leaping) {
+      this.footing ??= new HeroFooting(this.external)
+      this.footing.apply(this.root.position, groundY)
+    }
     if (a.mode === 'yield' && this.external) {
       this.stance.apply(this.external, this.root, a)
       if (!this.yieldLabel) {
@@ -245,10 +252,14 @@ export class Figure {
       }
     this.flame.material.uniforms.clock.value = t
     this.flame.material.uniforms.intensity.value = a.mode === 'awaken' ? 1.42 : 0.83
+    const guard = this.animator?.actions.get('ready_idle')
+    const guardWeight = guard?.isRunning() ? guard.getEffectiveWeight() : 0
     for (const mesh of this.graspMeshes) {
       mesh.morphTargetInfluences![mesh.morphTargetDictionary!.graspRight] = sheathed ? 0.36 : 1
       const relaxed = mesh.morphTargetDictionary!.relaxLeft
-      if (relaxed !== undefined) mesh.morphTargetInfluences![relaxed] = a.mode === 'idle' ? 1 : .35
+      const fingers = mesh.morphTargetDictionary!.guardLeft
+      if (relaxed !== undefined) mesh.morphTargetInfluences![relaxed] = (a.mode === 'idle' ? 1 : .35) * (1 - guardWeight)
+      if (fingers !== undefined) mesh.morphTargetInfluences![fingers] = guardWeight
     }
     if (wid && this.socket)
       this.socket.pose(this.blade, wid, sheathed, a.mode === 'yield' ? this.root.position.y : undefined,
@@ -342,6 +353,8 @@ export class Figure {
     const rig = this.external
     const at = (name: string) => this.root.worldToLocal(rig.getObjectByName(name)!.getWorldPosition(new T.Vector3()))
     const left = at('LeftFoot'), right = at('RightFoot'), wrist = at('RightHand')
+    const hips = at('Hips'), head = at('Head')
+    const back = at('neck').sub(hips), across = at('LeftArm').sub(at('RightArm')), gaze = at('headfront').sub(head)
     const grip = at('gripPoint'), blade = at('tipPoint').sub(grip).normalize()
     const soles = { Left: Infinity, Right: Infinity }, p = new T.Vector3()
     for (const mesh of this.graspMeshes) {
@@ -363,8 +376,11 @@ export class Figure {
     }
     return {
       clip: this.animator?.current, phase: this.animator?.clipPhase, rightElbow: at('RightForeArm').toArray(), ankles: Math.hypot(left.x - right.x, left.z - right.z), soles,
-      feet: [left.toArray(), right.toArray()], hips: at('Hips').toArray(), leftHand: at('LeftHand').toArray(),
-      wrist: wrist.toArray(), head: at('Head').toArray(), blade: blade.toArray(),
+      feet: [left.toArray(), right.toArray()], hips: hips.toArray(), leftHand: at('LeftHand').toArray(),
+      wrist: wrist.toArray(), head: head.toArray(), blade: blade.toArray(),
+      torsoLeanDegrees: T.MathUtils.radToDeg(Math.atan2(back.z, back.y)),
+      shoulderYawDegrees: T.MathUtils.radToDeg(Math.atan2(-across.z, across.x)),
+      gazePitchDegrees: T.MathUtils.radToDeg(Math.atan2(gaze.y, Math.hypot(gaze.x, gaze.z))),
       forearmDot: blade.dot(wrist.clone().sub(at('RightForeArm')).normalize()),
       gripDistance: grip.distanceTo(wrist), handUnitMeters: rig.getObjectByName('RightHand')!.getWorldScale(p).y
     }
