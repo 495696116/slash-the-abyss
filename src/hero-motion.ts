@@ -19,7 +19,7 @@ function aim(joint: T.Object3D, child: T.Object3D, direction: T.Vector3) {
   setRotation(joint, turn.multiply(rotation(joint)))
 }
 
-// Used only for a contacting boot or the brief reach to the shoulder socket.
+// Two-bone IK with a pole to keep the elbow or knee bending on the authored side.
 function placeLimb(upper: T.Object3D, lower: T.Object3D, end: T.Object3D, target: T.Vector3, pole: T.Vector3) {
   const base = world(upper), middle = world(lower)
   const a = base.distanceTo(middle), b = middle.distanceTo(world(end))
@@ -81,6 +81,86 @@ function gripDirection(tip?: number[]) {
   if (!tip) return thumb.clone()
   return thumb.clone().multiplyScalar(tip[1]).addScaledVector(fingers, tip[0])
     .addScaledVector(fingers.clone().cross(thumb), tip[2]).normalize()
+}
+
+export class HeroDashPose {
+  private takeoffHeight = 0
+  private hips
+  private spine
+  private neck
+  private head
+  private headBasis
+  private tip
+  private limbs
+
+  constructor(private rig: T.Object3D, measuredTip?: number[]) {
+    const bone = (name: string) => rig.getObjectByName(name)!
+    this.hips = bone('Hips')
+    this.spine = ['Spine02', 'Spine01', 'Spine'].map(bone)
+    this.neck = bone('neck')
+    this.head = bone('Head')
+    // The exported head axes aren't quite anatomical. Use its actual eye line and crown.
+    const forward = bone('headfront').position.clone().normalize()
+    const across = bone('head_end').position.clone().cross(forward).normalize()
+    this.headBasis = new T.Quaternion().setFromRotationMatrix(
+      new T.Matrix4().makeBasis(across, forward.clone().cross(across), forward)).invert()
+    this.tip = gripDirection(measuredTip)
+    this.limbs = ['Left', 'Right'].map(side => ({
+      lead: side === 'Left', arm: bone(side + 'Arm'), elbow: bone(side + 'ForeArm'), hand: bone(side + 'Hand'),
+      thigh: bone(side + 'UpLeg'), knee: bone(side + 'Leg'), foot: bone(side + 'Foot'), toe: bone(side + 'ToeBase')
+    }))
+  }
+
+  begin() {
+    const root = this.rig.parent ?? this.rig
+    this.takeoffHeight = root.worldToLocal(world(this.hips)).y
+  }
+
+  apply(age: number, sheathed: boolean, ground?: (x: number, z: number) => number) {
+    const root = this.rig.parent ?? this.rig, frame = rotation(root), inverse = frame.clone().invert()
+    const direction = (x: number, y: number, z: number) => vector(x, y, z).applyQuaternion(frame)
+    const flight = T.MathUtils.smoothstep(age, 0, 4), plant = T.MathUtils.smoothstep(age, 10, 15)
+    const rise = T.MathUtils.smoothstep(age, 14, 21), drive = 1 - T.MathUtils.smoothstep(age, 11, 21)
+    const hips = world(this.hips)
+    // Compress from the actual takeoff pose, including an already crouching guard.
+    const low = root.getWorldPosition(vector()).y + this.takeoffHeight - .117 + .005 * flight - .022 * plant
+    hips.y = T.MathUtils.lerp(low, hips.y - .018, rise)
+    this.hips.position.copy(this.hips.parent!.worldToLocal(hips.clone()))
+
+    const targetLean = radians(9 + 23 * drive)
+    const pitch = direction(1, 0, 0)
+    for (let pass = 0; pass < 2; pass++) {
+      const back = world(this.neck).sub(hips).applyQuaternion(inverse)
+      const correction = 1.62 * (targetLean - Math.atan2(back.z, back.y))
+      this.spine.forEach((joint, i) => setRotation(joint,
+        new T.Quaternion().setFromAxisAngle(pitch, correction * [.49, .33, .18][i]).multiply(rotation(joint))))
+    }
+    const level = frame.clone().multiply(new T.Quaternion().setFromAxisAngle(pitchAxis, radians(2) * drive)).multiply(this.headBasis)
+    const turn = level.clone().multiply(rotation(this.head).invert())
+    setRotation(this.neck, new T.Quaternion().slerp(turn, .62).multiply(rotation(this.neck)))
+    setRotation(this.head, level)
+
+    for (const { lead, arm, elbow, hand, thigh, knee, foot, toe } of this.limbs) {
+      const ankle = root.worldToLocal(world(foot))
+      // The front knee leads the flight. Both soles meet the slope as the hips compress.
+      ankle.z = lead ? .12 + .24 * flight - .16 * rise : -.31 - .18 * flight + .28 * plant
+      ankle.y = lead ? .17 + .135 * flight - .155 * plant : .16 + .057 * flight - .066 * plant
+      root.localToWorld(ankle)
+      if (ground) ankle.y += ground(ankle.x, ankle.z) - ground(root.position.x, root.position.z)
+      placeLimb(thigh, knee, foot, ankle, world(thigh).add(direction(lead ? .09 : -.08, 0, 1)))
+      aim(foot, toe, direction(lead ? .08 : -.08, lead ? -.50 : -.60, 1))
+      const scout = lead && !sheathed
+      const side = lead ? 1 : -1
+      aim(arm, elbow, direction(side * .29, -.88, scout ? .65 * drive : -.82 * drive))
+      aim(elbow, hand, direction(side * .10, -.35 + (scout ? .5 : 0) * drive,
+        scout ? .88 : -.34 - .58 * drive))
+      if (!lead && !sheathed) {
+        const blade = this.tip.clone().transformDirection(hand.matrixWorld)
+        const trail = direction(-.23, -.26, -.94).normalize()
+        setRotation(hand, new T.Quaternion().setFromUnitVectors(blade, trail).multiply(rotation(hand)))
+      }
+    }
+  }
 }
 
 // Fit one reference sample, then apply its constant joint-space offsets to the

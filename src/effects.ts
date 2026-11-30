@@ -3,6 +3,7 @@ import { perilous } from './beats'
 import { metalBurst, skinContact, hitText } from './impact'
 import { BladeArts } from './blade-arts'
 import { Footfalls } from './footfalls'
+import { MistDash } from './mist-dash'
 import type { Figure } from './figures'
 import { revenantWisp, spiritClock } from './equipment'
 import { groundY, randomStream } from './route'
@@ -120,6 +121,7 @@ const swordGeo = flyingBlade()
 const slashes = new Set(['slash', 'heavySlash', 'execute', 'enemySlash'])
 interface Visual {
   root: T.Group
+  mist?: MistDash
   air?: T.Mesh
   label?: T.Sprite
   ghosts?: T.MeshBasicMaterial[]
@@ -175,7 +177,23 @@ export class Effects {
   impactEvidence(id: number) {
     return this.active.get(id)?.contact
   }
+  private mistFor(e: Effect) {
+    const existing = this.active.get(e.id)?.mist
+    if (existing) return existing
+    const mist = new MistDash(e, noise, this.puffGeo)
+    this.root.add(mist.root)
+    this.active.set(e.id, { root: mist.root, mist, mats: [] })
+    return mist
+  }
+  captureTakeoff(s: World, hero?: Figure) {
+    if (!hero?.external || s.ruleset !== '2.0' || s.player.mode !== 'dodge') return
+    const age = s.roll ? s.frame - s.roll.frame : s.player.age
+    const e = s.effects.find(fx => fx.type === 'dodge' && fx.age === age && !this.active.has(fx.id))
+    if (e && Math.hypot(hero.root.position.x - e.x, hero.root.position.z - e.z) < .8)
+      this.mistFor(e).captureOrigin(e, hero)
+  }
   private release(v: Visual) {
+    if (v.mist) { v.mist.dispose(); return }
     v.label?.material.dispose()
     v.ghosts?.forEach((m) => m.dispose())
     if (v.trail) {
@@ -483,11 +501,18 @@ export class Effects {
     used.clear()
     this.arts.begin(s)
     this.footfalls.begin()
+    const hero = figures.get(s.player.id)
+    if (hero) hero.dashMist.value = s.ruleset === '2.0' && s.player.mode === 'dodge'
+      ? T.MathUtils.smoothstep(s.player.age, 1, 3) * (1 - T.MathUtils.smoothstep(s.player.age, 8, 10)) : 0
     const showDamage = !document.getElementById('interface')?.classList.contains('review-hidden')
     this.airPulse.w = 0
     for (const e of s.effects) {
       if (e.type === 'footprint' || e.type === 'dodge') {
         this.footfalls.add(e, s.stage === 3)
+        if (e.type === 'dodge' && s.ruleset === '2.0') {
+          this.mistFor(e).update(e, s, hero)
+          used.add(e.id)
+        }
         continue
       }
       if (this.arts.draw(e, s)) continue

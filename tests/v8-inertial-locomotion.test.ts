@@ -30,9 +30,12 @@ before(async () => {
   server = await createServer({
     configFile: false, logLevel: 'error', appType: 'custom', cacheDir: cache,
     define: { __PACKAGED_MODELS__: JSON.stringify(['C01', 'C01-walk', 'C01-run', 'W01']) },
-    server: { host: '127.0.0.1', port: Number(process.env.V8_TEST_PORT || 14823), strictPort: true, hmr: false },
+    server: { host: '127.0.0.1', port: Number(process.env.V8_TEST_PORT || 0), strictPort: true, hmr: false },
     optimizeDeps: { noDiscovery: true, include: ['three', 'three/addons/loaders/GLTFLoader.js', 'three/addons/utils/SkeletonUtils.js'] },
-    plugins: [{ name: 'character-fixture', configureServer(s) {
+    plugins: [{ name: 'character-fixture',
+      resolveId(id) { if (id === '/fixture/three.js') return id },
+      load(id) { if (id === '/fixture/three.js') return 'export * from "three"' },
+      configureServer(s) {
       s.middlewares.use((req, res, next) => {
         if (req.url === '/fixture') {
           res.setHeader('Content-Type', 'text/html')
@@ -49,6 +52,7 @@ before(async () => {
   browser = await chromium.launch({ channel: process.env.CHROME_CHANNEL || (process.platform === 'darwin' ? 'chrome' : undefined) })
   page = await browser.newPage()
   page.on('pageerror', e => errors.push(e.message))
+  page.on('console', msg => { if (msg.type() === 'error' && /shader|webgl/i.test(msg.text())) errors.push(msg.text()) })
   await page.goto(new URL('fixture', server.resolvedUrls!.local[0]).href)
   await page.evaluate(async () => {
     const { AssetRegistry } = await import('/src/assets.ts'), { Figure } = await import('/src/figures.ts')
@@ -118,7 +122,142 @@ test('stage-one frame zero, combat draws, guard hold, timed shoulder handoff and
   assert.ok(result.samples.at(-1)!.back && result.samples.at(-1)!.time < 0)
   assert.ok(result.gripStep > 0 && result.gripStep < .19)
   assert.ok(result.reaching.time > 0 && !result.interrupted.back && result.interrupted.time < 0)
-  assert.equal(result.dodge.clip, result.clips.includes('stand_dodge') ? 'stand_dodge' : 'roll_dodge')
+  assert.equal(result.dodge.clip, ['sprint_charge', 'sprint_lean', 'run'].find(k => result.clips.includes(k)))
+})
+
+test('the single dash stride faces its travel, drives the torso and keeps a level gaze in all four directions', async t => {
+  const data = await page.evaluate(() => {
+    const deg = 180 / Math.PI
+    const results = []
+    for (const drawn of [false, true]) for (const [x, z] of [[0, -1], [-1, 0], [1, 0], [0, 1]]) {
+      const { figure: f, game } = Reflect.get(window, 'spawnHero')() as { figure: Figure, game: import('../src/combat.ts').Combat }
+      const p = game.state.player, time = (i: number) => (i + 30) / 60
+      p.facing = Math.PI
+      for (let i = -24; i < 0; i++) {
+        p.mode = drawn ? 'guard' : 'idle'
+        f.pose(p, time(i))
+      }
+      p.mode = 'idle'
+      const at = (joint: string) => f.root.worldToLocal(f.external!.getObjectByName(joint)!.getWorldPosition(f.root.position.clone()))
+      const takeoffHips = at('Hips').y
+      game.advance(1, { dodge: true, x, z })
+      const samples = []
+      for (let i = 0; i < 22; i++) {
+        f.pose(p, time(i))
+        const back = at('neck').sub(at('Hips')), gaze = at('headfront').sub(at('Head'))
+        const brow = at('head_end').sub(at('Head')).cross(gaze)
+        const diff = f.root.rotation.y - Math.atan2(p.dx, p.dz)
+        samples.push({ age: p.age, clip: f.animator!.current, phase: f.animator!.clipPhase, back: f.sheathed,
+          lean: Math.atan2(back.z, back.y) * deg, roll: Math.atan2(brow.y, Math.hypot(brow.x, brow.z)) * deg,
+          drop: (takeoffHips - at('Hips').y) * 100,
+          gaze: Math.atan2(gaze.x, gaze.z) * deg, yawError: Math.abs(Math.atan2(Math.sin(diff), Math.cos(diff))) * deg,
+          recovery: Math.cos(f.root.rotation.y - p.facing) })
+        game.advance(1)
+      }
+      results.push({ drawn, x, z, samples })
+    }
+    return results
+  })
+  const mid = data.flatMap(r => r.samples.slice(4, 11))
+  const extent = (v: number[]) => [Math.min(...v), Math.max(...v)].map(x => x.toFixed(2)).join('–')
+  t.diagnostic('Ages 4–10, back and hand carry: torso ' + extent(mid.map(s => s.lean)) + '°, head roll ' +
+    extent(mid.map(s => s.roll)) + '°, largest heading error ' + Math.max(...mid.map(s => s.yawError)).toFixed(2) + '°')
+  t.diagnostic('Age 3 hip drop from takeoff: ' + extent(data.map(r => r.samples[3].drop)) + ' cm, torso ' +
+    extent(data.map(r => r.samples[3].lean)) + '°')
+  for (const { drawn, samples } of data) {
+    assert.ok(samples.every(s => s.clip === 'sprint_charge' && s.back !== drawn))
+    assert.ok(samples.every((s, i) => !i || s.phase >= samples[i - 1].phase), 'single forward stride')
+    assert.ok(samples.slice(0, 15).every(s => s.yawError < 12))
+    assert.ok(samples[3].drop >= 9 && samples[3].drop <= 12, JSON.stringify(samples[3]))
+    assert.ok(samples[3].lean >= 28 && samples[3].lean <= 34, JSON.stringify(samples[3]))
+    for (const s of samples.slice(4, 11))
+      assert.ok(s.lean >= 22 && s.lean <= 35 && Math.abs(s.roll) < 6 && Math.abs(s.gaze) < 7, JSON.stringify(s))
+    assert.ok(samples[21].recovery > .999 && samples[21].lean < samples[10].lean)
+  }
+})
+
+test('a live dodge freezes four skins, follows the travel, and releases its GPU resources by tick 22', async () => {
+  const result = await page.evaluate(async () => {
+    const T: typeof import('three') = await import('/fixture/three.js')
+    const { Effects } = await import('/src/effects.ts'), { catalog } = await import('/src/library.ts')
+    const { figure: f, game } = Reflect.get(window, 'spawnHero')() as { figure: Figure, game: import('../src/combat.ts').Combat }
+    const s = game.state, p = s.player, figures = new Map([[p.id, f]])
+    for (const e of s.enemies) Object.assign(e, { mode: 'stun', duration: 9999 })
+    const fx = new Effects(), scene = new T.Scene(), cam = new T.PerspectiveCamera(42, 1, .1, 60)
+    await fx.load((await catalog).textures, new Map())
+    scene.add(f.root, fx.root)
+    cam.position.set(p.x+2, 2, p.z+4)
+    cam.lookAt(p.x, 1, p.z)
+    const renderer = new T.WebGLRenderer()
+    renderer.setSize(128, 128)
+    const draw = () => {
+      fx.captureTakeoff(s, f)
+      f.pose(p, s.frame / 60)
+      fx.update(s, s.frame / 60, cam, figures)
+      renderer.render(scene, cam)
+    }
+    const runs = []
+    for (let pass = 0; pass < 2; pass++) {
+      const x = p.x, z = p.z
+      draw()
+      const takeoff = f.external!.getObjectByName('LeftLeg')!.quaternion.toArray(), heading = f.root.rotation.y
+      game.advance(1, { dodge: true, x: pass ? -1 : 1 })
+      const frames = [], owned = new Set<object>(), disposed = new Set<object>()
+      const track = (res: import('three').Material | import('three').BufferGeometry | import('three').Texture) => {
+        if (owned.has(res)) return
+        owned.add(res)
+        res.addEventListener('dispose', () => disposed.add(res))
+      }
+      for (let i = 0; i <= 22; i++) {
+        draw()
+        const dash = fx.root.getObjectByName('mist-dash'), origin = dash?.getObjectByName('origin-echo')
+        const trail = dash?.getObjectsByProperty('name', 'trail-echo') ?? []
+        dash?.traverse(o => {
+          if (o instanceof T.Mesh || o instanceof T.Points && o.name === 'snow-spray') {
+            for (const m of Array.isArray(o.material) ? o.material : [o.material]) track(m)
+            if (o instanceof T.Mesh && !o.userData.sharedGeometry) track(o.geometry)
+          }
+          if (o instanceof T.SkinnedMesh && o.skeleton.boneTexture) track(o.skeleton.boneTexture)
+        })
+        const anchor = origin?.getWorldPosition(new T.Vector3())
+        const pose = origin?.getObjectByName('LeftLeg')?.quaternion.toArray()
+        frames.push({ origin: anchor && Math.hypot(anchor.x-x, anchor.z-z), pose, mist: f.dashMist.value,
+          takeoffYaw: origin && new T.Vector3(0,0,1).applyQuaternion(origin.quaternion)
+            .dot(new T.Vector3(Math.sin(heading),0,Math.cos(heading))),
+          trail: trail.map(g => Math.abs(g.getWorldPosition(new T.Vector3()).x - x)),
+          ring: !!dash?.getObjectByName('frost-ring'), wind: !!dash?.getObjectByName('wind-streaks')?.visible,
+          footprints: (Reflect.get(fx, 'footfalls').root.children[0] as import('three').InstancedMesh).count,
+          present: !!dash })
+        game.advance(1)
+      }
+      runs.push({ frames, takeoff, owned: owned.size, released: disposed.size,
+        memory: { ...renderer.info.memory, programs: renderer.info.programs?.length } })
+      game.advance(14)
+    }
+    s.ruleset = '1.1'
+    game.advance(1, { dodge: true, z: -1 })
+    draw()
+    const legacy = { mist: !!fx.root.getObjectByName('mist-dash'), rim: f.dashMist.value,
+      feet: Reflect.get(fx, 'footfalls').root.children[0].count }
+    fx.clear()
+    renderer.dispose()
+    return { runs, legacy }
+  })
+  for (const { frames, takeoff, owned, released } of result.runs) {
+    assert.ok(frames[0].ring && frames[0].wind && frames[0].footprints > 0)
+    assert.deepEqual(frames.slice(0, 20).map(f => f.origin), Array(20).fill(0))
+    assert.deepEqual(frames[0].pose, takeoff)
+    assert.deepEqual(frames[0].pose, frames[14].pose)
+    assert.ok(frames[0].takeoffYaw! > .9999)
+    assert.deepEqual([frames[2],frames[5],frames[9]].map(f => f.trail.length), [1,2,3])
+    const trail = frames[9].trail
+    assert.ok(trail[0] > .2 && trail[1] > trail[0]+.2 && trail[2] > trail[1]+.2)
+    assert.deepEqual(trail, frames[14].trail)
+    assert.ok(frames[1].mist === 0 && frames.slice(2,10).every(f => f.mist > 0) && frames[10].mist === 0)
+    assert.ok(!frames[22].present && owned >= 10 && released === owned, JSON.stringify({ owned, released }))
+  }
+  assert.deepEqual(result.runs[0].memory, result.runs[1].memory)
+  assert.ok(!result.legacy.mist && result.legacy.rim === 0 && result.legacy.feet > 0)
 })
 
 test('360 rendered poses on the delivered skin through hitstop, WASD cancel, two banks, brake and resheathe', async () => {

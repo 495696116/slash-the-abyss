@@ -637,6 +637,8 @@ export class View {
   }
   draw(s: World, t: number, snap = false, highlight = 0) {
     this.highlight = highlight
+    // Freeze the displayed skin and weapon before a sidestep pivots the live rig.
+    if (s.frame > this.renderedFrame) this.effects.captureTakeoff(s, this.figures.get(s.player.id))
     if (s.frame < this.renderedFrame) this.figures.get(s.player.id)?.animator?.resetHero()
     this.renderedFrame = s.frame
     const dt = clamp(t - this.lastTime, 1 / 120, 0.12)

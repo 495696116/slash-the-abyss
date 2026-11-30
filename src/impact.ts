@@ -54,15 +54,17 @@ export function skinContact(effect: Effect, figures: Map<string, Figure>) {
   return { point: Number.isFinite(best) ? point : expected, skinned: Number.isFinite(best) }
 }
 
-export function coatMaterial(mat: T.Material, flash: { value: number }, side: { value: T.Vector3 }, frost: { value: number }) {
+export function coatMaterial(mat: T.Material, flash: { value: number }, side: { value: T.Vector3 },
+  frost: { value: number }, dashMist?: { value: number }) {
   if (!(mat instanceof T.MeshStandardMaterial)) return mat
   const copy = mat.clone()
   copy.onBeforeCompile = (sh) => {
     sh.uniforms.strikeFlash = flash
     sh.uniforms.strikeSide = side
     sh.uniforms.frostSheen = frost
+    if (dashMist) sh.uniforms.dashMist = dashMist
     sh.fragmentShader =
-      'uniform float strikeFlash,frostSheen; uniform vec3 strikeSide;\n' +
+      (dashMist ? 'uniform float dashMist;\n' : '') + 'uniform float strikeFlash,frostSheen; uniform vec3 strikeSide;\n' +
       sh.fragmentShader.replace(
         '#include <opaque_fragment>',
         `float rim=pow(1.-abs(dot(normalize(normal),normalize(vViewPosition))),3.4);
@@ -70,10 +72,17 @@ export function coatMaterial(mat: T.Material, flash: { value: number }, side: { 
       outgoingLight=mix(outgoingLight,outgoingLight*vec3(.65,.89,1.05)+vec3(.11,.43,.69)*(.10+rim),frostSheen);
       outgoingLight+=strikeFlash*(vec3(1.5,.76,.24)*rim*(.27+.73*litSide)
         +vec3(.40,.17,.035)*pow(litSide,5.)*(.16+.84*diffuseColor.rgb));
+      ${dashMist ? `if(dashMist>0.){
+        float silk=pow(1.-abs(dot(normalize(normal),normalize(vViewPosition))),2.8);
+        vec3 ink=outgoingLight*vec3(.83,.95,.98)+vec3(.003,.010,.014);
+        vec3 jade=mix(vec3(.17,.39,.46),vec3(.63,1.04,1.12),silk);
+        outgoingLight=mix(outgoingLight,ink+.64*jade*silk,dashMist);
+        outgoingLight*=min(1.,2.3/max(.001,max(outgoingLight.r,max(outgoingLight.g,outgoingLight.b))));
+      }` : ''}
       #include <opaque_fragment>`
       )
   }
-  copy.customProgramCacheKey = () => 'zy-rim-impact-v3'
+  copy.customProgramCacheKey = () => dashMist ? 'zy-rim-impact-mist' : 'zy-rim-impact-v3'
   return copy
 }
 

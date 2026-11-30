@@ -216,7 +216,7 @@ export class AssetRegistry {
       if (o instanceof T.Mesh) {
         o.layers.enable(1)
         const apply = (m: T.Material) => {
-          const copy = coatMaterial(m, f.flash, f.strikeSide, f.frost)
+          const copy = coatMaterial(m, f.flash, f.strikeSide, f.frost, f.kind === 'student' ? f.dashMist : undefined)
           if (!native && body !== char && copy instanceof T.MeshStandardMaterial)
             copy.color.multiply(new T.Color(f.kind === 'elder' ? 0xe5ba86 : 0x8fbebd))
           return copy

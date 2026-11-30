@@ -38,6 +38,7 @@ export class Figure {
   graspMeshes: T.SkinnedMesh[] = []
   flash = { value: 0 }
   frost = { value: 0 }
+  dashMist = { value: 0 }
   strikeSide = { value: new T.Vector3(0, 0.25, 1) }
   edgeMaterials: Partial<Record<Weapon, T.MeshStandardMaterial[]>> = {}
   private edgeSparks = edgeEmbers()
@@ -126,7 +127,15 @@ export class Figure {
       this.root.position.x += Math.cos(a.facing) * shake
       this.root.position.z -= Math.sin(a.facing) * shake
     }
-    this.root.rotation.y = a.facing
+    let heading = a.facing
+    if (this.kind === 'student' && a.mode === 'dodge' && Math.hypot(a.dx, a.dz) > .01) {
+      const dashYaw = Math.atan2(a.dx, a.dz)
+      const turn = Math.atan2(Math.sin(a.facing - dashYaw), Math.cos(a.facing - dashYaw))
+      // Pivot on the takeoff foot. Resolve the last ten degrees over a 28 ms half-life.
+      const entry = T.MathUtils.clamp(turn, -Math.PI / 18, Math.PI / 18) * .5 ** (a.age / (60 * .028))
+      heading = dashYaw + T.MathUtils.lerp(entry, turn, T.MathUtils.smoothstep(a.age, 14, 21))
+    }
+    this.root.rotation.y = heading
     this.shadow.position.y = 0.056 - a.y
     this.root.visible = a.hp > 0 || a.age < 68 || observer || a.mode === 'yield'
     if (a.kind === 'sentinel' && this.nameplate?.name !== a.id) {
@@ -323,10 +332,12 @@ export class Figure {
   hideNameplate() {
     if (this.nameplate) this.nameplate.visible = false
   }
-  afterimage() {
+  afterimage(): { image: T.Group; mat: T.MeshBasicMaterial } | null
+  afterimage<M extends T.Material>(material: M): { image: T.Group; mat: M } | null
+  afterimage(material?: T.Material) {
     if (!this.external) return null
     const image = skeletonClone(this.external)
-    const mat = new T.MeshBasicMaterial({
+    const mat = material ?? new T.MeshBasicMaterial({
       color: 0xd9a564,
       transparent: true,
       opacity: 0.16,
@@ -334,6 +345,7 @@ export class Figure {
       blending: T.AdditiveBlending
     })
     image.traverse((o) => {
+      if (material && (o instanceof T.Points || o instanceof T.Sprite || o instanceof T.Line)) o.visible = false
       if (o instanceof T.Mesh) {
         o.material = mat
         o.castShadow = o.receiveShadow = false
@@ -397,6 +409,7 @@ export class Figure {
     const left = at('LeftFoot'), right = at('RightFoot'), wrist = at('RightHand')
     const hips = at('Hips'), head = at('Head')
     const back = at('neck').sub(hips), across = at('LeftArm').sub(at('RightArm')), gaze = at('headfront').sub(head)
+    const brow = at('head_end').sub(head).cross(gaze)
     const grip = at('gripPoint'), blade = at('tipPoint').sub(grip).normalize()
     const soles = { Left: Infinity, Right: Infinity }, p = new T.Vector3()
     for (const mesh of this.graspMeshes) {
@@ -421,6 +434,8 @@ export class Figure {
       feet: [left.toArray(), right.toArray()], hips: hips.toArray(), leftHand: at('LeftHand').toArray(),
       wrist: wrist.toArray(), head: head.toArray(), blade: blade.toArray(),
       torsoLeanDegrees: T.MathUtils.radToDeg(Math.atan2(back.z, back.y)),
+      headRollDegrees: T.MathUtils.radToDeg(Math.atan2(brow.y, Math.hypot(brow.x, brow.z))),
+      gazeYawDegrees: T.MathUtils.radToDeg(Math.atan2(gaze.x, gaze.z)),
       shoulderYawDegrees: T.MathUtils.radToDeg(Math.atan2(-across.z, across.x)),
       gazePitchDegrees: T.MathUtils.radToDeg(Math.atan2(gaze.y, Math.hypot(gaze.x, gaze.z))),
       forearmDot: blade.dot(wrist.clone().sub(at('RightForeArm')).normalize()),

@@ -1,6 +1,6 @@
 import * as T from 'three'
 import { strikeBeat } from './beats'
-import { fitHeroGuards, HeroFooting, HeroGuardLimits } from './hero-motion'
+import { fitHeroGuards, HeroDashPose, HeroFooting, HeroGuardLimits } from './hero-motion'
 import type { Actor, Mode } from './types'
 
 const V = new T.Vector3()
@@ -434,6 +434,7 @@ export class CharacterAnimator {
   private inertia?: BoneInertializer
   private footing?: HeroFooting
   private guardLimits?: HeroGuardLimits
+  private dashPose?: HeroDashPose
   private gait = new Map<string, GaitTrack>()
   private cycles = 0
   private lastMode?: Mode
@@ -465,6 +466,7 @@ export class CharacterAnimator {
       this.head = rig.getObjectByName('Head')
       this.footing = new HeroFooting(rig)
       this.guardLimits = new HeroGuardLimits(rig, tipDirection)
+      this.dashPose = new HeroDashPose(rig, tipDirection)
       const parry = clips.get('sword_parry')
       if (parry) fitStudentParry(parry)
     }
@@ -646,7 +648,7 @@ export class CharacterAnimator {
     const actionKey: Partial<Record<Mode, string>> = {
       light: strike, heavy: 'heavy_slash', counter: 'slash_left', execute: 'sword_judgment',
       cast: 'sword_judgment', guard: this.firstKey('two_hand_parry', 'sword_parry', idle),
-      dodge: this.firstKey('stand_dodge', 'roll_dodge', idle), stun: 'hit_react', dead: 'dead'
+      dodge: this.firstKey('sprint_charge', 'sprint_lean', 'run', idle), stun: 'hit_react', dead: 'dead'
     }
     const key = walking ? dominant : this.firstKey(override ?? '', actionKey[a.mode] ?? '', idle)
     const act = this.actions.get(key)
@@ -654,7 +656,9 @@ export class CharacterAnimator {
     const gaitIntent = a.stride > .068 ? 'run' : a.stride > .0001 ? 'walk' : 'idle'
     const sig = walking ? [idle, gaitIntent, state.sheathed].join('/') : [a.mode, key, a.combo].join('/')
     const changed = sig !== this.signature || (!walking && a.age < this.lastAge)
-    const halfLife = walking ? (this.lastMode && this.lastMode !== 'idle' ? .088 : .095)
+    if (changed && a.mode === 'dodge') this.dashPose!.begin()
+    const halfLife = a.mode === 'dodge' ? .011 : this.lastMode === 'dodge' ? .075
+      : walking ? (this.lastMode && this.lastMode !== 'idle' ? .088 : .095)
       : a.mode === 'light' && this.lastMode === 'light' ? .048 : .036
     inertia.restoreMixerPose()
     const mixDt = changed ? 0 : dt
@@ -706,14 +710,18 @@ export class CharacterAnimator {
             inertia.restoreMixerPose()
           }
           phase = strikeSample(phase, beat.impact / beat.frames, impact)
-        } else if (a.mode === 'dodge' && key === 'stand_dodge') phase = .14 + .68 * phase
+        } else if (a.mode === 'dodge') {
+          // One left-foot drive: takeoff, suspended extension, then front-foot plant.
+          phase = .036 + .085 * smooth(a.age, 0, 4) + .067 * smooth(a.age, 4, 11) + .158 * smooth(a.age, 11, 21)
+        }
         act.time = phase * duration
       }
     }
     this.mixer.update(mixDt)
     inertia.saveMixerPose()
-    this.rig.rotation.z = state.bankRoll
-    if (Math.abs(state.lookYaw) > 1e-6) {
+    this.rig.rotation.z = a.mode === 'dodge' ? 0 : state.bankRoll
+    if (a.mode === 'dodge') this.dashPose!.apply(a.age, state.sheathed, context.ground)
+    else if (Math.abs(state.lookYaw) > 1e-6) {
       for (const [joint, amount] of [[this.spine, .36], [this.head, .64]] as const) {
         if (!joint?.parent) continue
         const axis = V.set(0, 1, 0).applyQuaternion(joint.parent.getWorldQuaternion(this.bankFrame).invert())
@@ -723,7 +731,7 @@ export class CharacterAnimator {
     if (walking && context.ground && this.rig.parent && a.y < .02)
       this.footing!.apply(this.rig.parent.position, context.ground, dt)
     if (walking && !state.sheathed) this.guardLimits!.apply(1 - w.run, context.ground)
-    const reach = cuts.has(a.mode) ? state.shoulderReach * smooth(untilContact, 0, .045) : state.shoulderReach
+    const reach = a.mode === 'dodge' ? 0 : cuts.has(a.mode) ? state.shoulderReach * smooth(untilContact, 0, .045) : state.shoulderReach
     context.socketPose?.(state, reach)
     inertia.apply(changed, dt, halfLife, untilContact)
     this.active = act
