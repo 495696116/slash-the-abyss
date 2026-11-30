@@ -1342,8 +1342,13 @@ dialog::backdrop {
   position: fixed;
   inset: 0;
   z-index: 91;
-  background: #050711;
-  transition: opacity 0.3s ease-out;
+  --picture-height: min(calc(100vw / 2.35), 78dvh);
+  --bar-center: calc((100% - var(--picture-height)) / 4);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: #000;
+  transition: opacity .4s ease-in-out;
 }
 .pavo-film[hidden] {
   display: none;
@@ -1352,20 +1357,23 @@ dialog::backdrop {
   opacity: 0;
   pointer-events: none;
 }
+.film-screen { position: relative; width: min(100%, 183.3dvh); aspect-ratio: 2.35 / 1; max-height: 78dvh; overflow: hidden; }
 .pavo-film video {
   width: 100%;
   height: 100%;
   object-fit: cover;
+  object-position: 50% 20%;
   display: block;
 }
 .pavo-film button {
   position: absolute;
-  top: max(20px, env(safe-area-inset-top));
-  right: 26px;
-  background: #17171b80;
-  border: 1px solid #d2bc8855;
+  top: var(--bar-center);
+  transform: translateY(-50%);
+  right: max(18px, env(safe-area-inset-right));
+  background: transparent;
+  border: 0;
   padding: 0.42em 0.9em;
-  color: #eadfc4;
+  color: #bfa77e;
   cursor: pointer;
   font:
     13px Georgia,
@@ -1432,14 +1440,11 @@ dialog::backdrop {
 .enemy-hud[hidden] {
   display: none;
 }
-
-.pavo-film { display: grid; place-items: center; background: #060707; transition: opacity .4s ease-in-out; }
-.pavo-film[hidden] { display: none; }
 .pavo-dissolving #interface { visibility: visible; }
 .pavo-film button { z-index: 3; }
-.paint-frame { position: relative; overflow: hidden; width: min(100vw, 235vh); aspect-ratio: 2.35; background: #111213; }
+.paint-frame { position: relative; overflow: hidden; width: 100%; height: 100%; background: #111213; }
 .paint-frame img, .paint-frame canvas { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; pointer-events: none; }
-.paint-frame img { will-change: transform; }
+.paint-frame img { will-change: transform; object-position: 50% 20%; }
 .paint-caption { position: absolute; z-index: 2; bottom: 4%; left: 8%; right: 8%; text-align: center; color: #fff4dc; text-shadow: 0 1px 5px #110d08, 0 1px 10px #090806; font: 500 clamp(16px,1.9vw,29px)/1.45 'Kaiti SC',KaiTi,serif; letter-spacing: .09em; }
 .paint-caption small { display: block; color: #f0cc98; font: 500 clamp(10px,.85vw,14px)/1.85 var(--song); letter-spacing: .26em; }
 
@@ -1473,7 +1478,6 @@ dialog::backdrop {
   box-shadow: 0 1px 3px #080a0ee0;
 }
 .voice-caption[data-brother="true"] { border-inline-start: 2px solid #cbab73; background: linear-gradient(90deg,#211e1bd9,#18252c94 70%,transparent); }
-.pavo-film[data-slot="brothers"] .paint-caption { border-inline-start: 2px solid #b38c58; padding-inline-start: 1em; }
 .techniques .skill-label {
   top: calc(100% + 38px);
   bottom: auto;
@@ -1637,7 +1641,11 @@ dialog::backdrop {
   text-wrap: balance;
   text-shadow: 0 2px 5px #060a0ef5, 0 1px 13px #05080b;
 }
-.film-dialogue:not(.paint-caption) { bottom: max(7%, calc((100dvh - 100vw / 2.35) / 2 + 2dvh)); z-index: 2; }
+.pavo-film .film-dialogue {
+  bottom: var(--bar-center); transform: translateY(50%); z-index: 2;
+  border: 0; padding: 0; font-size: clamp(10px, min(1.55vw, 3.3dvh), 27px); line-height: 1.25;
+}
+.pavo-film button:hover, .pavo-film button:focus-visible { color: #f1dfbe; }
 .film-dialogue small { display: block; color: #c7ad85; font: 500 .62em/1.85 var(--song); letter-spacing: .22em; }
 #interface.is-awakening .awakening-line { transform: none; width: auto; max-width: none; background: none; padding: 0; bottom: max(3%, calc((100dvh - 100vw / 2.35) / 4 - .85em)); z-index: 5; }
 #interface.is-awakening .awakening-line small { display: none; }

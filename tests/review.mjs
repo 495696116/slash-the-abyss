@@ -325,11 +325,11 @@ try {
     return (film?.querySelector('video')?.currentTime || Number(film?.querySelector('.paint-frame')?.dataset.elapsed)) > 1.2
   })
   const opening = await page.locator('.pavo-film').evaluate(el => {
-    const video = el.querySelector('video'), painting = el.querySelector('.paint-frame')
-    return { slot: el.dataset.slot, track: el.dataset.track, ratio: video ? video.videoWidth / video.videoHeight : painting.clientWidth / painting.clientHeight }
+    const frame = el.querySelector('.film-screen').getBoundingClientRect()
+    return { slot: el.dataset.slot, track: el.dataset.track, ratio: frame.width / frame.height }
   })
   assert.equal(opening.slot, 'intro')
-  assert.ok(Math.abs(opening.ratio - (entry.presentation.cutscenes.intro ? 16 / 9 : 2.35)) < .01)
+  assert.ok(Math.abs(opening.ratio - 2.35) < .01)
   const visibleLine = page.locator('.film-dialogue:visible')
   assert.equal(await visibleLine.locator('small').innerText(), '萧断岳')
   assert.equal(await visibleLine.locator('span').innerText(), '十年前，为师把一条腿留在了门外。')
@@ -356,7 +356,7 @@ try {
   })
   assert.equal(roadStance?.clip, 'ready_idle')
   assert.ok(roadStance.ankles >= .28 && roadStance.ankles <= .40 && roadStance.blade[2] > .8)
-  await shot('02-山腰古道-镇关铜傀对决', 'combat')
+  await shot('02-山腰古道-镇关铜傀对决')
   await page.evaluate(b => window.__ZHANYUAN_DEBUG__.loadReplayBundle(b), roadStart)
   await fight('patrol')
   const patrol = await state()
@@ -387,6 +387,15 @@ try {
   assert.equal((await state()).player.z, first.player.z)
   await fight('bridge')
   const liveBridge = await state()
+  if (process.env.OBLIQUE_SHOT) {
+    await page.evaluate(() => {
+      const d = window.__ZHANYUAN_DEBUG__
+      d.setCaptureResolution()
+      d.setCameraPreset('auto')
+      d.renderFrame()
+    })
+    await page.screenshot({ path: process.env.OBLIQUE_SHOT, type: 'jpeg', quality: 96 })
+  }
   assert.deepEqual(liveBridge.ai.law, first.lastVerdict.law)
   assert.equal(liveBridge.arenaLimit, Math.max(5.45, 9.6 - liveBridge.stageTick * 0.0018))
   npc.nextBattle.bridge = {

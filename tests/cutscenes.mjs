@@ -107,8 +107,8 @@ try {
       return {
         width: img.naturalWidth,
         height: img.naturalHeight,
-        speaker: frame.querySelector('small').textContent,
-        caption: frame.querySelector('span').textContent
+        speaker: document.querySelector('.paint-caption small').textContent,
+        caption: document.querySelector('.paint-caption span').textContent
       }
     })
     assert.equal(moment.width, 1600)

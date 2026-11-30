@@ -116,6 +116,7 @@ export interface BufferedAction {
   key: string
   frame: number
   aim?: StrikeAim
+  expires?: number
 }
 export interface World {
   duelRevision?: number
@@ -135,6 +136,7 @@ export interface World {
   impactRevision?: number
   inputQueue?: BufferedAction[]
   bufferAim?: StrikeAim
+  bufferExpires?: number
   bufferFrame?: number
   ruleset: '1.0' | '1.1' | '2.0'
   seed: number

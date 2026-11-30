@@ -103,7 +103,7 @@ function fresh(seed: number, stage: Stage, phase: World['phase']): World {
   return {
     ruleset: '2.0',
     impactRevision: 1,
-    duelRevision: 6,
+    duelRevision: 7,
     chapterRevision: 3,
     seed,
     rng: seed || 1,
@@ -151,6 +151,7 @@ function fresh(seed: number, stage: Stage, phase: World['phase']): World {
   }
 }
 const movingModes = ['idle', 'guard']
+const ordinary = (key: string) => key === 'light' || key === 'heavy'
 const living = (s: World) => s.enemies.filter((a) => a.hp > 0)
 export class Combat {
   state: World
@@ -286,6 +287,7 @@ export class Combat {
     s.bufferTime = 0
     delete s.bufferAim
     delete s.bufferFrame
+    delete s.bufferExpires
     if (this.modern()) s.inputQueue = []
     s.guardHeld = false
     s.guardProtection = false
@@ -369,6 +371,23 @@ export class Combat {
   private get localHits() {
     return this.modern() && (this.state.duelRevision ?? 0) >= 6
   }
+  private get responsive() {
+    return this.modern() && (this.state.duelRevision ?? 0) >= 7
+  }
+  private clearStrikes() {
+    const s = this.state
+    if (ordinary(s.buffer)) {
+      s.buffer = ''
+      delete s.bufferAim
+      delete s.bufferFrame
+      delete s.bufferExpires
+    }
+    const queue = s.inputQueue
+    if (!queue) return
+    for (let i = queue.length - 1; i >= 0; i--) {
+      if (ordinary(queue[i].key)) queue.splice(i, 1)
+    }
+  }
   private canRoll(p: Actor) {
     return p.mode !== 'execute' && (!this.localHits || (p.mode !== 'stun' && p.mode !== 'cast'))
   }
@@ -385,6 +404,7 @@ export class Combat {
     const s = this.state
     s.buffer = entry.key
     if (this.preciseAim) {
+      if (this.responsive) s.bufferExpires = entry.expires
       s.bufferFrame = entry.frame
       s.bufferAim = entry.aim
     }
@@ -612,6 +632,11 @@ export class Combat {
         s.inputQueue = []
         s.buffer = ''
         s.bufferTime = 0
+        if (this.responsive) {
+          delete s.bufferFrame
+          delete s.bufferAim
+          delete s.bufferExpires
+        }
         action(p, 'guard')
         p.facing = direction(p, e)
         p.stride = 0
@@ -809,8 +834,9 @@ export class Combat {
     const s = this.state,
       p = s.player,
       soul = s.souls[slot]
-    if (!soul || s.soulCooldowns[slot] > 0 || s.energy < (manual ? 18 : 10)) return
-    s.energy -= manual ? 18 : 10
+    const cost = manual ? 18 : 10
+    if (!soul || s.soulCooldowns[slot] > 0 || (s.energy < cost && !(manual && this.responsive))) return
+    s.energy = Math.max(0, s.energy - cost)
     s.soulCooldowns[slot] = s.ruleset === '1.0' ? (manual ? 100 : 128) : manual ? 265 : 225
     const origin = { x: p.x, z: p.z },
       foes = living(s),
@@ -872,6 +898,35 @@ export class Combat {
       mz = Number.isFinite(input.z) ? Math.max(-1, Math.min(1, input.z!)) : 0
     const n = Math.hypot(mx, mz)
     if (this.localHits) p.cooldown = Math.max(0, p.cooldown - 1)
+    const interruptible = ordinary(p.mode) || p.mode === 'counter' || p.mode === 'recover'
+    let urgent = ''
+    if (this.responsive) {
+      if (ordinary(s.buffer) && s.bufferExpires !== undefined && s.frame > s.bufferExpires) this.clearStrikes()
+      if (n > .1 && !input.light && !input.heavy) {
+        this.clearStrikes()
+        if (interruptible && p.age >= (p.mode === 'recover' ? 8 : strikeBeat(p).impact + 3)) {
+          p.stop = 0
+          delete p.recoil
+          action(p, 'idle')
+        }
+      }
+      if (interruptible || movingModes.includes(p.mode)) {
+        if (input.dodge && (interruptible || p.cooldown <= 0)) urgent = 'dodge'
+        else if (input.ult && s.energy >= 80 && !s.soulCooldowns[2]) urgent = 'ult'
+        else if (input.q && s.souls[0] && !s.soulCooldowns[0]) urgent = 'q'
+        else if (input.e && s.souls[1] && !s.soulCooldowns[1]) urgent = 'e'
+        else if (input.parryPressed || (input.guard && !s.guardHeld)) urgent = input.parryPressed ? 'parry' : 'guard'
+      }
+      if (urgent) {
+        this.clearStrikes()
+        if (interruptible) {
+          if (urgent === 'dodge') p.cooldown = 0
+          p.stop = 0
+          delete p.recoil
+          action(p, 'idle')
+        }
+      }
+    }
     const canUseItem = !this.localHits || (this.canRoll(p) && p.mode !== 'dodge' &&
       !(p.cooldown <= 0 && (input.dodge || s.buffer === 'dodge' || s.inputQueue?.some(a => a.key === 'dodge'))))
     if (canUseItem && s.ruleset === '2.0' && input.ult && s.energy >= 80 && s.soulCooldowns[2] === 0) {
@@ -886,6 +941,7 @@ export class Combat {
         if (this.duel && e.hp > 0 && e.mode !== 'awaken' && e.mode !== 'cover')
           e.recoil = { angle: distance(e, at) < 0.01 ? p.facing : direction(at, e), remaining: e.kind === 'master' ? 0.65 : 1.9 }
       }
+      if (urgent === 'ult') p.stop = 0
       this.notice('八卦镇魂刀阵')
     }
     if (canUseItem && s.ruleset === '2.0' && input.drink && s.flasks > 0 && p.hp < p.maxHp &&
@@ -912,22 +968,33 @@ export class Combat {
         [canCounter ? 'counter' : 'light', input.light],
         [input.parryPressed ? 'parry' : 'guard', input.parryPressed || (input.guard && !s.guardHeld)]
       ] as const) {
-        if (!pressed) continue
+        if (!pressed || (urgent && key !== urgent && !(urgent === 'dodge' && key === 'counter'))) continue
+        if (this.responsive && ordinary(key)) {
+          const replaced = ordinary(s.buffer) || queue.some(e => ordinary(e.key))
+          this.clearStrikes()
+          const aim = strikeAim(input, p)
+          // Honor a single directed follow-up through the swing it was clicked in.
+          // Further clicks replace it and receive the normal eighteen-tick window.
+          const directedFollowup = aim && !replaced && ordinary(p.mode)
+          const window = directedFollowup ? Math.max(18, p.duration - p.age + Math.ceil(p.stop * 60) + 12) : 18
+          queue.push({ key, frame: s.frame, aim, expires: s.frame + window })
+          continue
+        }
         const last = queue.at(-1)
         const aim = this.preciseAim && (key === 'light' || key === 'heavy' || key === 'counter') ? strikeAim(input, p) : undefined
         if (aim || key === 'parry' || !last || last.key !== key || s.frame - last.frame > 5)
           queue.push({ key, frame: s.frame, ...(aim && { aim }) })
       }
-      const priority = startingRoll ? 'dodge' : canCounter && queue.some((e) => e.key === 'counter') ? 'counter' : ''
+      const priority = startingRoll ? 'dodge' : urgent && urgent !== 'ult' ? urgent : canCounter && queue.some((e) => e.key === 'counter') ? 'counter' : ''
       if (priority && s.buffer !== priority) {
         const i = queue.findIndex((e) => e.key === priority)
         if (i >= 0) {
           const next = queue.splice(i, 1)[0]
-          if (s.buffer) queue.unshift({ key: s.buffer, frame: s.bufferFrame ?? s.frame, aim: s.bufferAim })
+          if (s.buffer) queue.unshift({ key: s.buffer, frame: s.bufferFrame ?? s.frame, aim: s.bufferAim, ...(this.responsive && { expires: s.bufferExpires }) })
           this.bufferAction(next)
         }
       }
-      while (queue.length && s.frame - queue[0].frame > 72) queue.shift()
+      while (queue.length && (s.frame - queue[0].frame > 72 || (queue[0].expires ?? Infinity) < s.frame)) queue.shift()
       if (!s.buffer && queue.length) this.bufferAction(queue.shift()!)
       s.bufferTime = 72
     } else if (input.dodge) {
@@ -999,7 +1066,9 @@ export class Combat {
       } else s.buffer = 'light'
     }
     if (s.buffer === 'q' || s.buffer === 'e') {
+      if (this.responsive && (urgent === 'q' || urgent === 'e')) action(p, 'cast', 12)
       this.cast(s.buffer === 'q' ? 0 : 1, true)
+      if (urgent === 'q' || urgent === 'e') p.stop = 0
       s.buffer = ''
     }
     const available = movingModes.includes(p.mode)
@@ -1137,6 +1206,7 @@ export class Combat {
     if (s.bufferTime > 0) s.bufferTime--
     else s.buffer = ''
     if (!s.buffer && s.bufferFrame !== undefined) {
+      delete s.bufferExpires
       delete s.bufferAim
       delete s.bufferFrame
     }
@@ -1843,6 +1913,7 @@ export class Combat {
         s.buffer = ''
         delete s.bufferAim
         delete s.bufferFrame
+        delete s.bufferExpires
         s.inputQueue = []
         s.brothers.saluted = true
         s.phase = 'bridgeYield'

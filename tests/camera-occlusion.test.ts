@@ -5,9 +5,10 @@ import { chromium, type Browser, type Page } from 'playwright'
 import { createServer, type ViteDevServer } from 'vite'
 import { duelist } from './duelist.mjs'
 import { localSoul } from '../shared/rules.mjs'
-import type { Mesh, MeshStandardMaterial, Object3D, PerspectiveCamera } from 'three'
+import type { Mesh, MeshStandardMaterial, Object3D, PerspectiveCamera, SkinnedMesh } from 'three'
 import type { Scenery } from '../src/scenery.ts'
 import type { View } from '../src/view.ts'
+import type { Figure } from '../src/figures.ts'
 
 let browser: Browser, page: Page
 let fixtures: ViteDevServer | undefined
@@ -45,6 +46,50 @@ async function gameModule(t: TestContext, name: string) {
 after(async () => {
   try { await browser?.close() } finally { await fixtures?.close() }
   assert.deepEqual(errors, [])
+})
+
+test('normal combat frames the swordsman at one sixth to one fifth of the screen', async t => {
+  const { fixture, url } = await gameModule(t, 'view')
+  const measure = () => fixture.evaluate(async url => {
+    const game = window.__ZHANYUAN_DEBUG__, { View } = await import(url)
+    let view!: View
+    const draw = View.prototype.draw
+    View.prototype.draw = function (...args: Parameters<View['draw']>) { view = this; return draw.apply(this, args) }
+    try { game.renderFrame() } finally { View.prototype.draw = draw }
+    return ([[1, 2.5], [1, 9], [2, 2.5]] as const).map(([stage, gap]) => {
+      const s = game.reset({ stage })
+      const z = stage === 1 ? 37 : 1
+      const player = { ...s.player, x: stage === 1 ? 3 : 0, z, facing: Math.PI }
+      const enemies = s.enemies.map((e, i) => ({ ...e, x: player.x + i, z: z - gap - i }))
+      game.reset({ stage, initialState: { player, enemies } })
+      game.renderFrame()
+      const figure: Figure = Reflect.get(view, 'figures').get('student')
+      const point = figure.root.position.clone()
+      let top = Infinity, bottom = -Infinity
+      const meshes = figure.external!.getObjectsByProperty('isSkinnedMesh', true) as SkinnedMesh[]
+      for (const mesh of meshes) {
+        const count = mesh.geometry.getAttribute('position').count
+        for (let i = 0; i < count; i++) {
+          mesh.getVertexPosition(i, point)
+          mesh.localToWorld(point).project(view.camera)
+          top = Math.min(top, (1 - point.y) / 2)
+          bottom = Math.max(bottom, (1 - point.y) / 2)
+        }
+      }
+      const foot = figure.root.getWorldPosition(point), eye = view.camera.position
+      const range = Math.hypot(eye.x - foot.x, eye.z - foot.z)
+      const elevation = Math.atan2(eye.y - foot.y, range) * 180 / Math.PI
+      return { viewport: innerWidth, stage, gap, height: bottom - top, top, bottom, range, elevation }
+    })
+  }, url)
+  const samples = await measure()
+  await fixture.setViewportSize({ width: 720, height: 1024 })
+  samples.push(...await measure())
+  console.log(JSON.stringify({ combatFraming: samples }))
+  for (const shot of samples) {
+    assert.ok(shot.height >= .16 && shot.height <= .20, JSON.stringify(shot))
+    assert.ok(shot.range > 6.5 && shot.elevation >= 30 && shot.elevation <= 35, JSON.stringify(shot))
+  }
 })
 
 test('loaded scenery fades only on the eye–chest segment and reuses opaque materials across six passes', async t => {
@@ -125,13 +170,14 @@ test('local hitstop holds both actors, preserves queued aim and yields immediate
     return ['light', 'heavy'].map(key => {
       d.reset({ initialState: { player, enemies, token: enemies[0].id } })
       const hit = d.step(key === 'heavy' ? 26 : 10, { [key]: true })
-      const held = d.step(1, { heavy: true, aimX: 6, aimZ: 39, parryPressed: true })
+      const held = d.step(1, { heavy: true, aimX: 6, aimZ: 39 })
       const rolled = d.step(1, { dodge: true, x: 1, aimX: -3, aimZ: 26 })
       return { key, pair: [hit.player.stop, hit.enemies[0].stop], bullet: hit.bullet, cue: hit.highlight,
         hold: [held.player.age - hit.player.age, held.enemies[0].age - hit.enemies[0].age],
         observer: held.enemies[1].walk - hit.enemies[1].walk,
         roll: [rolled.player.mode, rolled.player.stop, rolled.enemies[0].stop],
-        input: rolled.inputQueue?.map(e => [e.key, e.aim?.aimX, e.aim?.aimZ]) }
+        heldInput: [held.buffer, held.bufferAim?.aimX, held.bufferAim?.aimZ],
+        rolledInput: rolled.inputQueue?.map(e => e.key) }
     })
   })
   for (const c of cases) {
@@ -143,8 +189,8 @@ test('local hitstop holds both actors, preserves queued aim and yields immediate
     assert.ok(c.observer > 0)
     assert.deepEqual(c.roll.slice(0, 2), ['dodge', 0])
     assert.ok(Number(c.roll[2]) > 0)
-    assert.deepEqual(c.input?.map(e => e[0]), ['heavy', 'parry'])
-    assert.deepEqual(c.input?.[0].slice(1), [6, 39])
+    assert.deepEqual(c.heldInput, ['heavy', 6, 39])
+    assert.deepEqual(c.rolledInput, [])
   }
 })
 

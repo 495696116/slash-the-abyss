@@ -362,7 +362,7 @@ export class Figure {
       }
     }
     return {
-      clip: this.animator?.current, ankles: Math.hypot(left.x - right.x, left.z - right.z), soles,
+      clip: this.animator?.current, phase: this.animator?.clipPhase, rightElbow: at('RightForeArm').toArray(), ankles: Math.hypot(left.x - right.x, left.z - right.z), soles,
       feet: [left.toArray(), right.toArray()], hips: at('Hips').toArray(), leftHand: at('LeftHand').toArray(),
       wrist: wrist.toArray(), head: at('Head').toArray(), blade: blade.toArray(),
       forearmDot: blade.dot(wrist.clone().sub(at('RightForeArm')).normalize()),

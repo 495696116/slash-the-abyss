@@ -58,7 +58,7 @@ let mouseDown = -1,
   judgeKey = '',
   forgeSequence = 0
 const chargeMs = 260
-const mouseStrikes: { key: 'light' | 'heavy'; aim?: StrikeAim }[] = []
+let mouseStrike: { key: 'light' | 'heavy'; aim?: StrikeAim } | undefined
 let pointerX = 0, pointerY = 0, wheelTime = -Infinity
 let soundPaused = false
 let lastTs = 0,
@@ -79,7 +79,7 @@ function clearInput() {
   mouseDown = -1
   charged = false
   mouseGuard = false
-  mouseStrikes.length = 0
+  mouseStrike = undefined
   wheelTime = -Infinity
   view?.look(0)
   parryPressedLatch = 0
@@ -350,7 +350,7 @@ document.addEventListener('contextmenu', (e) => {
   e.preventDefault()
 }, true)
 function queueMouseStrike(key: 'light' | 'heavy', x: number, y: number) {
-  mouseStrikes.push({ key, aim: strikeAim(view?.aim(x, y) || {}, combat.state.player) })
+  mouseStrike = { key, aim: strikeAim(view?.aim(x, y) || {}, combat.state.player) }
 }
 function pressMouse(e: MouseEvent) {
   if (!battleSurface()) return
@@ -425,7 +425,8 @@ function input(): Input {
     ...(mouseGuard || any('KeyK', 'guard') ? { guard: true } : {})
   }
   if (parryPressedLatch) parryPressedLatch--
-  const strike = edges.light || edges.heavy ? undefined : mouseStrikes.shift()
+  const strike = edges.light || edges.heavy ? undefined : mouseStrike
+  mouseStrike = undefined
   if (strike) {
     i[strike.key] = true
     Object.assign(i, strike.aim)
@@ -541,7 +542,7 @@ function loop(ts: number) {
     while (acc >= 1 / 60) {
       lastInput = battleSurface() ? input() : {}
       combat.advance(1, lastInput)
-      if (!battleSurface() && (mouseDown >= 0 || mouseGuard || mouseStrikes.length || held.size || touch.size)) clearInput()
+      if (!battleSurface() && (mouseDown >= 0 || mouseGuard || mouseStrike || held.size || touch.size)) clearInput()
       acc -= 1 / 60
     }
   } else acc = 0

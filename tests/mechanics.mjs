@@ -216,7 +216,11 @@ export async function verifyMountainCombat(page) {
     const queuedLight = game.step(1, { light: true })
     const replay = game.exportReplayBundle()
     const again = game.loadReplayBundle(replay)
-    const old = game.reset({ stage: 1, initialState: { ...queued, impactRevision: 0 } })
+    start({}, { duelRevision: 6 })
+    game.step(10, { light: true })
+    game.step(1, { heavy: true })
+    const oldQueue = game.step(1, { light: true })
+    game.reset({ stage: 1, initialState: { ...queued, impactRevision: 0 } })
     const archived = game.step(10, { light: true })
     start({}, { drops, energy: 20, flasks: 0, player: { ...player, hp: 50 } })
     const picked = game.step(32, {})
@@ -230,7 +234,8 @@ export async function verifyMountainCombat(page) {
         after: continues.enemies[0].mode
       },
       queuedInputs: [queuedLight.buffer, ...queuedLight.inputQueue.map((e) => e.key)],
-      queueReplay: JSON.stringify(again.inputQueue) === JSON.stringify(queuedLight.inputQueue),
+      archivedInputs: [oldQueue.buffer, ...oldQueue.inputQueue.map(e => e.key)],
+      queueReplay: again.buffer === queuedLight.buffer && JSON.stringify(again.inputQueue) === JSON.stringify(queuedLight.inputQueue),
       archivedLightStop: archived.player.stop,
       v41HitStop: [previousLight.player.stop, previousHeavy.player.stop],
       lightHitStop: light.player.stop,
@@ -254,7 +259,8 @@ export async function verifyMountainCombat(page) {
   assert.equal(result.cover.elder, 'cover')
   assert.equal(result.cover.swift, 'stun')
   assert.equal(result.cover.firstBreak, 'swift')
-  assert.deepEqual(result.queuedInputs, ['heavy', 'light'])
+  assert.deepEqual(result.queuedInputs, ['light'])
+  assert.deepEqual(result.archivedInputs, ['heavy', 'light'])
   assert.ok(result.queueReplay)
   assert.equal(result.archivedLightStop, 0.065)
   assert.deepEqual(result.v41HitStop, [0.07, 0.125])

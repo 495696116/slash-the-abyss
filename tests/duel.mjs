@@ -76,6 +76,86 @@ try {
   }
   assert.equal(mouseHits.length, 9)
   evidence.aimedHits = mouseHits
+  const arena = {
+    ...quiet,
+    enemies: foes.map(e => ({ ...e, z: 24 })),
+    souls: [localSoul('寒霜凝成冰莲'), localSoul('九霄连锁雷霆')]
+  }
+  await load(arena, true)
+  await page.evaluate(() => {
+    window.clickTimes = []
+    const record = e => {
+      if (e.button === 0) window.clickTimes.push(performance.now())
+      if (window.clickTimes.length === 10) window.removeEventListener('mouseup', record, true)
+    }
+    window.addEventListener('mouseup', record, true)
+  })
+  await page.mouse.click(570, 395, { clickCount: 10 })
+  await page.waitForTimeout(1300)
+  const burst = await query(), times = await page.evaluate(() => window.clickTimes)
+  assert.equal(times.length, 10)
+  assert.ok(times[9] - times[0] <= 150)
+  assert.ok(burst.stats.lightAttackCount >= 1 && burst.stats.lightAttackCount <= 2)
+  assert.equal(burst.player.mode, 'idle')
+
+  const buttons = { q: { q: true }, f: { e: true }, v: { ult: true }, right: { parryPressed: true }, space: { dodge: true } }
+  const cancellations = []
+  const attacking = (mode, age = 5) => ({
+    ...arena, buffer: 'heavy', bufferFrame: 0, inputQueue: [{ key: 'light', frame: 0 }],
+    player: { ...p, mode, age, combo: 1, duration: mode === 'light' ? 27 : 53, stop: .10, cooldown: 0 }
+  })
+  for (const mode of ['light', 'heavy', 'counter', 'recover']) {
+    for (const [key, press] of Object.entries(buttons)) {
+      const setup = attacking(mode)
+      if (key === 'space') setup.player.cooldown = 9
+      await load(setup)
+      const next = await step(1, press)
+      const expected = key === 'right' ? 'guard' : key === 'space' ? 'dodge' : 'cast'
+      assert.equal(next.player.mode, expected, mode + '/' + key)
+      assert.equal(next.player.stop, 0)
+      assert.ok(!['light', 'heavy'].includes(next.buffer))
+      assert.ok(!next.inputQueue.some(a => ['light', 'heavy'].includes(a.key)))
+      if (['q', 'f', 'v'].includes(key)) assert.ok(next.soulCooldowns[{ q: 0, f: 1, v: 2 }[key]] > 0)
+      cancellations.push(mode + '/' + key)
+    }
+  }
+  for (const mode of ['light', 'heavy']) {
+    for (const key of ['KeyQ', 'KeyV', 'right']) {
+      await load(attacking(mode), true)
+      if (key === 'right') {
+        await page.mouse.click(570, 395, { button: 'right' })
+        await wait(() => window.__ZHANYUAN_DEBUG__.getState().stats.parryAttemptCount === 1)
+      } else {
+        await page.keyboard.press(key)
+        await wait(slot => window.__ZHANYUAN_DEBUG__.getState().soulCooldowns[slot] > 0, key === 'KeyQ' ? 0 : 2)
+      }
+    }
+  }
+  await load(attacking('light', 12))
+  const moved = await step(1, { z: -1 })
+  assert.equal(moved.player.mode, 'idle')
+  assert.ok(moved.player.z < p.z)
+  assert.equal(moved.buffer, '')
+  assert.equal((await step(70)).stats.heavyAttackCount, 0)
+  await load(attacking('light', 12), true)
+  await page.keyboard.down('KeyW')
+  try {
+    await wait(z => window.__ZHANYUAN_DEBUG__.getState().player.z < z, p.z)
+    const walking = await query()
+    assert.equal(walking.player.mode, 'idle')
+    assert.equal(walking.buffer, '')
+    assert.equal(walking.stats.heavyAttackCount, 0)
+  } finally { await page.keyboard.up('KeyW') }
+
+  await load(arena)
+  for (let i = 0; i < 10; i++) await step(1, { light: true, aimX: 4, aimZ: 35 })
+  const drained = await step(160)
+  assert.ok(drained.stats.lightAttackCount >= 1 && drained.stats.lightAttackCount <= 2)
+  assert.equal(drained.player.mode, 'idle')
+  evidence.cancels = {
+    burstMs: times[9] - times[0], swings: burst.stats.lightAttackCount,
+    strikesAcrossTenTicks: drained.stats.lightAttackCount, cancellations, moved: moved.player.z - p.z
+  }
   const neighbors = foes.map((e, i) => ({ ...e, x: i ? 4.3 : 2.4, z: 35.2 }))
   await load({ ...quiet, enemies: neighbors }, true)
   await page.keyboard.press('Tab')
@@ -172,8 +252,9 @@ try {
   await page.mouse.move(1255, 355)
   await wait(() => window.__ZHANYUAN_DEBUG__.getState().camera.yaw > 0.25)
   assert.ok((await query()).camera.yaw <= Math.PI / 10)
+  const restingFov = (await query()).camera.fov
   await page.keyboard.down('KeyW')
-  await wait(() => window.__ZHANYUAN_DEBUG__.getState().camera.fov > 52.0)
+  await wait(rest => window.__ZHANYUAN_DEBUG__.getState().camera.fov > rest + 3, restingFov)
   await page.keyboard.up('KeyW')
   // Only editable controls retain the browser menu, even while battle inputs are locked.
   await load({ ...quiet, phase: 'interlude', lastVerdict: base.ai })
@@ -317,38 +398,34 @@ try {
     assert.equal(s.highlight.kind, 'final')
     assert.equal(s.phase, stage === 2 ? 'bridgeYield' : 'ending')
   }
-  // With exactly one low-health opponent, a real strike starts the live camera envelope.
-  await load({ ...quiet, enemies: [{ ...foes[0], hp: 1 }] }, true)
-  await page.evaluate(() => {
-    const d = window.__ZHANYUAN_DEBUG__,
-      samples = []
-    const done = new Promise((resolve) => {
-      let began = 0
-      function frame(t) {
-        const s = d.getState()
-        if (s.highlight?.kind === 'final') {
-          if (!began) began = t
-          samples.push({ ms: t - began, scale: s.timeScale, push: s.camera.highlight })
-          if (t - began > 385) return resolve(samples)
+  const closeups = {}
+  for (const [kind, enemy] of [['execute', { hp: 500, parryWindow: 60 }], ['final', { hp: 1 }]]) {
+    await load({ ...quiet, enemies: [{ ...foes[0], ...enemy }] }, true)
+    await page.evaluate(kind => {
+      const d = window.__ZHANYUAN_DEBUG__, samples = []
+      window.closeup = new Promise(resolve => {
+        const deadline = performance.now() + 2500
+        let began = 0
+        function measure(t) {
+          const s = d.getState()
+          if (s.highlight?.kind === kind) {
+            if (!began) began = t
+            samples.push({ ms: t - began, scale: s.timeScale, push: s.camera.highlight })
+          }
+          if (t > deadline || (began && t - began > 385)) resolve(samples)
+          else requestAnimationFrame(measure)
         }
-        requestAnimationFrame(frame)
-      }
-      requestAnimationFrame(frame)
-    })
-    window.finalCamera = Promise.race([done, new Promise((resolve) => setTimeout(() => resolve([]), 2500))])
-  })
-  await page.keyboard.press('KeyJ')
-  const clock = await page.evaluate(() => window.finalCamera)
-  assert.ok(
-    clock.length >= 8 && Math.min(...clock.map((n) => n.scale)) <= 0.24 && clock.at(-1).scale === 1,
-    JSON.stringify(clock)
-  )
-  assert.ok(clock.some((n) => n.push > 0.87))
-  evidence.cinema = {
-    minScale: Math.min(...clock.map((n) => n.scale)),
-    recovered: clock.at(-1).scale,
-    fixedStepReplay: true
+        requestAnimationFrame(measure)
+      })
+    }, kind)
+    await page.keyboard.press('KeyJ')
+    const clock = await page.evaluate(() => window.closeup)
+    assert.ok(clock.length >= 8, kind + ' closeup missed')
+    const minScale = Math.min(...clock.map(n => n.scale)), recovered = clock.at(-1).scale
+    assert.ok(minScale <= .24 && recovered === 1 && clock.some(n => n.push > .87), JSON.stringify(clock))
+    closeups[kind] = { minScale, recovered }
   }
+  evidence.cinema = { ...closeups.final, execute: closeups.execute, fixedStepReplay: true }
 
   const intents = [
     '寒霜凝成冰莲',
@@ -511,7 +588,7 @@ try {
       return d.getState().phase
     })
     assert.equal(phase, 'victory')
-    await wait(() => !!window.__ZHANYUAN_DEBUG__.getState().lastVerdict)
+    await wait(() => !!window.__ZHANYUAN_DEBUG__.getState().lastVerdict && document.querySelector('.pavo-film').hidden)
     await page.evaluate(
       () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))
     )

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { writeFile } from 'node:fs/promises'
 import { chromium } from 'playwright'
+import sharp from 'sharp'
 import { centerX } from '../src/route.ts'
 
 const browser = await chromium.launch({
@@ -69,6 +70,36 @@ try {
     assert.ok(Object.values(p.soles).every(y => y > -.035 && y < .04), mode + JSON.stringify(p))
     assert.ok(p.blade[2] > (mode === 'ready' ? .80 : .48), mode + JSON.stringify(p))
   }
+  const gaitFrames = []
+  await page.evaluate(() => {
+    const d = window.__ZHANYUAN_DEBUG__, s = d.reset({stage:1})
+    d.reset({stage:1, initialState:{player:{...s.player, facing:Math.PI}}})
+    d.setReviewHUD(false); d.setCameraPreset('student'); d.setCaptureResolution()
+    for (let i=0;i<12;i++) { d.step(1,{z:-1}); d.renderFrame() }
+  })
+  for (const phase of [0,.25,.5,.75]) {
+    const sample = await page.evaluate(phase => {
+      const d = window.__ZHANYUAN_DEBUG__
+      for (let i=0;i<120;i++) {
+        d.step(1,{z:-1}); d.renderFrame()
+        const p=d.measureHeroCarry()
+        if (p.clip==='run' && p.phase>=phase && p.phase<phase+.04) return p
+      }
+    }, phase)
+    assert.ok(sample && sample.forearmDot >= -.1 && sample.blade[2] < -.65)
+    const bladeDegrees = Math.asin(-sample.blade[1]) * 180 / Math.PI
+    assert.ok(bladeDegrees >= 22 && bladeDegrees <= 35, JSON.stringify(sample))
+    assert.ok(Math.abs(sample.rightElbow[0] - sample.hips[0]) < .42 &&
+      sample.wrist[1] - sample.hips[1] < .10, JSON.stringify(sample))
+    gaitFrames.push(sample)
+    if (process.env.RUN_SHOT) sample.photo = await sharp(await page.screenshot()).resize(800,450).toBuffer()
+  }
+  const travel = gaitFrames.map(p=>p.leftHand[2]-p.hips[2])
+  assert.ok(Math.max(...travel)-Math.min(...travel)>.17, JSON.stringify(travel))
+  if (process.env.RUN_SHOT) await sharp({create:{width:1600,height:900,channels:3,background:'#000'}})
+    .composite(gaitFrames.map((p,i)=>({input:p.photo,left:(i%2)*800,top:Math.floor(i/2)*450})))
+    .jpeg({quality:95,chromaSubsampling:'4:4:4'}).toFile(process.env.RUN_SHOT)
+  console.log('Run phases',gaitFrames.map(p=>p.phase.toFixed(3)), 'free-arm travel',Math.max(...travel)-Math.min(...travel))
   const hand = await page.evaluate(() => window.__ZHANYUAN_DEBUG__.measureHands().student)
   assert.ok(hand.weightedVertices > 30 && hand.nearestHandSurface < .04 && hand.maxHandReach < .24, JSON.stringify(hand))
   assert.deepEqual(errors, [])

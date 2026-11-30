@@ -32,7 +32,7 @@ export class PaintedScene {
       focus[slot][1] +
       '%, black 39%, transparent 92%)'
     audio.caption.classList.add('paint-caption')
-    this.frame.append(this.sky, this.near, this.particles, audio.caption)
+    this.frame.append(this.sky, this.near, this.particles)
     const rnd = randomStream(317 + slot.length)
     this.flakes = Array.from({ length: slot === 'draw' ? 118 : 76 }, () => [rnd(), rnd(), rnd(), rnd()])
   }

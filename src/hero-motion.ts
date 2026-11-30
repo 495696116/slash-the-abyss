@@ -89,18 +89,23 @@ export function makeHeroCarry(rig: T.Object3D, clips: Map<string, T.AnimationCli
       const rise = world(hip).y - baseHip.y
       for (const side of ['Left','Right']) {
         const left = side === 'Left', arm = bone(side + 'Arm'), elbow = bone(side + 'ForeArm'), hand = bone(side + 'Hand')
-        const target = left
-          ? vector(.275, .990 + rise + (gait ? .018 * wave : 0), .012 + (gait ? .10 * wave : 0))
+        // The delivered gait already supplies the counter-swing of the free arm and shoulders.
+        if (gait && left) continue
+        const target = gait
+          ? vector(-.25, .90 + rise + .025 * wave, -.08 - .06 * wave)
+          : left
+          ? vector(.275, .990 + rise, .012)
           : vector(ready ? -.267 : -.324, (ready ? 1.13 : 1.005) + rise,
-            ready ? .237 : gait ? -.025 - .042 * wave : .135)
-        reach(arm, elbow, hand, target, vector(left ? .34 : -.435, 1.16 + rise, left ? -.14 : -.19))
+            ready ? .237 : .135)
+        const pole = gait ? vector(-.29, .98 + rise, -.34) : vector(left ? .34 : -.435, 1.16 + rise, left ? -.14 : -.19)
+        reach(arm, elbow, hand, target, pole)
         if (left) {
           const fingers = vector(0, 1, 0).transformDirection(hand.matrixWorld)
           const relaxed = vector(.045, -1, .075).normalize()
           setRotation(hand, new T.Quaternion().setFromUnitVectors(fingers, relaxed).multiply(rotation(hand)))
         } else {
           const blade = ready ? vector(-.16,-.20,.97) : gait
-            ? vector(run ? -.70 : -.65, -.74, (run ? -.26 : .035) + .06 * wave)
+            ? vector(run ? -.24 : -.29, -.47, -.85 + .035 * wave)
             : vector(-.34,-.67,.66)
           blade.normalize()
           const fingers = world(hand).sub(world(elbow)).projectOnPlane(blade).normalize()

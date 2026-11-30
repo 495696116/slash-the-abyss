@@ -10,6 +10,25 @@ const browser = await chromium.launch({
 })
 try {
   const page = await browser.newPage({ viewport: { width: 1280, height: 720 } }), errors = []
+  const scope = async () => {
+    await page.locator('.pavo-film .film-dialogue:visible').waitFor()
+    const layout = await page.locator('.pavo-film:not([hidden])').evaluate(el => {
+      const rect = selector => el.querySelector(selector).getBoundingClientRect()
+      const frame = rect('.film-screen'), caption = rect('.film-dialogue')
+      const skip = rect('.film-skip'), mute = rect('.film-mute')
+      const picture = el.querySelector('video,.paint-frame img')
+      return {
+        ratio: frame.width / frame.height, height: frame.height / innerHeight,
+        position: getComputedStyle(picture).objectPosition, black: getComputedStyle(el).backgroundColor,
+        topGap: frame.top - Math.max(skip.bottom, mute.bottom), bottomGap: caption.top - frame.bottom
+      }
+    })
+    assert.ok(Math.abs(layout.ratio - 2.35) < .003 && layout.height <= .781, JSON.stringify(layout))
+    assert.ok(layout.topGap >= 0 && layout.bottomGap >= 0, JSON.stringify(layout))
+    assert.equal(layout.position, '50% 20%')
+    assert.equal(layout.black, 'rgb(0, 0, 0)')
+  }
+
   page.on('pageerror', e => errors.push(e.message))
   await page.addInitScript(() => {
     const trace = window.movieTrace = { ends: {}, captions: {}, sounds: [], errors: [], titleMusic: false }
@@ -59,6 +78,13 @@ try {
       const v = document.querySelector('.pavo-film[data-slot="' + key + '"][data-track="video"]:not([hidden]) video')
       return v && v.readyState >= 2 && !v.paused && !v.muted && v.currentTime > .25
     }, slot)
+    if (slot === 'brothers') {
+      await page.setViewportSize({ width: 1440, height: 900 })
+      await page.waitForFunction(() => document.querySelector('.pavo-film video')?.currentTime > 6.1)
+    }
+    await scope()
+    if (slot === 'brothers' && process.env.SCOPE_SHOT)
+      await page.screenshot({ path: process.env.SCOPE_SHOT, type: 'jpeg', quality: 95 })
     if (slot === 'intro') {
       await page.keyboard.press('KeyM')
       assert.equal(await page.locator('.pavo-film video').evaluate(el => el.muted), true)
@@ -99,6 +125,14 @@ try {
   })
   await page.keyboard.press('Space')
   await page.waitForFunction(() => !window.__ZHANYUAN_DEBUG__.getState().cinematicVideo)
+  await page.route('**/assets/presentation.json', async route => {
+    const live = await (await route.fetch()).json()
+    await route.fulfill({ json: { ...live, cutscenes: {} } })
+  })
+  await page.reload()
+  await page.getByRole('button', { name: '点击踏入山门' }).click()
+  await page.setViewportSize({ width: 1920, height: 800 })
+  await scope()
   assert.deepEqual(errors, [])
   console.log(JSON.stringify({ native: t.ends, captions: t.captions, simultaneousExternalTracks: t.sounds, titleMusic: t.titleMusic, blockedAutoplayRecovered: true }))
 } finally {

@@ -258,13 +258,14 @@ export class View {
     const monument = Math.max(1 - smooth(Math.abs(p.z - 21) / 9), 1 - smooth(Math.abs(p.z + 39) / 17))
     const lift = monument * (1 - near * 0.8)
     const breathe = Math.sin(t * (p.stride > 0.075 ? 6.8 : 1.7)) * 0.027
-    const reach = portrait ? 5.7 : 4.55 + near * 0.85
+    const reach = portrait ? 8.2 : 6.8 + near * 0.95
+    const eyeHeight = Math.max(4.35 + .75 * near, reach * .59)
     const share = lead ? near * 0.31 + (focused ? 0.09 : 0) : 0
     at.set(p.x + (lead ? (lead.x - p.x) * share : 0) + 0.43 * co - 1.1 * si,
       py + 1.25 + lift * 0.94, p.z + (lead ? (lead.z - p.z) * share : 0) - 1.1 * co - 0.43 * si)
-    eye.set(p.x + reach * si + 0.94 * co, py + 2.02 + 0.63 * near + breathe, p.z + reach * co - 0.94 * si)
+    eye.set(p.x + reach * si + .42 * co, py + eyeHeight + breathe, p.z + reach * co - .42 * si)
     this.speedFov = T.MathUtils.damp(this.speedFov, p.stride > 0.078 || p.mode === 'counter' ? 3.5 : 0, 5.5, dt)
-    return (portrait ? 62 : 49) + this.speedFov
+    return (portrait ? 54 : 60 - 7 * near) + this.speedFov
   }
   private positionCamera(s: World, t: number, snap: boolean, dt: number) {
     const p = s.player,
@@ -444,7 +445,8 @@ export class View {
     } else if (mode === 'student') {
       const front = v(Math.sin(p.facing), 0, Math.cos(p.facing)), side = v(front.z, 0, -front.x)
       at = v(p.x, py + .96, p.z).addScaledVector(front, .16)
-      eye = at.clone().addScaledVector(side, 1.36).addScaledVector(front, 3.04)
+      const running = p.stride > .075
+      eye = at.clone().addScaledVector(side, running ? -2.75 : 1.36).addScaledVector(front, running ? 1.8 : 3.04)
       eye.y += .34
       fov = 39
     } else {

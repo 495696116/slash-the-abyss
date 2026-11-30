@@ -66,6 +66,7 @@ export class CharacterAnimator {
   private lastAge = -1
   private clock = -1
   current = ''
+  get clipPhase() { return this.active ? this.active.time / this.active.getClip().duration : 0 }
   readonly firstPose = { clip: '', sample: 0, rightArmRadians: 0, leftArmRadians: 0 }
   constructor(
     private rig: T.Object3D,

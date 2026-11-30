@@ -145,6 +145,13 @@ export class CutsceneManager {
       still = available.stills?.[slot]
     if (this.playing || (!url && !still)) return false
     const cast = available
+    const screen = document.createElement('div')
+    screen.className = 'film-screen'
+    const mount = (picture: HTMLElement, caption: HTMLElement) => {
+      if (picture.parentElement !== screen) screen.replaceChildren(picture)
+      if (screen.parentElement !== this.layer) this.layer.replaceChildren(screen, caption, this.button, this.muteButton)
+      else this.layer.querySelector('.film-dialogue')?.replaceWith(caption)
+    }
     const heard = (url: string) => this.heard.add(new URL(url, location.href).pathname)
     let audio: SceneAudio | undefined
     const narration = () => (audio ??= new SceneAudio(slot, cast, this.isMuted, heard))
@@ -196,7 +203,7 @@ export class CutsceneManager {
       }
       painting = new PaintedScene(slot, still, narration())
       this.layer.dataset.track = 'painting'
-      this.layer.replaceChildren(painting.frame, this.button, this.muteButton)
+      mount(painting.frame, narration().caption)
       this.layer.hidden = false
       void painting.play(dissolve, dissolve)
     }
@@ -222,7 +229,7 @@ export class CutsceneManager {
       return this.playing
     }
     this.layer.dataset.track = 'video'
-    this.layer.replaceChildren(player, nativeCaptions(player, slot), this.button, this.muteButton)
+    mount(player, nativeCaptions(player, slot))
     player.playsInline = true
     player.preload = 'auto'
     player.muted = this.isMuted()
@@ -248,7 +255,7 @@ export class CutsceneManager {
       if (error.name !== 'NotAllowedError' || player.muted) return fallback()
       player.muted = true
       const dubbed = narration()
-      this.layer.replaceChildren(player, dubbed.caption, this.button, this.muteButton)
+      mount(player, dubbed.caption)
       void player.play().catch(fallback)
     })
     return true
