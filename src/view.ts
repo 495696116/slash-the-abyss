@@ -611,9 +611,10 @@ export class View {
     a: Actor,
     t: number,
     observer = false,
-    sheathed = false,
+    forceBack = false,
     leaping = false,
-    nearFoe = false
+    nearFoe = false,
+    guardHeld = false
   ) {
     let f = this.figures.get(a.id)
     if (f && f.kind !== a.kind) {
@@ -626,7 +627,7 @@ export class View {
       this.figures.set(a.id, f)
       this.scene.add(f.root)
     }
-    f.pose(a, t, observer, sheathed, leaping, this.renderedFrame, nearFoe)
+    f.pose(a, t, observer, forceBack, leaping, this.renderedFrame, nearFoe, guardHeld)
   }
   private release(id: string) {
     const f = this.figures.get(id)!
@@ -636,6 +637,7 @@ export class View {
   }
   draw(s: World, t: number, snap = false, highlight = 0) {
     this.highlight = highlight
+    if (s.frame < this.renderedFrame) this.figures.get(s.player.id)?.animator?.resetHero()
     this.renderedFrame = s.frame
     const dt = clamp(t - this.lastTime, 1 / 120, 0.12)
     this.lastTime = t
@@ -661,10 +663,11 @@ export class View {
           : p,
       t,
       false,
-      s.phase === 'bridgeYield' && s.sceneTick > 30,
+      title || ending || s.phase === 'bridgeYield',
       false,
       !title && !ending && s.phase === 'battle' && s.enemies.some(e =>
-        e.hp > 0 && e.mode !== 'yield' && (e.x - p.x) ** 2 + (e.z - p.z) ** 2 <= 6.5 ** 2)
+        e.hp > 0 && e.mode !== 'yield' && (e.x - p.x) ** 2 + (e.z - p.z) ** 2 <= 6.5 ** 2),
+      s.guardHeld
     )
     this.lanternKey.intensity = title ? 8.2 + 0.24 * Math.sin(t * 4.6) : ending ? 24 : 0
     if (ending)
@@ -825,6 +828,7 @@ export class View {
           firstPose: f.animator?.firstPose,
           clips: [...(f.animator?.actions.keys() || [])],
           activeClip: f.animator?.current,
+          sheathed: f.sheathed,
           root: f.root.position.toArray()
         }
       ])

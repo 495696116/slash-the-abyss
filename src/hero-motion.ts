@@ -2,237 +2,236 @@ import * as T from 'three'
 import { thumbAxis } from './sockets'
 
 const vector = (x = 0, y = 0, z = 0) => new T.Vector3(x, y, z)
+const up = vector(0, 1, 0)
+const pitchAxis = vector(1, 0, 0)
 const radians = T.MathUtils.degToRad
-const degrees = T.MathUtils.radToDeg
 const world = (joint: T.Object3D) => joint.getWorldPosition(vector())
 const rotation = (joint: T.Object3D) => joint.getWorldQuaternion(new T.Quaternion())
-const setRotation = (joint: T.Object3D, desired: T.Quaternion) => {
-  joint.quaternion.copy(rotation(joint.parent!).invert().multiply(desired))
+
+function setRotation(joint: T.Object3D, desired: T.Quaternion) {
+  joint.quaternion.copy(rotation(joint.parent!).invert().multiply(desired)).normalize()
   joint.updateWorldMatrix(false, true)
 }
-function turn(joint: T.Object3D, pitch: number, yaw: number, roll = 0) {
-  const offset = new T.Euler(radians(pitch), radians(yaw), radians(roll), 'YXZ')
-  setRotation(joint, new T.Quaternion().setFromEuler(offset).multiply(rotation(joint)))
-}
-function aim(joint: T.Object3D, child: T.Object3D, destination: T.Vector3) {
-  const origin = world(joint), from = world(child).sub(origin).normalize(), to = destination.clone().sub(origin).normalize()
-  setRotation(joint, new T.Quaternion().setFromUnitVectors(from, to).multiply(rotation(joint)))
-}
-function reach(upper: T.Object3D, lower: T.Object3D, end: T.Object3D, target: T.Vector3, pole: T.Vector3, minFlex = 0) {
-  const base = world(upper), middle = world(lower), a = base.distanceTo(middle), b = middle.distanceTo(world(end))
-  const maxReach = Math.sqrt(a * a + b * b + 2 * a * b * Math.cos(radians(minFlex)))
-  const axis = target.clone().sub(base), d = T.MathUtils.clamp(axis.length(), Math.abs(a - b) + .0002, maxReach - .0002)
-  axis.normalize()
-  const along = (a * a - b * b + d * d) / (2 * d)
-  const bend = pole.clone().sub(base).projectOnPlane(axis).normalize()
-  aim(upper, lower, base.clone().addScaledVector(axis, along).addScaledVector(bend, Math.sqrt(Math.max(0, a * a - along * along))))
-  aim(lower, end, base.clone().addScaledVector(axis, d))
-}
-function frame(x: T.Vector3, y: T.Vector3) {
-  return new T.Quaternion().setFromRotationMatrix(new T.Matrix4().makeBasis(x, y, x.clone().cross(y)))
-}
-function boneTree(node: T.Object3D) {
-  const out = new T.Object3D()
-  out.name = node.name
-  out.position.copy(node.position)
-  out.quaternion.copy(node.quaternion)
-  out.scale.copy(node.scale)
-  for (const child of node.children) if (!(child instanceof T.Mesh)) out.add(boneTree(child))
-  return out
+
+function aim(joint: T.Object3D, child: T.Object3D, direction: T.Vector3) {
+  const from = world(child).sub(world(joint)).normalize()
+  const turn = new T.Quaternion().setFromUnitVectors(from, direction.normalize())
+  setRotation(joint, turn.multiply(rotation(joint)))
 }
 
-// The baked gait is on level ground. Fit a contacting boot to the road under that
-// boot, keeping the airborne leg and the height and pitch of the torso in the clip.
+// Used only for a contacting boot or the brief reach to the shoulder socket.
+function placeLimb(upper: T.Object3D, lower: T.Object3D, end: T.Object3D, target: T.Vector3, pole: T.Vector3) {
+  const base = world(upper), middle = world(lower)
+  const a = base.distanceTo(middle), b = middle.distanceTo(world(end))
+  const axis = target.clone().sub(base)
+  const d = T.MathUtils.clamp(axis.length(), Math.abs(a - b) + .0001, a + b - .0001)
+  axis.normalize()
+  const along = (a * a - b * b + d * d) / (2 * d)
+  const bend = pole.clone().sub(base).projectOnPlane(axis)
+  if (bend.lengthSq() < 1e-8) return
+  aim(upper, lower, bend.normalize().multiplyScalar(Math.sqrt(Math.max(0, a * a - along * along))).addScaledVector(axis, along))
+  aim(lower, end, base.addScaledVector(axis, d).sub(world(lower)))
+}
+
 export class HeroFooting {
   private legs
   constructor(rig: T.Object3D) {
     const bone = (name: string) => rig.getObjectByName(name)!
     this.legs = ['Left', 'Right'].map(side => ({
       thigh: bone(side + 'UpLeg'), knee: bone(side + 'Leg'), foot: bone(side + 'Foot'), toe: bone(side + 'ToeBase'),
-      thighRotation: new T.Quaternion(), kneeRotation: new T.Quaternion(), footRotation: new T.Quaternion(), adjusted: false
+      offset: 0, normal: up.clone()
     }))
   }
-  restore() {
-    for (const leg of this.legs) {
-      if (!leg.adjusted) continue
-      leg.thigh.quaternion.copy(leg.thighRotation)
-      leg.knee.quaternion.copy(leg.kneeRotation)
-      leg.foot.quaternion.copy(leg.footRotation)
-      leg.adjusted = false
-    }
-  }
-  apply(root: T.Vector3, ground: (x: number, z: number) => number) {
-    const base = ground(root.x, root.z)
+  apply(root: T.Vector3, ground: (x: number, z: number) => number, elapsed: number) {
+    const base = ground(root.x, root.z), blend = 1 - .5 ** (elapsed / .046)
     for (const leg of this.legs) {
       const ankle = world(leg.foot), toe = world(leg.toe)
       const height = Math.min(ankle.y - .15, toe.y - .055) - root.y
       const contact = 1 - T.MathUtils.smoothstep(height, .055, .18)
-      if (!contact) continue
-      const { x, z } = ankle, offset = ground(x, z) - base
+      const { x, z } = ankle
       const normal = vector(ground(x - .1, z) - ground(x + .1, z), .2, ground(x, z - .1) - ground(x, z + .1)).normalize()
-      if (normal.y > .9999 && Math.abs(offset) < .002) continue
-      leg.thighRotation.copy(leg.thigh.quaternion)
-      leg.kneeRotation.copy(leg.knee.quaternion)
-      leg.footRotation.copy(leg.foot.quaternion)
-      leg.adjusted = true
-      const sole = rotation(leg.foot)
-      const tilt = new T.Quaternion().setFromUnitVectors(vector(0, 1, 0), normal)
-      sole.slerp(tilt.multiply(sole.clone()), contact)
-      ankle.y += offset * contact
-      reach(leg.thigh, leg.knee, leg.foot, ankle, world(leg.knee))
+      leg.offset = T.MathUtils.lerp(leg.offset, T.MathUtils.clamp(ground(x, z) - base, -.13, .13) * contact, blend)
+      leg.normal.lerp(normal.lerp(up, 1 - contact), blend).normalize()
+      if (leg.normal.y > .999999 && Math.abs(leg.offset) < .0001) continue
+      const sole = new T.Quaternion().setFromUnitVectors(up, leg.normal).multiply(rotation(leg.foot))
+      if (Math.abs(leg.offset) > .0001) {
+        ankle.y += leg.offset
+        placeLimb(leg.thigh, leg.knee, leg.foot, ankle, world(leg.knee))
+      }
       setRotation(leg.foot, sole)
     }
   }
 }
 
-// Bake in the normalized C01 character frame (+Z forward, -X to the swordsman's right).
-// Only regular mixer clips survive loading. Gait timing stays with the delivered walk/run.
-export function makeHeroCarry(rig: T.Object3D, clips: Map<string, T.AnimationClip>, tipDirection?: number[]) {
-  const pose = boneTree(rig), motion = boneTree(rig)
-  pose.updateMatrixWorld(true)
-  // C01's lumbar, middle and upper chest bones are numbered from the shoulders down.
-  const names = ['Hips', 'Spine02', 'Spine01', 'Spine', 'neck', 'Head',
-    ...['Left', 'Right'].flatMap(side => ['Shoulder','Arm','ForeArm','Hand','UpLeg','Leg','Foot','ToeBase'].map(n => side + n))]
-  const joints = names.map(n => pose.getObjectByName(n)).filter((n): n is T.Object3D => !!n)
-  const rest = joints.map(j => ({ joint: j, moving: motion.getObjectByName(j.name)!, pos: j.position.clone(), rot: j.quaternion.clone() }))
-  const bone = (name: string) => pose.getObjectByName(name)!
-  const hip = bone('Hips'), baseHip = world(hip)
-  const spine = [
-    { joint: bone('Spine02'), share: .50, relaxedRoll: -4.5 },
-    { joint: bone('Spine01'), share: .32, relaxedRoll: 5 },
-    { joint: bone('Spine'), share: .18, relaxedRoll: 11.5 }
-  ]
-  const neck = bone('neck'), head = bone('Head'), restNeck = rotation(neck), restHead = rotation(head)
-  const feet = ['Left','Right'].map(side => ({ left: side === 'Left',
-    thigh: bone(side + 'UpLeg'), knee: bone(side + 'Leg'), foot: bone(side + 'Foot'),
-    height: world(bone(side + 'Foot')).y, rotation: rotation(bone(side + 'Foot')),
-    toe: bone(side + 'ToeBase'), toeHeight: world(bone(side + 'ToeBase')).y,
-    toeLine: world(bone(side + 'ToeBase')).sub(world(bone(side + 'Foot'))) }))
-  const [leftArm, rightArm] = ['Left', 'Right'].map(side => ({
-    shoulder: bone(side + 'Shoulder'), arm: bone(side + 'Arm'), elbow: bone(side + 'ForeArm'), hand: bone(side + 'Hand')
-  }))
-  const thumb = thumbAxis(false), distal = vector(0, 1, 0), tip = thumb.clone()
-  // The curved W01 tip leaves the straight handle axis. Aim its measured cutting
-  // line while keeping the handle in the thumb web and the edge toward the fingers.
-  if (tipDirection) {
-    const [edge, shaft, normal] = tipDirection
-    tip.multiplyScalar(shaft).addScaledVector(distal, edge).addScaledVector(distal.clone().cross(thumb), normal).normalize()
-  }
-  const wristBasis = frame(tip, distal.clone().projectOnPlane(tip).normalize()).invert()
-  const leftThumb = thumbAxis(false)
-  leftThumb.x *= -1
-  const leftPalm = vector(leftThumb.z, 0, -leftThumb.x)
-  const leftPalmBasis = frame(leftPalm, vector(0, 1, 0)).invert()
-  for (const key of ['combat_idle','ready_idle','walk','run']) {
-    const gait = key === 'walk' || key === 'run', ready = key === 'ready_idle', run = key === 'run'
-    const source = gait ? clips.get(key) : undefined
-    if (gait && !source) continue
-    const duration = source?.duration || 3.6, steps = gait ? 32 : 12
-    const mixer = new T.AnimationMixer(motion)
-    if (source) mixer.clipAction(source).play()
-    const times: number[] = [], values = joints.map(() => ({ positions: [] as number[], rotations: [] as number[] }))
-    for (let i = 0; i <= steps; i++) {
-      const t = duration * i / steps, phase = 2 * Math.PI * (i % steps) / steps
-      const wave = Math.sin(phase), lift = Math.cos(2 * phase)
-      if (source) mixer.setTime(i === steps ? 0 : t)
-      for (const { joint, moving, pos, rot } of rest) {
-        joint.position.copy(source && joint === hip ? moving.position : pos)
-        joint.quaternion.copy(source ? moving.quaternion : rot)
-      }
-      pose.updateMatrixWorld(true)
-      // Save the shoe paths before loading the hips. Flex the legs into those contacts,
-      // including the source runner's brief flight, instead of lowering the soles into the road.
-      const clearance = gait ? Math.min(...feet.flatMap(f => [world(f.foot).y - f.height, world(f.toe).y - f.toeHeight])) : 0
-      const floorOffset = (run ? T.MathUtils.clamp((clearance - .045) * .4, 0, .045) : 0) - clearance
-      const plants = feet.map(({ left, knee, foot, height, rotation: planted, toeLine }) => {
-        if (gait) {
-          const ankle = world(foot), pole = world(knee)
-          ankle.y += floorOffset
-          pole.y += floorOffset
-          return { ankle, pole, sole: rotation(foot) }
-        }
-        const x = left ? .15 : -.16, z = left ? (ready ? .16 : .09) : (ready ? -.14 : -.09)
-        const toeYaw = radians(left ? 5 : ready ? -24 : -14) - Math.atan2(toeLine.x, toeLine.z)
-        return { ankle: vector(x, height, z), pole: vector(x + (left ? .04 : -.08), .5, z + .52),
-          sole: new T.Quaternion().setFromAxisAngle(vector(0, 1, 0), toeYaw).multiply(planted) }
-      })
-      const seat = world(hip)
-      if (gait) {
-        seat.x -= (run ? .009 : .014) * Math.cos(phase)
-        seat.y += floorOffset - (run ? .048 : .012)
-      } else {
-        seat.add(vector((ready ? -.012 : -.035) + .002 * wave, (ready ? -.065 : -.028) + .003 * wave, ready ? .008 : -.021))
-      }
-      hip.position.copy(hip.parent!.worldToLocal(seat))
-      hip.updateWorldMatrix(false, true)
-      if (!gait) turn(hip, 0, ready ? -7 : -4, ready ? -2 : -7)
-      turn(rightArm.shoulder, 0, run ? -8 : 16, run ? 13 : gait || ready ? 15 : 22)
-      if (ready) turn(leftArm.shoulder, 0, -9, 3)
+function poseTree(node: T.Object3D) {
+  const copy = new T.Object3D()
+  copy.name = node.name
+  copy.position.copy(node.position)
+  copy.quaternion.copy(node.quaternion)
+  copy.scale.copy(node.scale)
+  for (const child of node.children) if (!(child instanceof T.Mesh)) copy.add(poseTree(child))
+  return copy
+}
 
-      const across = world(leftArm.arm).sub(world(rightArm.arm))
-      const shoulderYaw = gait ? (run ? 1 + 8 * wave : 6 * wave) : (ready ? -23 : -20) + .7 * wave
-      const twist = shoulderYaw - degrees(Math.atan2(-across.z, across.x))
-      const curl = run ? 8 : ready ? 5 : gait ? 3 : 1.5
-      // The loaded right hip sits high. The waist follows it and the upper ribs
-      // come back across it, raising the armoured shoulder on the free side.
-      for (const { joint, share, relaxedRoll } of spine) {
-        const roll = gait ? 1.4 * wave * share : ready ? 3 * share : relaxedRoll
-        turn(joint, curl * share, twist * share, roll)
-      }
-      // Set the pitch of the actual hip-to-neck line after the three vertebrae articulate.
-      // The remaining rotation comes from the hip hinge, keeping the incline steady through toe-off.
-      const back = world(neck).sub(world(hip))
-      const lean = run ? 21.5 + lift : ready ? 11 + .35 * wave : gait ? 7 + .6 * lift : 2.5 + .4 * wave
-      turn(hip, lean - degrees(Math.atan2(back.z, back.y)), 0)
-      for (const [k, { thigh, knee, foot }] of feet.entries()) {
-        const { ankle, pole, sole } = plants[k]
-        reach(thigh, knee, foot, ankle, pole)
-        setRotation(foot, sole)
-      }
-      setRotation(neck, rotation(neck).slerp(restNeck, .55))
-      setRotation(head, restHead)
-      turn(head, gait ? .75 * lift : .3 * wave, gait ? .8 * wave : .4 * wave)
+const thumb = thumbAxis(false), fingers = up
+const palm = vector(-thumb.z, 0, thumb.x)
+const gripInHand = palm.clone().multiplyScalar(2.15).addScaledVector(up, 6.15)
 
-      const rise = world(hip).y - baseHip.y
-      // Walk keeps the mocap's free-arm swing. In the sprint the lead knee drives the opposite arm.
-      if (key !== 'walk') {
-        const { arm, elbow, hand } = leftArm
-        const target = run ? vector(.22 + .025 * wave, 1.17 + rise - .10 * wave, .13 - .31 * wave)
-          : ready ? vector(.14, 1.14 + rise, .22) : vector(.22, .995 + rise, .095)
-        const pole = run ? vector(.255 + .035 * wave, 1.10 + rise, -.29 - .10 * wave)
-          : ready ? vector(.33, 1.03 + rise, .10) : vector(.31, 1.12 + rise, -.12)
-        reach(arm, elbow, hand, target, pole, run ? 62 : 38)
-        const fingers = run ? world(hand).sub(world(elbow)) : ready ? vector(-.34, .84, .30) : vector(-.08, -.98, .16)
-        fingers.normalize()
-        const palm = run ? vector(-.68, -.72, -.06) : ready ? vector(-.64, .02, .72) : vector(-1, -.15, .05)
-        palm.projectOnPlane(fingers).normalize()
-        setRotation(hand, frame(palm, fingers).multiply(leftPalmBasis))
-      }
-      const { arm, elbow, hand } = rightArm
-      const wrist = run ? vector(-.23, .89 + rise + .02 * wave, -.06 - .04 * wave)
-        : ready ? vector(-.19, 1.06 + rise, .28)
-        : vector(-.24, .94 + rise + (gait ? .01 * wave : 0), .16 + (gait ? .025 * wave : 0))
-      const pole = run ? vector(-.27, .98 + rise, -.36)
-        : ready ? vector(-.32, 1.10 + rise, -.09) : vector(gait ? -.38 : -.285, 1.12 + rise, gait ? .15 : .38)
-      reach(arm, elbow, hand, wrist, pole, run ? 36 : gait || ready ? 30 : 43)
-      const blade = run ? vector(-.24, -.42 + .014 * wave, -.87)
-        : ready ? vector(-.08, .24 + .006 * wave, .96)
-        : gait ? vector(-.18, -.76 + .014 * wave, .62) : vector(-.16, -.78 + .006 * wave, .60)
-      blade.normalize()
-      const fingers = world(hand).sub(world(elbow)).projectOnPlane(blade).normalize()
-      setRotation(hand, frame(blade, fingers).multiply(wristBasis))
-      times.push(t)
-      joints.forEach((j, k) => {
-        values[k].positions.push(j.position.x, j.position.y, j.position.z)
-        values[k].rotations.push(j.quaternion.x, j.quaternion.y, j.quaternion.z, j.quaternion.w)
-      })
+function gripDirection(tip?: number[]) {
+  if (!tip) return thumb.clone()
+  return thumb.clone().multiplyScalar(tip[1]).addScaledVector(fingers, tip[0])
+    .addScaledVector(fingers.clone().cross(thumb), tip[2]).normalize()
+}
+
+// Fit one reference sample, then apply its constant joint-space offsets to the
+// original keys. Their timestamps, breathing, footwork and wrist variation survive.
+export function fitHeroGuards(rig: T.Object3D, clips: Map<string, T.AnimationClip>, tip?: number[]) {
+  const idle = clips.get('combat_idle')
+  if (idle && !clips.has('idle')) clips.set('idle', idle) // untouched, including on older deliveries
+  for (const key of ['combat_idle', 'ready_idle', 'combat_walk']) {
+    const source = key === 'combat_walk' ? clips.get(key) : idle
+    if (!source) continue
+    const pose = poseTree(rig), mixer = new T.AnimationMixer(pose)
+    mixer.clipAction(source).play()
+    mixer.setTime(0)
+    const bone = (name: string) => pose.getObjectByName(name)!
+    const names = ['Spine02', 'Spine01', 'Spine', 'neck', 'Head', 'RightArm', 'RightForeArm', 'RightHand', 'LeftArm', 'LeftForeArm']
+    const offsets = new Map(names.map(n => [n + '.quaternion', bone(n).quaternion.clone().invert()]))
+    const pitch = (joint: T.Object3D, angle: number) =>
+      setRotation(joint, new T.Quaternion().setFromAxisAngle(pitchAxis, angle).multiply(rotation(joint)))
+    const neck = bone('neck'), head = bone('Head'), hips = bone('Hips')
+    const ready = key === 'ready_idle'
+    for (let pass = 0; pass < 3; pass++) {
+      const back = world(neck).sub(world(hips))
+      const correction = (radians(ready ? 8.4 : 7.4) - Math.atan2(back.z, back.y)) * 1.65
+      for (const [i, share] of [.45, .35, .20].entries()) pitch(bone(names[i]), correction * share)
     }
-    const tracks = joints.flatMap((joint, k) => [
-      new T.VectorKeyframeTrack(joint.name + '.position', times, values[k].positions),
-      new T.QuaternionKeyframeTrack(joint.name + '.quaternion', times, values[k].rotations)
-    ])
-    clips.set(key, new T.AnimationClip(key, duration, tracks).optimize())
+    const gaze = world(bone('headfront')).sub(world(head))
+    const level = Math.atan2(gaze.y, Math.hypot(gaze.x, gaze.z))
+    pitch(neck, level * .6)
+    pitch(head, level * .4)
+    const arm = bone('RightArm'), elbow = bone('RightForeArm'), hand = bone('RightHand')
+    aim(arm, elbow, vector(-.13, -.98, -.12))
+    aim(elbow, hand, vector(-.035, ready ? -.38 : -.57, .82))
+    const left = bone('LeftArm'), fore = bone('LeftForeArm')
+    aim(left, fore, vector(.27, -.88, .06))
+    aim(fore, bone('LeftHand'), vector(-.45, ready ? .57 : .37, .72))
+    // W01 measures 1.003 m from the gold grip to its curved tip. Aim the
+    // measured tip, keeping the shaft in the thumb web and its edge clear of the legs.
+    const yaw = radians(ready ? 30 : 27)
+    const down = T.MathUtils.clamp((hand.localToWorld(gripInHand.clone()).y - .28) / 1.003, .2, .88)
+    const horizontal = Math.sqrt(1 - down * down)
+    const desired = vector(-Math.sin(yaw) * horizontal, -down, Math.cos(yaw) * horizontal)
+    const blade = gripDirection(tip).transformDirection(hand.matrixWorld)
+    setRotation(hand, new T.Quaternion().setFromUnitVectors(blade, desired).multiply(rotation(hand)))
+    for (const n of names) offsets.get(n + '.quaternion')!.premultiply(bone(n).quaternion)
+    const clip = source.clone(), sample = new T.Quaternion()
+    for (const track of clip.tracks) {
+      const offset = offsets.get(track.name)
+      if (!offset) continue
+      for (let i = 0; i < track.values.length; i += 4)
+        sample.fromArray(track.values, i).premultiply(offset).normalize().toArray(track.values, i)
+    }
+    clip.name = key
+    clips.set(key, clip)
     mixer.stopAllAction()
-    mixer.uncacheRoot(motion)
+    mixer.uncacheRoot(pose)
   }
+}
+
+export class HeroGuardLimits {
+  private spine
+  private hip
+  private neck
+  private head
+  private gaze
+  private hand
+  private tip
+  constructor(private rig: T.Object3D, measuredTip?: number[]) {
+    const joint = (n: string) => rig.getObjectByName(n)!
+    this.spine = ['Spine02', 'Spine01', 'Spine'].map(joint)
+    this.hip = joint('Hips')
+    this.neck = joint('neck')
+    this.head = joint('Head')
+    this.gaze = joint('headfront')
+    this.hand = joint('RightHand')
+    this.tip = gripDirection(measuredTip)
+  }
+  apply(weight: number, ground?: (x: number, z: number) => number) {
+    if (weight <= .001) return
+    const frame = rotation(this.rig.parent ?? this.rig), inverse = frame.clone().invert()
+    const axis = pitchAxis.clone().applyQuaternion(frame)
+    const pitch = (j: T.Object3D, angle: number) =>
+      setRotation(j, new T.Quaternion().setFromAxisAngle(axis, angle * weight).multiply(rotation(j)))
+    const torso = world(this.neck).sub(world(this.hip)).applyQuaternion(inverse)
+    const lean = Math.atan2(torso.z, torso.y)
+    const adjust = 1.65 * (T.MathUtils.clamp(lean, radians(6.6), radians(8.4)) - lean)
+    if (Math.abs(adjust) > .0001) this.spine.forEach((j, i) => pitch(j, adjust * [.45, .35, .2][i]))
+    const gaze = world(this.gaze).sub(world(this.head)).applyQuaternion(inverse)
+    const tilt = Math.atan2(gaze.y, Math.hypot(gaze.x, gaze.z))
+    const level = tilt - T.MathUtils.clamp(tilt, -radians(2), radians(2))
+    if (Math.abs(level) > .0001) { pitch(this.neck, level * .6); pitch(this.head, level * .4) }
+
+    const grip = this.hand.localToWorld(gripInHand.clone())
+    const blade = this.tip.clone().transformDirection(this.hand.matrixWorld)
+    const end = grip.clone().addScaledVector(blade, 1.003)
+    const floor = ground?.(end.x, end.z) ?? this.rig.parent?.position.y ?? 0
+    const clearance = end.y - floor
+    const local = blade.clone().applyQuaternion(inverse), yaw = Math.atan2(-local.x, local.z)
+    const azimuth = T.MathUtils.clamp(yaw, radians(24.5), radians(31.5))
+    const height = T.MathUtils.clamp(clearance, .23, .33)
+    if (height === clearance && azimuth === yaw) return
+    const y = T.MathUtils.clamp((floor + height - grip.y) / 1.003, -.95, .95)
+    const h = Math.sqrt(1 - y * y)
+    const direction = vector(-Math.sin(azimuth) * h, y, Math.cos(azimuth) * h).applyQuaternion(frame)
+    const wrist = rotation(this.hand)
+    setRotation(this.hand, wrist.clone().slerp(new T.Quaternion().setFromUnitVectors(blade, direction).multiply(wrist), weight))
+  }
+}
+
+const handBasis = new T.Quaternion().setFromRotationMatrix(
+  new T.Matrix4().makeBasis(fingers, thumb, fingers.clone().cross(thumb))
+).invert()
+
+// Twisting the humerus about its own length cannot move the elbow. Counter it
+// in the forearm and share the roll between both joints along their shortest arcs.
+function shareTwist(parent: T.Object3D, child: T.Object3D, parentRest: T.Quaternion, childRest: T.Quaternion) {
+  const axis = child.position.clone().normalize()
+  const twist = new T.Quaternion(axis.x, axis.y, axis.z, 0)
+  const a = parentRest.dot(parent.quaternion), b = parentRest.dot(parent.quaternion.clone().multiply(twist))
+  const c = childRest.dot(child.quaternion), d = childRest.dot(child.quaternion.clone().premultiply(twist.invert()))
+  let best = Math.min(Math.abs(a), Math.abs(c)), cosine = 1, sine = 0
+  // The minimum of the two dot products peaks at an extremum or an intersection.
+  for (const [x, y] of [[a, b], [c, d], [b - d, c - a], [b + d, -a - c]]) {
+    const length = Math.hypot(x, y)
+    if (length < 1e-7) continue
+    const score = Math.min(Math.abs(a * x + b * y), Math.abs(c * x + d * y)) / length
+    if (score > best) { best = score; cosine = x / length; sine = y / length }
+  }
+  twist.set(axis.x * sine, axis.y * sine, axis.z * sine, cosine)
+  parent.quaternion.multiply(twist)
+  child.quaternion.premultiply(twist.invert())
+}
+
+// The hand follows the live scabbard, including the actor's yaw and bank.
+export function reachBackGrip(rig: T.Object3D, backSocket: T.Object3D, weight: number) {
+  if (weight <= 0) return
+  const joints = ['RightShoulder', 'RightArm', 'RightForeArm', 'RightHand'].map(n => rig.getObjectByName(n)!)
+  const [collar, arm, elbow, hand] = joints, native = joints.map(j => j.quaternion.clone())
+  const facing = rotation(rig), socketRotation = rotation(backSocket)
+  // Roll around the hilt as it seats; this brings the thumb web to the
+  // outside of the shoulder without winding the forearm across the chest.
+  const wristRoll = new T.Quaternion().setFromAxisAngle(up.clone().applyQuaternion(socketRotation), -radians(118))
+  const desired = socketRotation.multiply(handBasis).premultiply(wristRoll)
+  const wrist = world(backSocket).sub(gripInHand.clone().multiply(hand.getWorldScale(vector())).applyQuaternion(desired))
+  const raise = new T.Quaternion().setFromAxisAngle(vector(0, 0, 1).applyQuaternion(facing), -radians(22))
+  setRotation(collar, raise.multiply(rotation(collar)))
+  const pole = world(arm).add(vector(-.32, .12, .015).applyQuaternion(facing))
+  placeLimb(arm, elbow, hand, wrist, pole)
+  setRotation(hand, desired)
+  for (let pass = 0; pass < 2; pass++) {
+    shareTwist(arm, elbow, native[1], native[2])
+    shareTwist(elbow, hand, native[2], native[3])
+  }
+  joints.forEach((joint, i) => joint.quaternion.slerp(native[i], 1 - weight))
 }
