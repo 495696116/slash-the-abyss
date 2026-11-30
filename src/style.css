@@ -267,6 +267,8 @@ body,
   touch-action: none;
 }
 #interface {
+  --caption-bottom: 18.5%;
+  --caption-size: clamp(12px, 1.18vw, 19px);
   position: absolute;
   inset: 0;
   pointer-events: none;
@@ -439,31 +441,64 @@ p {
   letter-spacing: 0.03em;
 }
 .bar {
+  --bevel: 4px;
+  --hit-shift: 1.5px;
+  position: relative;
   height: 6px;
   width: clamp(112px, 15vw, 234px);
-  background: #15212be3;
-  box-shadow: 0 0 0 1px #a9947259;
+  background: #15191bee;
+  border-block: 1px solid;
+  border-color: #ad956c #ad956c #595044;
+  clip-path: polygon(var(--bevel) 0, 100% 0, calc(100% - var(--bevel)) 100%, 0 100%);
   overflow: hidden;
   margin-top: 6px;
 }
+.bar::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(to left, #584127aa 1px, transparent 1px) 0 0 / 10% 100% repeat-x;
+  pointer-events: none;
+}
 .bar i {
+  position: absolute;
+  inset: 0;
   display: block;
   width: 100%;
   height: 100%;
   transform-origin: left;
   transition: transform 0.1s linear;
 }
-.health i {
-  background: linear-gradient(90deg, #913e42, #d88970);
+.bar .blood, .bar .damage-trail {
+  transition: none;
+  clip-path: inherit;
 }
-.bar.posture {
-  height: 3px;
+.bar .blood {
+  background: linear-gradient(90deg, #72212c, #a63039 52%, #c8534b 92%, #f0a480);
+  box-shadow: inset -3px 0 #ffe1ad, inset 0 1px #fcb39655;
+}
+.bar .damage-trail {
+  background: linear-gradient(90deg, #ad6939, #e7ad67 57%, #ffe5ab 91%, #fff6d6);
+  box-shadow: inset 0 1px #fff4ccaf;
+}
+.bar.posture, .bar.brother-posture {
+  --bevel: 2px;
   width: 81%;
+  height: 4px;
   margin-top: 5px;
+  border-color: #9e8a6259;
 }
-.posture i,
-.energy i {
-  background: linear-gradient(90deg, #a78654, #efd8a0);
+.posture i, .brother-posture i, .energy i {
+  background: linear-gradient(90deg, #80613d, #cfb77d 89%, #f4e0b4);
+  box-shadow: inset -2px 0 #fae3b2;
+}
+.bar.near-break i {
+  background: linear-gradient(90deg, #974332, #d97842 65%, #ffe3a0);
+  animation: posture-ember 1.3s ease-in-out infinite alternate;
+}
+@keyframes posture-ember {
+  from { filter: brightness(.86); }
+  to { filter: brightness(1.25); }
 }
 .stage-id {
   position: absolute;
@@ -491,18 +526,19 @@ p {
   position: absolute;
   right: 3.4%;
   top: calc(4% + 49px);
+  display: grid;
+  justify-items: end;
+  width: clamp(132px, 15vw, 234px);
   text-align: right;
-  font-size: 11px;
-  color: #e2d6cc;
+  font: 500 clamp(12px, 1.06vw, 17px)/1.5 var(--song);
+  letter-spacing: .12em;
+  color: #e8dabe;
   text-shadow: 0 1px 4px #060d16;
 }
 .bar.enemy {
-  width: 105px;
-  height: 3px;
-  margin-top: 3px;
-}
-.enemy i {
-  background: #cb8479;
+  width: 100%;
+  height: 8px;
+  margin-top: 4px;
 }
 .notice {
   position: absolute;
@@ -521,6 +557,33 @@ p {
 .notice:not(:empty) {
   padding: 8px 26px;
   background: linear-gradient(90deg, transparent, #101820aa 30%, #101820aa 70%, transparent);
+}
+.execute-seal, .notice.execute-call {
+  border: 1px solid #d7a76f;
+  background: linear-gradient(110deg, #822d27f5, #471c1bf5);
+  color: #ffe5b2;
+  box-shadow: inset 0 0 0 2px #51211c;
+  text-shadow: 0 1px 2px #311614;
+  white-space: nowrap;
+  animation: seal-breathe .95s ease-in-out infinite alternate;
+}
+.execute-seal {
+  margin-top: 5px;
+  padding: 1px 7px;
+  font: 500 clamp(10px, .78vw, 12px)/1.45 var(--song);
+  letter-spacing: .09em;
+}
+.notice.execute-call {
+  padding: 4px 14px;
+  font: 600 clamp(13px, 1.02vw, 16px)/1.5 var(--song);
+  letter-spacing: .18em;
+}
+#interface:has(.voice-caption.on:not([hidden])) .notice.execute-call {
+  bottom: max(26%, calc(var(--caption-bottom) + 3.4 * var(--caption-size) + 20px));
+}
+@keyframes seal-breathe {
+  from { border-color: #bf8d60; }
+  to { border-color: #f8d699; }
 }
 .souls {
   position: absolute;
@@ -1088,28 +1151,7 @@ dialog::backdrop {
   letter-spacing: 0.2em;
 }
 .bar.health {
-  position: relative;
-  height: 8px;
-  border-top: 1px solid #e2cba357;
-  border-bottom: 1px solid #321e1ec9;
-  clip-path: polygon(0 0, 100% 0, calc(100% - 5px) 100%, 0 100%);
-  box-shadow: none;
-}
-.health i {
-  position: absolute;
-  inset: 0;
-  background: linear-gradient(90deg, #7d292d, #b24b43 68%, #e38a71);
-}
-.health #loss {
-  background: #f3e1c8;
-  transition: transform 0.4s ease 0.32s;
-}
-.health:after {
-  content: '';
-  position: absolute;
-  inset: 0;
-  background: repeating-linear-gradient(90deg, transparent 0, transparent calc(20% - 1px), #29273088 20%);
-  pointer-events: none;
+  height: 9px;
 }
 .stage-id {
   top: 3.4%;
@@ -1122,7 +1164,7 @@ dialog::backdrop {
   font-size: 10px;
 }
 .enemy-hud {
-  top: 13%;
+  top: max(13%, calc(3.7% + 88px));
   right: 3.3%;
 }
 .techniques,
@@ -1284,7 +1326,7 @@ dialog::backdrop {
 .voice-caption {
   position: absolute;
   left: 50%;
-  bottom: 18.5%;
+  bottom: var(--caption-bottom);
   transform: translateX(-50%);
   max-width: min(81vw, 755px);
   width: max-content;
@@ -1294,7 +1336,7 @@ dialog::backdrop {
   text-align: center;
   color: #f8eddb;
   background: linear-gradient(90deg, transparent, #101c27b8 14%, #101c27b8 86%, transparent);
-  font: 500 clamp(12px, 1.18vw, 19px) / 1.7 var(--song);
+  font: 500 var(--caption-size) / 1.7 var(--song);
   letter-spacing: 0.065em;
   text-shadow: 0 1px 4px #050c13;
   opacity: 0;
@@ -1392,9 +1434,7 @@ dialog::backdrop {
   .notice {
     bottom: 25%;
   }
-  .voice-caption {
-    bottom: 22%;
-  }
+  #interface { --caption-bottom: 22%; }
   #interface:has(.interlude) .voice-caption,
   #interface:has(.victory) .voice-caption {
     display: none;
@@ -1454,6 +1494,8 @@ dialog::backdrop {
 .watcher-whisper small { display: block; color: #cbb487; font: 10px/1.4 var(--song); letter-spacing: .13em; }
 @media (prefers-reduced-motion: reduce) {
   .ai-status i, .ability.array-ready::before, .ability.array-ready::after { animation: none; }
+  .bar { --hit-shift: 0px; }
+  .bar.near-break i, .execute-seal, .notice.execute-call { animation: none; }
   .watcher-whisper { --note-travel: 0px; }
 }
 
@@ -1534,17 +1576,10 @@ dialog::backdrop {
 }
 .brother-hud .bar {
   width: 92%;
-  height: 5px;
+  height: 7px;
   margin-top: 5px;
 }
-.brother-hud .bar i {
-  background: linear-gradient(90deg, #583834, #bd865d);
-}
-.brother-hud > div + div .bar i {
-  background: linear-gradient(90deg, #374d58, #8baaa9);
-}
-.brother-hud .brother-posture { width: 76%; height: 2px; margin-top: 3px; }
-.brother-hud .brother-posture i { background: #bca570; }
+.brother-hud .brother-posture { width: 76%; height: 4px; margin-top: 3px; }
 .brother-hud small { color: #c9ac80; margin-top: 2px; }
 .pavo-film .film-mute { right: 145px; }
 .teacher.brother-notes p {
@@ -1557,7 +1592,10 @@ dialog::backdrop {
 
 .hud:has(.brother-hud:not([hidden])) .stage-id,
 #hud:has(.brother-hud:not([hidden])) .stage-id {
-  top: 61px;
+  top: var(--bridge-chapter-top, 72px);
+}
+@media (orientation: landscape) {
+  .hud:has(.brother-hud:not([hidden]) .execute-seal:not([hidden])) .stage-id { top: var(--bridge-chapter-top, 94px); }
 }
 .enemy-hud[hidden] {
   display: none;
@@ -1814,12 +1852,19 @@ body:has(.pavo-film:not([hidden])) #interface {
 }
 @media (max-width: 1100px) and (orientation: landscape), (max-height: 620px) and (orientation: landscape) {
   .watcher { position: static; }
-  .watcher-whisper { top: max(calc(100% + 6px), 58px); right: 0; }
+  .watcher-whisper { top: max(calc(100% + 6px), 58px); right: 0; max-width: min(280px, 28vw); }
   .enemy-hud { top: max(13%, calc(3.7% + 116px)); }
 }
 @media (max-width: 900px) {
   .ai-status { letter-spacing: .01em; }
   .tools { gap: 5px; }
+}
+@media (max-width: 760px) and (orientation: landscape) {
+  .hud { --bridge-chapter-top: calc(4.2% + 54px); }
+  .brother-hud { top: calc(3.7% + 38px); }
+  .hud:has(.brother-hud:not([hidden])) .stage-id {
+    left: 3.3%; transform: none; justify-items: start;
+  }
 }
 @media (orientation: portrait) {
   .story.interlude { align-items: safe end; padding: 53px 3.5vw max(12px, 2.5dvh); }
