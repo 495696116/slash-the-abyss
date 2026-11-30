@@ -227,7 +227,7 @@ export class AssetRegistry {
         o.frustumCulled = false
       }
     })
-    f.animator = new CharacterAnimator(model, this.clips.get(char)!, f.kind === 'student')
+    f.animator = new CharacterAnimator(model, this.clips.get(char)!, f.kind === 'student', this.templates.get('W01')?.userData.tipDirection)
     f.socket = new WeaponSocket(model, char === 'C02')
     model.traverse((o) => {
       if (o instanceof T.SkinnedMesh && o.morphTargetDictionary?.graspRight !== undefined)

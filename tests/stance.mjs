@@ -57,18 +57,31 @@ try {
   for (const transition of result.transitions) assert.ok(transition.dot >= -.1 && transition.grip <= .068, JSON.stringify(transition))
   for (const [mode, samples] of Object.entries(result.poses)) for (const p of samples) {
     assert.ok(p && p.gripDistance <= .068 && Math.abs(p.handUnitMeters - .01) < .001, JSON.stringify(p))
-    assert.ok(p.forearmDot >= -.1 && p.blade[0] < -.07 && p.blade[1] < -.08, mode + JSON.stringify(p))
-    assert.equal(p.clip, ({ far:'combat_idle', portrait:'combat_idle', ready:'ready_idle', walk:'walk', run:'run' })[mode])
+    const pose = ({
+      far: ['combat_idle', 2.5, [-.16, -.78, .60]], portrait: ['combat_idle', 2.5, [-.16, -.78, .60]],
+      ready: ['ready_idle', 11, [-.08, .24, .96]], walk: ['walk', 7, [-.18, -.76, .62]],
+      run: ['run', 21.5, [-.24, -.42, -.87]]
+    })[mode]
+    const [clip, lean, direction] = pose
+    assert.equal(p.clip, clip)
+    assert.ok(Math.abs(p.torsoLeanDegrees - lean) < 1.3 && Math.abs(p.gazePitchDegrees) < 1, mode + JSON.stringify(p))
+    const alignment = p.blade.reduce((sum, component, i) => sum + component * direction[i], 0) / Math.hypot(...direction)
+    assert.ok(alignment > .999 && p.forearmDot > 0, mode + JSON.stringify(p))
     if (mode === 'walk' || mode === 'run') {
       const supportingBoot = Math.min(...Object.values(p.soles))
       assert.ok(supportingBoot > -.035 && supportingBoot < (mode === 'walk' ? .035 : .065), mode + JSON.stringify(p))
       continue
     }
-    assert.ok(p.ankles >= .28 && p.ankles <= .40 && p.head[1] > 1.40, mode + JSON.stringify(p))
-    assert.ok(p.leftHand[0]-p.hips[0] > .20 && Math.abs(p.leftHand[2]-p.hips[2]) < .13 &&
-      Math.abs(p.leftHand[1]-p.hips[1]) < .15, mode + JSON.stringify(p))
-    assert.ok(Object.values(p.soles).every(y => y > -.035 && y < .04), mode + JSON.stringify(p))
-    assert.ok(p.blade[2] > (mode === 'ready' ? .80 : .48), mode + JSON.stringify(p))
+    assert.ok(Object.values(p.soles).every(y => Math.abs(y) < .014) && p.head[1] > 1.40, mode + JSON.stringify(p))
+    if (mode === 'ready') {
+      const pitch = Math.asin(p.blade[1]) * 180 / Math.PI
+      assert.ok(Math.abs(pitch - 14) < 1 && Math.abs(p.ankles - .431) < .012, JSON.stringify(p))
+      assert.ok(Math.abs(p.leftHand[0] - .14) < .012 && Math.abs(p.leftHand[2] - .22) < .012)
+    } else {
+      const wrist = 180 - Math.acos(p.forearmDot) * 180 / Math.PI
+      assert.ok(wrist > 143 && wrist < 148 && p.ankles >= .34 && p.ankles <= .38, JSON.stringify(p))
+      assert.ok(p.leftHand[0] - p.hips[0] > .20 && Math.abs(p.leftHand[2] - p.hips[2]) < .13)
+    }
   }
   const gaitFrames = []
   await page.evaluate(() => {

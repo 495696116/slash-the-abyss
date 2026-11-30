@@ -355,7 +355,8 @@ try {
     }
   })
   assert.equal(roadStance?.clip, 'ready_idle')
-  assert.ok(roadStance.ankles >= .28 && roadStance.ankles <= .40 && roadStance.blade[2] > .8)
+  assert.ok(Math.abs(roadStance.ankles - .431) < .012 && roadStance.blade[2] > .94 &&
+    Math.abs(Math.asin(roadStance.blade[1]) * 180 / Math.PI - 14) < 1)
   await shot('02-山腰古道-镇关铜傀对决')
   await page.evaluate(b => window.__ZHANYUAN_DEBUG__.loadReplayBundle(b), roadStart)
   await fight('patrol')

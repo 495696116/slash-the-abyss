@@ -102,7 +102,8 @@ export class CharacterAnimator {
   constructor(
     private rig: T.Object3D,
     library: Map<string, T.AnimationClip>,
-    student = false
+    student = false,
+    tipDirection?: number[]
   ) {
     this.mixer = new T.AnimationMixer(rig)
     const clips = new Map<string, T.AnimationClip>()
@@ -111,7 +112,7 @@ export class CharacterAnimator {
       if (clip.tracks.length) clips.set(key, clip)
     }
     if (student) {
-      makeHeroCarry(rig, clips)
+      makeHeroCarry(rig, clips, tipDirection)
       const parry = clips.get('sword_parry')
       if (parry) fitStudentParry(parry)
     }

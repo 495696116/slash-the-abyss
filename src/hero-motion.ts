@@ -85,51 +85,9 @@ export class HeroFooting {
   }
 }
 
-// C01 has one bone for the entire hand. Keep the two guiding fingers extended
-// and curl the ring and little fingers, measured across the native palm in centimetres.
-function makeGuardHand(rig: T.Object3D, thumb: T.Vector3, palm: T.Vector3) {
-  rig.traverse(mesh => {
-    if (!(mesh instanceof T.SkinnedMesh) || mesh.morphTargetDictionary?.relaxLeft === undefined ||
-      mesh.morphTargetDictionary.guardLeft !== undefined) return
-    const index = mesh.skeleton.bones.findIndex(b => b.name === 'LeftHand')
-    if (index < 0) return
-    const geometry = mesh.geometry.clone()  // Other C01 actors share the prepared mesh.
-    const points = geometry.getAttribute('position'), skin = geometry.getAttribute('skinIndex')
-    const weights = geometry.getAttribute('skinWeight'), offsets = new Float32Array(points.count * 3)
-    const toWrist = mesh.skeleton.boneInverses[index].clone().multiply(mesh.bindMatrix), toMesh = toWrist.clone().invert()
-    const original = vector(), local = vector()
-    for (let i = 0; i < points.count; i++) {
-      let weight = 0
-      for (let j = 0; j < 4; j++) if (skin.getComponent(i, j) === index) weight += weights.getComponent(i, j)
-      if (weight < .01) continue
-      original.fromBufferAttribute(points, i)
-      local.copy(original).applyMatrix4(toWrist)
-      if (local.y <= 7) continue
-      const lateral = local.dot(thumb), depth = local.dot(palm)
-      // The distal finger strips fan diagonally across the wrist. Keep each strip
-      // together and start the bend beyond the webbing shared by adjacent fingers.
-      const fold = 1 - T.MathUtils.smoothstep(lateral - .65 * depth, .84, 1.33)
-      const length = Math.max(0, local.y - 11.5), radius = 2.7
-      const bend = Math.min(length / radius, 2.4), tail = length - radius * bend
-      const jointDepth = T.MathUtils.clamp(-1.1 - lateral, -1.8, 3.0)
-      const arcRadius = radius - (depth - jointDepth)
-      const tuck = T.MathUtils.smoothstep(lateral, 2.7, 4.1) * T.MathUtils.smoothstep(depth, 2.6, 4.5)
-      local.addScaledVector(thumb, -.50 * (local.y - 7) * tuck)
-      local.y += fold * (arcRadius * Math.sin(bend) + tail * Math.cos(bend) - length)
-      local.addScaledVector(palm, fold * (arcRadius * (1 - Math.cos(bend)) + tail * Math.sin(bend)))
-        .applyMatrix4(toMesh).sub(original).multiplyScalar(weight).toArray(offsets, i * 3)
-    }
-    const guard = new T.Float32BufferAttribute(offsets, 3)
-    guard.name = 'guardLeft'
-    geometry.morphAttributes.position.push(guard)
-    mesh.geometry = geometry
-    mesh.updateMorphTargets()
-  })
-}
-
 // Bake in the normalized C01 character frame (+Z forward, -X to the swordsman's right).
 // Only regular mixer clips survive loading. Gait timing stays with the delivered walk/run.
-export function makeHeroCarry(rig: T.Object3D, clips: Map<string, T.AnimationClip>) {
+export function makeHeroCarry(rig: T.Object3D, clips: Map<string, T.AnimationClip>, tipDirection?: number[]) {
   const pose = boneTree(rig), motion = boneTree(rig)
   pose.updateMatrixWorld(true)
   // C01's lumbar, middle and upper chest bones are numbered from the shoulders down.
@@ -153,12 +111,18 @@ export function makeHeroCarry(rig: T.Object3D, clips: Map<string, T.AnimationCli
   const [leftArm, rightArm] = ['Left', 'Right'].map(side => ({
     shoulder: bone(side + 'Shoulder'), arm: bone(side + 'Arm'), elbow: bone(side + 'ForeArm'), hand: bone(side + 'Hand')
   }))
-  const wristBasis = frame(thumbAxis(false), vector(0, 1, 0)).invert()
+  const thumb = thumbAxis(false), distal = vector(0, 1, 0), tip = thumb.clone()
+  // The curved W01 tip leaves the straight handle axis. Aim its measured cutting
+  // line while keeping the handle in the thumb web and the edge toward the fingers.
+  if (tipDirection) {
+    const [edge, shaft, normal] = tipDirection
+    tip.multiplyScalar(shaft).addScaledVector(distal, edge).addScaledVector(distal.clone().cross(thumb), normal).normalize()
+  }
+  const wristBasis = frame(tip, distal.clone().projectOnPlane(tip).normalize()).invert()
   const leftThumb = thumbAxis(false)
   leftThumb.x *= -1
   const leftPalm = vector(leftThumb.z, 0, -leftThumb.x)
   const leftPalmBasis = frame(leftPalm, vector(0, 1, 0)).invert()
-  makeGuardHand(rig, leftThumb, leftPalm)
   for (const key of ['combat_idle','ready_idle','walk','run']) {
     const gait = key === 'walk' || key === 'run', ready = key === 'ready_idle', run = key === 'run'
     const source = gait ? clips.get(key) : undefined

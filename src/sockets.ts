@@ -98,6 +98,8 @@ export function fittedWeapon(source: T.Group, id: Weapon) {
     const basis = new T.Matrix4().makeBasis(edge, axis, edge.clone().cross(axis))
     handle.quaternion.setFromRotationMatrix(basis).invert()
   } else handle.quaternion.setFromUnitVectors(axis, v(0, id === 'W02' ? -1 : 1, 0))
+  if (id === 'W01')
+    handle.userData.tipDirection = marks.tip.clone().sub(marks.grip).normalize().applyQuaternion(handle.quaternion).toArray()
   handle.add(atGrip)
   return handle
 }
@@ -178,6 +180,23 @@ function studentHand(left: boolean, flex: number) {
     }
     return out
   }
+}
+
+// The ready hand points with its two guiding fingers. Work from the same
+// undeformed wrist coordinates as the other poses, before baking the relaxed palm.
+function studentGuard(point: T.Vector3, out: T.Vector3) {
+  out.copy(point)
+  if (point.y <= 7) return out
+  const lateral = point.x, depth = point.z
+  const fold = 1 - T.MathUtils.smoothstep(lateral - .65 * depth, .84, 1.33)
+  const length = Math.max(0, point.y - 11.5), radius = 2.7
+  const bend = Math.min(length / radius, 2.4), tail = length - radius * bend
+  const arcRadius = radius - (depth - T.MathUtils.clamp(-1.1 - lateral, -1.8, 3))
+  const tuck = T.MathUtils.smoothstep(lateral, 2.7, 4.1) * T.MathUtils.smoothstep(depth, 2.6, 4.5)
+  out.x -= .50 * (point.y - 7) * tuck
+  out.y += fold * (arcRadius * Math.sin(bend) + tail * Math.cos(bend) - length)
+  out.z += fold * (arcRadius * (1 - Math.cos(bend)) + tail * Math.sin(bend))
+  return out
 }
 
 // A few of C01's fingertip triangles span an entire phalanx. Split their long
@@ -269,6 +288,9 @@ export function makeGrasp(model: T.Group, master: boolean, student = !master) {
       const chart = v(), relaxed = v(), normal = v(), posedNormal = v()
       const pose = student && studentHand(left, left ? .65 : 1)
       const resting = left && studentHand(true, .55)
+      const guardOffsets = left ? new Float32Array(base.count * 3) : null
+      const guardNormals = left ? new Float32Array(base.count * 3) : null
+      const guard = v(), guardNormal = v()
       const toChart = new T.Matrix4().makeBasis(across, v(0, 1, 0), palm).transpose().multiply(toHand)
       const fromChart = toChart.clone().invert(), normalOffsets = student ? new Float32Array(base.count * 3) : null
       const tangent = v(), bitangent = v(), along = v(), acrossFace = v()
@@ -302,6 +324,11 @@ export function makeGrasp(model: T.Group, master: boolean, student = !master) {
             sampleSurface(resting, weight, relaxed, normal)
             base.setXYZ(i, relaxed.x, relaxed.y, relaxed.z)
             normals.setXYZ(i, normal.x, normal.y, normal.z)
+            if (guardOffsets && guardNormals) {
+              sampleSurface(studentGuard, weight, guard, guardNormal)
+              guard.sub(relaxed).toArray(guardOffsets, i * 3)
+              guardNormal.sub(normal).toArray(guardNormals, i * 3)
+            }
             raw.copy(relaxed)
           }
           curl.sub(raw).toArray(offsets, i * 3)
@@ -321,6 +348,12 @@ export function makeGrasp(model: T.Group, master: boolean, student = !master) {
       target.name = left ? 'relaxLeft' : 'graspRight'
       targets.push(target)
       if (normalOffsets) normalTargets.push(new T.Float32BufferAttribute(normalOffsets, 3))
+      if (guardOffsets && guardNormals) {
+        const ready = new T.Float32BufferAttribute(guardOffsets, 3)
+        ready.name = 'guardLeft'
+        targets.push(ready)
+        normalTargets.push(new T.Float32BufferAttribute(guardNormals, 3))
+      }
     }
     if (!targets.length) { geometry.dispose(); return }
     geometry.morphTargetsRelative = true
