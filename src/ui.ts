@@ -1,8 +1,10 @@
 import { catalog, type AssetMap } from './library'
 import { dialogue } from './beats'
 import { TitleScreen } from './title-screen'
+import { fullstack } from './deployment'
 import { sentinelName, type Actor, type Input, type Soul, type World } from './types'
 import { cameraPresets } from './view'
+import { validateSoul } from '../shared/rules.mjs'
 export const names = ['', '试锋', '破执', '断羁']
 const weather = ['', '山腰残碑古道', '断刃牌坊石桥', '山巅镇渊殿前']
 const numbers = ['', '壹', '贰', '叁']
@@ -146,6 +148,119 @@ function npcRecord(s: World) {
       .join('')}</dd></div>
   </dl>`
 }
+export type OracleAudit = { source: string; model: string; latencyMs: number; ruleClamped: boolean }
+type JudgeInput = { stats: World['stats']; mind: World['ai']['mind'] }
+const auditChannels: Record<string, string> = {
+  modelscope: 'ModelScope API-Inference',
+  dashscope: 'DashScope',
+  openai: 'OpenAI 兼容接口',
+  sglang: 'SGLang 本地推理',
+  local: '本地确定性语义引擎兜底'
+}
+function auditChannel(reply?: { source: string } | null) {
+  const audit = (reply as { _audit?: OracleAudit } | null | undefined)?._audit
+  if (!audit) return '推演待录'
+  const time = audit.latencyMs < 1 ? '<1 ms' : Math.round(audit.latencyMs) + ' ms'
+  if (audit.source === 'local') return auditChannels.local + ' · ' + time
+  return [auditChannels[audit.source] || '模型接口', audit.model, time,
+    audit.ruleClamped ? '规则层已修正' : '规则层已校验'].join(' · ')
+}
+function auditDrawer(s: World, input: JudgeInput | undefined, open: boolean) {
+  const verdict = s.lastVerdict, soul = s.pendingSoul
+  const { stats, mind } = input || {}
+  const telemetry = stats && mind
+    ? `左闪 ${stats.dodgeLeft} / 右闪 ${stats.dodgeRight} · 弹反成功 ${stats.parrySuccessCount} · 贪刀受击 ${stats.greedyHitTaken}`
+    : '遥测待录'
+  const { law, boss } = s.ai
+  const checked = soul && validateSoul(soul, soul)
+  const inBounds = soul && checked !== soul && checked &&
+    (['shape', 'trigger', 'hue', 'secondaryHue', 'radius', 'pull', 'knockback'] as const)
+      .every(key => checked[key] === soul[key])
+  return `<details class="ai-audit-drawer"${open ? ' open' : ''}>
+    <summary>查验本劫 AI 推演原卷（模型回包 · 遥测输入 · 规则层校验）</summary>
+    <dl class="audit-grid">
+      <div><dt>推理通道</dt><dd>评刀 · ${esc(auditChannel(verdict))}</dd><dd>铸魂 · ${esc(auditChannel(soul))}</dd></div>
+      <div><dt>本劫输入遥测</dt><dd>${esc(telemetry)}</dd>${mind ? `<dd>入卷心境 · 执念 ${esc(mind.concern)} / 认可 ${esc(mind.approval)}</dd>` : ''}</div>
+      <div><dt>规则层落盘裁决</dt>${verdict ? `<dd>雾障收紧 ${law.arenaShrinkLightning ? '启' : '止'} · 反震 ${law.thornsCounterAura ? '启' : '止'}</dd>
+      <dd>${esc(law.primaryEnemy)} · 截击 ${esc(boss.dashInterceptSide)}</dd>` : '<dd>裁决待录</dd>'}
+      <dd>${soul ? (inBounds ? '刀魂六维边界校验通过' : '刀魂六维边界校验异常') : '刀魂待铸'}</dd></div>
+    </dl></details>`
+}
+const defaultAlias = '关门弟子'
+const boardKey = 'zy-hall-of-passes-v1'
+type PassEntry = { alias: string; clearSec: number; parries: number; approval: number; title: string; souls: string[] }
+type RankedPass = PassEntry & { benchmark?: boolean }
+const localBenchmarks: RankedPass[] = [
+  { alias: '初代守关人', clearSec: 148, parries: 6, approval: 94, title: '听刃宗师', souls: [], benchmark: true },
+  { alias: '沈重山', clearSec: 172.4, parries: 4, approval: 88, title: '镇桥真传', souls: [], benchmark: true },
+  { alias: '陆惊鸿', clearSec: 196.8, parries: 3, approval: 83, title: '惊鸿刀客', souls: [], benchmark: true }
+]
+const rankPasses = (a: PassEntry, b: PassEntry) => a.clearSec - b.clearSec || b.approval - a.approval
+const passTime = (seconds: number) => seconds.toFixed(2).replace(/0$/, '') + ' s'
+function passRecord(s: World): Omit<PassEntry, 'alias'> | undefined {
+  if (s.freeTrial || !s.lastVerdict || ![0, 1, 2].every(i => s.history[i]?.clearTimeSec > 0)) return
+  const sum = (field: keyof World['stats']) => s.history.slice(0, 3).reduce((n, h) => n + (h[field] || 0), 0)
+  const totalClearSec = Math.round(sum('clearTimeSec') * 100) / 100
+  const totalParries = sum('parrySuccessCount'), totalDodges = sum('dodgeCount'), totalGreedy = sum('greedyHitTaken')
+  const title = totalParries >= 5 ? '听刃无双 · 破法宗师'
+    : totalGreedy === 0 && totalDodges >= 6 ? '踏雾惊鸿 · 绝影刀客'
+    : totalClearSec < 135 ? '疾电破关 · 斩渊剑首' : '破执问心 · 出关真传'
+  const souls = s.souls.slice(0, 2).flatMap(({ name }) => {
+    const glyphs = [...name].filter(c => /\p{Script=Han}/u.test(c))
+    if ([4, 6].includes(glyphs.length) && /^\p{Script=Han}+(?:·\p{Script=Han}+)?$/u.test(name)) return [name]
+    return glyphs.length >= 4 ? [glyphs.slice(0, glyphs.length >= 6 ? 6 : 4).join('')] : []
+  })
+  return {
+    clearSec: totalClearSec, parries: totalParries, approval: s.ai.mind.approval, title, souls
+  }
+}
+function boardEntries(value: unknown): RankedPass[] {
+  if (!Array.isArray(value)) throw new Error('Invalid pass board')
+  return value.filter((row): row is RankedPass =>
+    typeof row?.alias === 'string' && typeof row.title === 'string' && Number.isFinite(row.clearSec) &&
+    Number.isFinite(row.approval)
+  )
+}
+function localBoard(entry?: PassEntry) {
+  let saved: RankedPass[] = []
+  try { saved = boardEntries(JSON.parse(localStorage.getItem(boardKey) || '[]')) } catch {}
+  if (entry) {
+    saved = [...saved, entry].sort(rankPasses).slice(0, 20)
+    try { localStorage.setItem(boardKey, JSON.stringify(saved)) } catch {
+      return { entries: [...saved, ...localBenchmarks].sort(rankPasses), mode: '本次石碑' }
+    }
+  }
+  return { entries: [...saved, ...localBenchmarks].sort(rankPasses), mode: '本地石碑' }
+}
+async function loadBoard(entry?: PassEntry) {
+  if (!fullstack) return localBoard(entry)
+  try {
+    const response = await fetch('/api/leaderboard', {
+      ...(entry && { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(entry) }),
+      signal: AbortSignal.timeout(3500)
+    })
+    if (!response.ok) throw new Error('Pass board unavailable')
+    return { entries: boardEntries((await response.json()).entries), mode: '山门共榜' }
+  } catch {
+    return localBoard(entry)
+  }
+}
+function renderBoard(section: HTMLElement, board: Awaited<ReturnType<typeof loadBoard>>) {
+  const rows = board.entries.slice(0, 5).map(row => {
+    const li = document.createElement('li')
+    const alias = document.createElement('span')
+    const title = document.createElement('span')
+    const time = document.createElement('b')
+    alias.textContent = row.alias
+    title.textContent = row.title.split(' · ').at(-1)!
+    time.textContent = passTime(row.clearSec)
+    if (row.benchmark) li.className = 'benchmark'
+    li.append(alias, ' ', title, ' ', time)
+    return li
+  })
+  section.querySelector('ol')!.replaceChildren(...rows)
+  section.querySelector('.board-mode')!.textContent = board.mode
+}
 const format = (sec: number) =>
   Math.floor(sec / 60)
     .toString()
@@ -207,6 +322,7 @@ export class UI {
   private active: World | null = null
   private crafting = false
   private previousIntent = ''
+  private judgeInput?: { world: World; stage: World['stage']; input: JudgeInput }
   debug = false
   review = false
   private lastHud = ''
@@ -292,6 +408,13 @@ export class UI {
         this.panel.querySelector<HTMLButtonElement>('[data-act=forge]')?.click()
       }
     })
+    this.panel.addEventListener('submit', (e) => {
+      const form = e.target as HTMLFormElement
+      if (form.matches('.hall-of-passes form')) {
+        e.preventDefault()
+        void this.inscribePass(form)
+      }
+    })
     layer.addEventListener('pointerdown', (e) => {
       const el = (e.target as Element).closest<HTMLElement>('[data-hold]')
       if (!el || e.button !== 0) return
@@ -368,11 +491,15 @@ export class UI {
     this.crafting = b
     if (this.active) this.draw(this.active)
   }
+  setJudgeInput(world: World, input: JudgeInput) {
+    this.judgeInput = { world, stage: world.stage, input }
+  }
   invalidate() {
     this.signature = ''
     this.lastHud = ''
     this.healthReadings.clear()
     this.previousIntent = ''
+    this.judgeInput = undefined
     this.crafting = false
     this.previousWatch = null
     this.lastWhisperAt = -Infinity
@@ -391,7 +518,7 @@ export class UI {
   get canStart() {
     return this.progress === 100 && this.artReady && !this.loadError
   }
-  private interlude(s: World, soul?: Soul) {
+  private interlude(s: World, soul: Soul | undefined, auditOpen: boolean) {
     const v = s.lastVerdict,
       kin = !!s.brothers
     const slot = s.stage === 1 ? 'Q' : 'F'
@@ -401,21 +528,49 @@ export class UI {
         ? Math.max(v?.brothers?.elder?.length || 0, v?.brothers?.swift?.length || 0) > 76
         : (v?.dialogue?.length || 0) > 100) || (soul?.inscription?.length || 0) > 72 ||
       v?.mind.memory.slice(-2).some(line => line.length > 55)
+    const recorded = this.judgeInput
+    const input = recorded?.world === s && recorded.stage === s.stage ? recorded.input : undefined
     return `<div class="side-veil"></div><article class="scroll forge ${kin ? 'kin-forge' : ''} ${longNotes ? 'long-notes' : ''}"><div class="forge-reading"><div class="chapter"><i></i> 第${numbers[s.stage]}境 · ${kin ? '寒松断桥' : '山腰古道'}</div><h2>${kin ? '同门嘱刀' : '师父评刀'}<small>破邪铸魂</small></h2>
     ${kin ? `<div class="brother-notes"><section><h3>大师兄 · 沈重山</h3><p>${spoken(v?.brothers?.elder, '把刀递过来。我看看你的手。')}</p></section><section><h3>二师兄 · 陆惊鸿</h3><p>${spoken(v?.brothers?.swift, '过桥小心。')}</p></section></div>` : `<div class="teacher"><span class="seal-small">师</span><p>${spoken(v?.dialogue, '把刀递给我。')}</p></div>`}
     ${v ? npcRecord(s) : ''}</div><div class="forge-writing">
     <label for="intent">将你的破邪执念写入刀中<small>（${engraving}）</small></label><div class="ink"><input id="intent" maxlength="160" autocomplete="off" placeholder="弹反时降下连锁雷霆" value="${esc(this.previousIntent || soul?.intent || '')}"><button data-act="forge" ${this.crafting ? 'disabled' : ''}>${this.crafting ? '铸造中' : '铸造'}</button></div>
     <div class="preset-list">${presets.map(({ name, cue }, i) => `<button data-act="preset" data-index="${i}" aria-label="${name}，${cue}" title="${cue}" ${this.crafting ? 'disabled' : ''}>${name}</button>`).join('')}</div>
     ${soul ? soulMint(soul, slot) : ''}
-    <button class="primary" data-act="continue" ${!s.pendingSoul || !v || this.crafting ? 'disabled' : ''}>${s.stage === 1 ? '赴断桥之约' : '赴断刃之约'} ${icon('arrow')}</button></div></article>`
+    <button class="primary" data-act="continue" ${!s.pendingSoul || !v || this.crafting ? 'disabled' : ''}>${s.stage === 1 ? '赴断桥之约' : '赴断刃之约'} ${icon('arrow')}</button></div>
+    ${auditDrawer(s, input, auditOpen)}</article>`
   }
   private victory(s: World) {
-    const v = s.lastVerdict
-    return `<div class="side-veil"></div><article class="scroll victory"><div class="chapter"><i></i> 断刃关 · ${s.freeTrial ? '演武记录' : '出关诏书'}</div><h2>${esc(v?.title || '师父落款')}</h2><p class="farewell">${dialogue.m_defeat_2}</p><p class="judgment">${spoken(v?.analysis, '师父正在落款。')}</p>
+    const v = s.lastVerdict, record = passRecord(s)
+    return `<div class="side-veil"></div><article class="scroll victory"><div class="victory-reading">
+     <div class="chapter"><i></i> 断刃关 · ${s.freeTrial ? '演武记录' : '出关诏书'}</div><h2>${esc(v?.title || '师父落款')}</h2><p class="farewell">${dialogue.m_defeat_2}</p><p class="judgment">${spoken(v?.analysis, '师父正在落款。')}</p>
      <div class="seals">${s.souls.map((x: Soul) => `<div><small>刀魂铭牌</small><strong>${esc(x.name)}</strong></div>`).join('')}</div>
-     <div class="record">${s.history.map((h, i) => h ? `<span>第${numbers[i + 1]}劫 <b>${format(h.clearTimeSec)}</b></span>` : '').join('')}</div>
-     <p class="next">《斩渊 · 序章：断刃关》完<br><span>下一卷：入世斩渊</span></p>
+     <p class="next">《斩渊 · 序章：断刃关》完 <span>下一卷 · 入世斩渊</span></p>
+     </div>
+     ${record ? `<section class="hall-of-passes" aria-labelledby="hall-title">
+       <div class="pass-title"><strong class="martial-seal">${esc(record.title)}</strong>
+       <div class="pass-stats"><span>三劫净用时 <b>${passTime(record.clearSec)}</b></span><span>弹反 <b>${esc(record.parries)}</b></span><span>出关认可 <b>${esc(record.approval)}</b></span></div></div>
+       <header><h3 id="hall-title">断刃关 · 破关名录</h3><small class="board-mode"></small></header>
+       ${record.clearSec >= 15 && record.clearSec <= 3600 ? `<form><label for="pass-alias">题名山门石碑</label><div class="ink"><input id="pass-alias" maxlength="20" autocomplete="off" value="${defaultAlias}"><button type="submit" disabled>铭刻上榜</button></div></form><p role="status" class="pass-status" hidden></p>` : ''}
+       <ol aria-label="破关名录前五名"></ol>
+     </section>` : `<div class="record">${s.history.map((h, i) => h ? `<span>第${numbers[i + 1]}劫 <b>${format(h.clearTimeSec)}</b></span>` : '').join('')}</div>`}
      <div class="finish-actions"><button class="primary" data-act="replay">重走三劫 ${icon('arrow')}</button><button class="secondary" data-act="trial">自由试炼</button></div></article>`
+  }
+  private async inscribePass(form: HTMLFormElement) {
+    const button = form.querySelector('button')!
+    if (this.active?.phase !== 'victory' || button.disabled) return
+    const record = passRecord(this.active)
+    if (!record) return
+    const input = form.querySelector('input')!
+    const alias = [...input.value.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, '').trim()].slice(0, 10).join('') || defaultAlias
+    button.disabled = input.readOnly = true
+    const board = await loadBoard({ ...record, parries: Math.min(99, record.parries), alias })
+    if (!form.isConnected) return
+    renderBoard(form.closest<HTMLElement>('.hall-of-passes')!, board)
+    const status = form.nextElementSibling as HTMLElement
+    status.hidden = false
+    status.textContent = '题名已铭刻 · ' + board.mode
+    button.textContent = '已铭刻'
+    input.value = alias
   }
   private observeCombat(s: World, visible: boolean) {
     this.watcher.toggleAttribute('hidden', !visible)
@@ -522,13 +677,28 @@ export class UI {
       this.displayedSoul = forgeSoul
       const activeInput = document.activeElement?.id === 'intent',
         old = this.panel.querySelector<HTMLInputElement>('#intent'),
-        saved = old?.value
+        saved = old?.value,
+        auditOpen = !!this.signature && !!this.panel.querySelector('.ai-audit-drawer[open]'),
+        scrollTop = this.panel.scrollTop,
+        auditFocused = document.activeElement?.matches('.ai-audit-drawer summary')
       if (old && s.phase === 'interlude') this.previousIntent = saved || this.previousIntent
       this.signature = sig
       this.panel.className = 'story ' + s.phase
       if (s.phase === 'title') this.panel.replaceChildren(this.title.element)
-      else if (s.phase === 'interlude') this.panel.innerHTML = this.interlude(s, forgeSoul)
-      else if (s.phase === 'victory') this.panel.innerHTML = this.victory(s)
+      else if (s.phase === 'interlude') {
+        this.panel.innerHTML = this.interlude(s, forgeSoul, auditOpen)
+        if (auditFocused) this.panel.querySelector<HTMLElement>('.ai-audit-drawer summary')?.focus({ preventScroll: true })
+        if (auditOpen) this.panel.scrollTop = scrollTop
+      } else if (s.phase === 'victory') {
+        this.panel.innerHTML = this.victory(s)
+        const section = this.panel.querySelector<HTMLElement>('.hall-of-passes')
+        if (section) void loadBoard().then(board => {
+          if (!section.isConnected) return
+          renderBoard(section, board)
+          const submit = section.querySelector('button')
+          if (submit) submit.disabled = false
+        })
+      }
       else if (s.phase === 'defeat')
         this.panel.innerHTML = `<div class="defeat-shade"></div><article class="defeat-box"><div class="chapter">第${numbers[s.stage]}劫 · ${names[s.stage]}</div><h2>失手</h2><p>「捡起刀。再来。」</p><button class="primary" data-act="retry">再战此劫 ${icon('blade')}</button></article>`
       else if (s.phase === 'bridgeIntro' || s.phase === 'bridgeYield')

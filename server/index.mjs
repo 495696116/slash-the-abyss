@@ -4,7 +4,7 @@ import http from 'node:http'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { readFile, stat } from 'node:fs/promises'
-import { runOracle } from './api.mjs'
+import { hallOfPasses, runOracle, sglangOracleTimeout } from './api.mjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const dist = path.join(root, 'dist')
@@ -132,29 +132,46 @@ const server = http.createServer(async (req, res) => {
       '/api/forge-soul': 'forge-soul',
       '/api/forge-skill': 'forge-soul'
     }[url]
-    if (oracle) {
-      if (req.method !== 'POST') return json(res, 405, { error: 'POST required' })
-      let size = 0
-      const chunks = []
-      for await (const chunk of req) {
-        size += chunk.length
-        if (size > 16000) return json(res, 413, { error: 'Body too large' })
-        chunks.push(chunk)
+    const leaderboard = url === '/api/leaderboard'
+    if (oracle || leaderboard) {
+      const allowed = leaderboard ? ['GET', 'POST'] : ['POST']
+      if (!allowed.includes(req.method)) {
+        res.setHeader('Allow', allowed.join(', '))
+        return json(res, 405, { error: 'Method not allowed' })
       }
       let body
-      try {
-        body = JSON.parse(Buffer.concat(chunks).toString())
-      } catch {
-        return json(res, 400, { error: 'JSON required' })
+      if (req.method === 'POST') {
+        let size = 0
+        const chunks = []
+        for await (const chunk of req) {
+          size += chunk.length
+          if (size > 16000) return json(res, 413, { error: 'Body too large' })
+          chunks.push(chunk)
+        }
+        try {
+          body = JSON.parse(Buffer.concat(chunks).toString())
+        } catch {
+          return json(res, 400, { error: 'JSON required' })
+        }
       }
-      return json(res, 200, await runOracle(oracle, body, process.env))
+      if (leaderboard) {
+        try {
+          const { status, data } = hallOfPasses(req.method, body)
+          return json(res, status, data)
+        } catch {
+          return json(res, 503, { error: 'Hall of Passes unavailable' })
+        }
+      }
+      return json(res, 200, await runOracle(oracle, body, process.env, { audit: true }))
     }
     if ((url === '/' || url === '/index.html') && ['GET', 'HEAD'].includes(req.method)) {
       const html = await readFile(path.join(vite ? root : dist, 'index.html'), 'utf8')
+      const localTimeout = sglangOracleTimeout(process.env)
       const served = html.replace(
         'name="zhanyuan-service" content="static"',
         'name="zhanyuan-service" content="fullstack"'
-      )
+      ).replace('</head>', localTimeout === null ? '</head>' :
+        `<meta name="zhanyuan-oracle-timeout" content="${localTimeout}"></head>`)
       const body = vite ? await vite.transformIndexHtml(url, served) : served
       res.writeHead(200, { 'Content-Type': mime['.html'], 'Cache-Control': 'no-cache' })
       return res.end(req.method === 'HEAD' ? undefined : body)
@@ -176,4 +193,4 @@ if (dev) {
   const { createServer } = await import('vite')
   vite = await createServer({ server: { host, middlewareMode: true, hmr: { server } }, appType: 'spa' })
 }
-server.listen(port, host, () => console.log(`断刃关  http://${host}:${port}/`))
+server.listen(port, host, () => console.log(`断刃关  http://${host}:${server.address().port}/`))

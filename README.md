@@ -92,7 +92,9 @@ npm ci && npm run dev
 | OpenAI | `OPENAI_API_KEY` | `OPENAI_BASE_URL`、`OPENAI_MODEL` | `gpt-4.1-mini` |
 | 零密钥离线 | 三项均留空 | 本地评刀与铸魂，静态部署同样可用 | `zhanyuan-semantic-engine` |
 
-`ORACLE_TIMEOUT_MS` 的默认值为 6500 毫秒，可设为 500–8000。模型请求在服务端发出。通关后，师父的心境与最近两劫履历保存在当前浏览器里。
+`ORACLE_TIMEOUT_MS` 的默认值为 6500 毫秒，可设为 500–8000。模型请求在服务端发出。幕间展开「查验本劫 AI 推演原卷」可核对评刀与铸魂的推理来源、实测耗时、战斗遥测与实际生效的规则。通关后，师父的心境与最近两劫履历保存在当前浏览器里。
+
+打完三劫后可在「破关名录」题名。共榜保存在单个服务实例的 `/tmp/zhanyuan-hall-of-passes.json`，可用 `LEADERBOARD_FILE` 指向可写的持久卷。纯静态部署或共榜接口不可用时，当前浏览器会保存本地石碑。
 
 ### Docker 与魔搭创空间
 
@@ -104,6 +106,18 @@ docker run --rm -p 127.0.0.1:7860:7860 slash-the-abyss
 ```
 
 打开 [容器山门](http://127.0.0.1:7860/)。要接入云端，可先在终端配置密钥，再在镜像名前加 `-e MODELSCOPE_API_KEY`。容器内监听 `0.0.0.0:7860`，可用 `PORT` 覆盖。
+
+#### 单台 DGX Spark / 华硕 Ascent GX10
+
+在 GB10 Linux 设备上安装支持 CUDA 13 的 NVIDIA 驱动、Docker 和 NVIDIA Container Toolkit。预留模型权重、缓存与容器镜像的磁盘空间，然后在仓库根目录运行
+
+```sh
+./deploy/dgx-spark-sglang.sh
+```
+
+脚本用 SGLang 加载 `Qwen/Qwen3-32B`，等 `127.0.0.1:30000` 就绪后再启动游戏容器。游戏通过 `http://127.0.0.1:30000/v1` 调用 OpenAI 兼容接口，本机打开 `http://127.0.0.1:7860/`。首次启动会下载权重，后续复用 Docker 缓存卷。单机推理默认等待 45 秒，可用 `SGLANG_ORACLE_TIMEOUT_MS` 调整。用 `./deploy/dgx-spark-sglang.sh stop` 停止两个容器。
+
+线上创空间默认配置为魔搭 API-Inference。脚本提供单机部署方案，GB10 真机的推理延迟和内存峰值待实测。[NVIDIA SGLang 部署指南](https://build.nvidia.com/spark/sglang/instructions)
 
 <details>
 <summary><strong>刀谱 · 键鼠与触屏</strong></summary>

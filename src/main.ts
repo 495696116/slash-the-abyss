@@ -5,7 +5,7 @@ import { fullstack } from './deployment'
 import { Combat } from './combat'
 import { scanWalkableGrid } from './arena'
 import { cameraPresets, View } from './view'
-import { UI } from './ui'
+import { UI, type OracleAudit } from './ui'
 import { updateDebugHud } from './debug-hud'
 import { AudioDirector } from './sound'
 import { HighlightClock } from './highlight'
@@ -61,6 +61,9 @@ const chargeMs = 260
 let mouseStrike: { key: 'light' | 'heavy'; aim?: StrikeAim } | undefined
 let pointerX = 0, pointerY = 0, wheelTime = -Infinity
 let soundPaused = false
+const sglangDeadline = Number(document.querySelector<HTMLMetaElement>('meta[name="zhanyuan-oracle-timeout"]')?.content)
+const oracleDeadline = Number.isInteger(sglangDeadline) && sglangDeadline >= 8000 && sglangDeadline <= 90000
+  ? sglangDeadline + 2500 : CLIENT_ORACLE_TIMEOUT_MS
 let lastTs = 0,
   acc = 0,
   playedTime = 0,
@@ -85,11 +88,17 @@ function clearInput() {
   parryPressedLatch = 0
   aim = {}
 }
+function localOracle<T extends { provider: string }>(compute: () => T): T & { _audit: OracleAudit } {
+  const started = performance.now(), result = compute()
+  return { ...result, _audit: {
+    source: 'local', model: result.provider, latencyMs: performance.now() - started, ruleClamped: false
+  } }
+}
 function oracle<T>(route: string, payload: unknown, fallback: T): Promise<T> {
   if (!fullstack) return Promise.resolve(fallback)
   return (async () => {
     const abort = new AbortController(),
-      timer = window.setTimeout(() => abort.abort(), CLIENT_ORACLE_TIMEOUT_MS)
+      timer = window.setTimeout(() => abort.abort(), oracleDeadline)
     try {
       const res = await fetch('/api/' + route, {
         method: 'POST',
@@ -127,7 +136,8 @@ async function judge() {
       history: copy([...s.priorHistory, ...s.history.slice(0, stage - 1)].slice(-2)),
       mind: copy(s.ai.mind)
     }
-  const verdict = await oracle<Verdict>('master-judge', payload, localJudge(payload))
+  ui.setJudgeInput(s, payload)
+  const verdict = await oracle<Verdict>('master-judge', payload, localOracle(() => localJudge(payload)))
   if (
     epoch === version &&
     combat.state.stage === stage &&
@@ -151,7 +161,7 @@ async function forge(intent: string) {
     seq = ++forgeSequence,
     stage = s.stage
   ui.setCraft(true)
-  const soul = await oracle<Soul>('forge-soul', { intent }, localSoul(intent))
+  const soul = await oracle<Soul>('forge-soul', { intent }, localOracle(() => localSoul(intent)))
   if (version !== epoch || seq !== forgeSequence || s.stage !== stage || s.phase !== 'interlude') return
   submit({ command: 'forge', soul })
   ui.setCraft(false)

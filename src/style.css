@@ -1892,17 +1892,20 @@ body:has(.pavo-film:not([hidden])) #interface {
   .techniques { gap: clamp(6px, 3vw, 15px); }
 }
 @media (max-height: 680px) and (orientation: portrait) {
-  .story.interlude { padding: 8px 2.5vw; }
-  .scroll.forge { padding: 8px 12px; }
+  .story.interlude { padding: 6px 2.5vw; }
+  .scroll.forge { padding: 6px 12px; }
+  .forge h2 { margin: 1px 0 5px; line-height: 1.35; }
   .forge-reading + .forge-writing, .soul-mint { margin-block-start: 5px; }
   .forge .brother-notes { padding: 5px 0; gap: 10px; }
   .forge .brother-notes h3 { margin-bottom: 3px; }
-  .forge .brother-notes p { font-size: 13px; line-height: 1.45; }
-  .forge .npc-record { margin-top: 6px; padding-block: 5px; }
+  .forge .brother-notes p { font-size: 13px; line-height: 1.35; }
+  .forge .npc-record { margin-top: 6px; padding-block: 4px; line-height: 1.3; }
   .forge .ink input { padding-block: 6px; }
+  .forge .preset-list button { padding-block: 3px; }
+  .forge .soul-mint { margin-block-end: 5px; }
   .forge .primary { min-height: 35px; padding-block: 6px; }
 }
-@media (max-height: 620px) and (orientation: landscape) {
+@media (max-height: 760px) and (orientation: landscape) {
   .scroll.forge.long-notes {
     display: grid;
     grid-template-columns: 1fr 1.05fr;
@@ -1920,7 +1923,7 @@ body:has(.pavo-film:not([hidden])) #interface {
   .long-notes .soul-mint, .long-notes .preset-list { margin-block: 4px; }
 }
 @media (max-height: 520px) and (orientation: landscape) {
-  .story.interlude { padding: 40px 3.5vw 12px; }
+  .story.interlude { padding: 40px 3.5vw 4px; }
   .interlude .side-veil { background: linear-gradient(0deg, #0d161ff5, #111a23f0 72%, #0d161f6b); }
   .scroll.forge, .scroll.forge.long-notes {
     display: grid;
@@ -1936,4 +1939,123 @@ body:has(.pavo-film:not([hidden])) #interface {
   .soul-mint { padding: 7px 9px; margin-block: 6px; }
   .soul-spectrum { margin-top: 4px; padding-top: 4px; }
   .soul-spectrum dd { font-size: 12px; }
+}
+.ai-audit-drawer {
+  grid-column: 1 / -1;
+  margin-block-start: 10px;
+  border-block-start: 1px solid #b49c713b;
+  min-width: 0;
+  color: #d0c5ae;
+}
+.ai-audit-drawer summary {
+  cursor: pointer;
+  width: fit-content;
+  padding-block: 5px 0;
+  color: #dfc494;
+  font: 500 11px/1.45 var(--song);
+}
+.ai-audit-drawer:not([open]) > dl { display: none; }
+.audit-grid {
+  display: grid;
+  grid-template-columns: 1.08fr .92fr 1fr;
+  gap: 7px;
+  margin: 8px 0 0;
+}
+.audit-grid > div {
+  min-width: 0;
+  padding: 8px;
+  border: 1px solid #b49c713b;
+  background: #111c25db;
+}
+.audit-grid dt { color: #ead2a4; font: 600 12px/1.4 var(--song); }
+.audit-grid dd { margin: 4px 0 0; font-size: 11px; line-height: 1.45; overflow-wrap: anywhere; }
+@media (min-width: 1050px) and (orientation: landscape) {
+  .story.interlude:has(.ai-audit-drawer[open]) { padding-block: 28px 12px; }
+  .forge:has(.ai-audit-drawer[open]) .npc-record { margin-block-start: 7px; padding-block: 5px; }
+  .forge:has(.ai-audit-drawer[open]) .soul-mint { margin-block: 9px; }
+  .forge:has(.ai-audit-drawer[open]) .ai-audit-drawer { margin-block-start: 6px; }
+}
+
+.story.victory {
+  display: grid;
+  justify-items: end;
+  align-items: safe center;
+  padding: 28px 6.5vw;
+  overflow: auto;
+  pointer-events: auto;
+}
+.scroll.victory {
+  position: relative;
+  inset: auto;
+  transform: none;
+  width: min(43vw, 460px);
+  max-height: none;
+  overflow: visible;
+  min-width: 0;
+}
+.victory-reading .judgment { margin: 9px 0; overflow-wrap: anywhere; }
+.victory-reading .seals { flex-wrap: wrap; gap: 5px 14px; }
+.victory-reading .seals strong { overflow-wrap: anywhere; }
+.victory-reading .next { margin: 8px 0 6px; border: 0; padding: 0; font-size: 11px; }
+.victory-reading .next span { font-size: inherit; }
+.hall-of-passes {
+  padding-block: 10px 2px;
+  border-block-start: 1px solid #b79a6f66;
+  border-block-end: 1px solid #b79a6f44;
+  min-width: 0;
+}
+.pass-title { display: grid; gap: 7px; }
+.martial-seal {
+  width: fit-content;
+  padding: 3px 8px 4px;
+  border: 3px double #d49781a8;
+  color: #f5ba9c;
+  background: #4b2628ae;
+  font: 600 clamp(13px, 1.5vw, 18px)/1.35 var(--song);
+  letter-spacing: .08em;
+}
+.pass-stats { display: flex; flex-wrap: wrap; gap: 3px 12px; color: #d1c9b8; font-size: 11px; }
+.pass-stats b, .hall-of-passes li b { color: #f0d8ae; font-variant-numeric: tabular-nums; }
+.hall-of-passes header { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin: 10px 0 5px; }
+.hall-of-passes h3 { margin: 0; color: var(--gold); font: 600 16px/1.3 var(--song); letter-spacing: .06em; }
+.board-mode { color: #c4b694; font: 500 11px/1.3 var(--song); white-space: nowrap; }
+.hall-of-passes form { display: flex; align-items: center; gap: 8px; }
+.hall-of-passes label { color: #dfccac; font: 500 12px/1.4 var(--song); flex: none; }
+.hall-of-passes .ink { flex: 1; min-width: 0; }
+.hall-of-passes input { padding: 4px 6px; }
+.hall-of-passes button { padding-inline: 7px; font-size: 12px; white-space: nowrap; }
+.hall-of-passes ol { margin: 4px 0; padding-inline-start: 1.65em; color: #c6ac82; font-size: 12px; }
+.hall-of-passes li { border-block-end: 1px solid #ae926430; padding: 3px 0; }
+.hall-of-passes li:last-child { border: 0; }
+.hall-of-passes li > span:first-child { color: #e4d6bb; }
+.hall-of-passes li > span + span { color: #bdb49f; margin-inline-start: 8px; }
+.hall-of-passes li b { float: inline-end; font-weight: 500; }
+.hall-of-passes .benchmark > span:first-child { color: #bdb49f; }
+.pass-status { margin: 3px 0 0; color: #dfccac; font-size: 11px; }
+.victory .finish-actions { margin-block-start: 10px; }
+@media (orientation: portrait) {
+  .story.victory { align-items: safe end; padding: 38px 3.5vw 10px; }
+  .scroll.victory { width: min(100%, 490px); padding: 12px; }
+  .scroll.victory h2 { margin: 2px 0 6px; line-height: 1.27; }
+  .victory-reading .farewell { font-size: 16px; line-height: 1.5; }
+  .victory-reading .judgment { margin: 6px 0; font-size: 12px; line-height: 1.55; }
+  .victory .finish-actions > button { min-height: 35px; padding-block: 6px; }
+  .hall-of-passes li { padding-block: 2px; }
+}
+@media (max-width: 470px) and (orientation: portrait) {
+  .audit-grid { grid-template-columns: 1fr; gap: 4px; }
+}
+@media (max-height: 620px) {
+  .ai-audit-drawer { margin-block-start: 5px; }
+  .scroll.forge:has(.ai-audit-drawer) { row-gap: 4px; }
+  .ai-audit-drawer summary { padding-block: 3px 0; }
+}
+@media (max-height: 520px) and (orientation: landscape) {
+  .story.victory { padding: 20px 3.5vw 8px; }
+  .victory .side-veil { background: linear-gradient(0deg, #0b121cf5, #0d141eb6 77%, #0a111c30); }
+  .scroll.victory { display: grid; grid-template-columns: .9fr 1.1fr; gap: 6px 18px; width: min(100%, 790px); }
+  .hall-of-passes { grid-column: 2; grid-row: 1 / span 2; }
+  .victory .finish-actions { align-self: start; margin-block-start: 0; }
+  .victory-reading .farewell { font-size: 15px; }
+  .victory-reading .judgment { font-size: 12px; }
 }

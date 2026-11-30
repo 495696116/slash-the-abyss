@@ -92,7 +92,9 @@ Set variables in the server environment or in the Studio runtime settings. The f
 | OpenAI | `OPENAI_API_KEY` | `OPENAI_BASE_URL`, `OPENAI_MODEL` | `gpt-4.1-mini` |
 | Offline | Leave all three unset | Local appraisal and forging, including on static hosts | `zhanyuan-semantic-engine` |
 
-`ORACLE_TIMEOUT_MS` defaults to 6500 ms and accepts 500–8000. Model calls originate on the server. After a completed run, the browser stores the Master's state of mind and the last two chapter records.
+`ORACLE_TIMEOUT_MS` defaults to 6500 ms and accepts 500–8000. Model calls originate on the server. The interlude's inference drawer shows the actual source and duration of appraisal and forging, the combat input, and the applied rules. After a completed run, the browser stores the Master's state of mind and the last two chapter records.
+
+Clear all three trials to sign the Hall of Passes. A game server stores its shared board in `/tmp/zhanyuan-hall-of-passes.json`. Set `LEADERBOARD_FILE` to a writable path on a persistent volume. Static hosts and unavailable board endpoints fall back to a board in the current browser.
 
 ### Docker and ModelScope Studio
 
@@ -104,6 +106,18 @@ docker run --rm -p 127.0.0.1:7860:7860 slash-the-abyss
 ```
 
 Open [the container build](http://127.0.0.1:7860/). To use a cloud model, export a key in your shell and add `-e MODELSCOPE_API_KEY` before the image name. The container listens on `0.0.0.0:7860`. Set `PORT` to change it.
+
+#### Single NVIDIA DGX Spark / ASUS Ascent GX10
+
+On the Linux GB10 machine, install a CUDA 13-compatible NVIDIA driver, Docker and NVIDIA Container Toolkit. Allow disk space for the model weights, cache and container images, then run this from the repository root.
+
+```sh
+./deploy/dgx-spark-sglang.sh
+```
+
+The script loads `Qwen/Qwen3-32B` in SGLang and waits for the server at `127.0.0.1:30000` before starting the game container. The game calls the OpenAI-compatible endpoint at `http://127.0.0.1:30000/v1`. Open `http://127.0.0.1:7860/` on the host to play. The first launch downloads the weights to a reusable Docker volume. Local inference has a 45-second timeout by default, configurable via `SGLANG_ORACLE_TIMEOUT_MS`. Run `./deploy/dgx-spark-sglang.sh stop` to stop both containers.
+
+The hosted ModelScope Studio build defaults to ModelScope API-Inference. The script provides a single-machine deployment path. Inference latency and peak memory on the GB10 hardware are pending measurement. [NVIDIA SGLang deployment guide](https://build.nvidia.com/spark/sglang/instructions)
 
 <details>
 <summary><strong>Controls</strong></summary>
