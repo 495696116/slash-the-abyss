@@ -10,8 +10,10 @@ const studio = 'https://www.modelscope.cn/studios/QiaoRan2979/slash-the-abyss'
 const media = 'docs/media/'
 const demo = media + 'demo-preview.gif'
 const cover = media + 'cover-keyart.jpg'
-const gallery = ['showcase-sheathe-sprint.jpg', 'showcase-mist-dash.jpg', 'showcase-evolution.jpg']
+const gallery = ['showcase-sheathe-sprint.jpg', 'showcase-mist-dash.jpg', 'showcase-ult-swords.jpg']
   .map(name => media + name)
+const evolution = media + 'showcase-evolution.jpg'
+const allStills = [cover, ...gallery, evolution]
 const diagram = media + 'ai-pipeline-architecture.svg'
 const languages = [
   { page: 'README.md', other: 'README.en.md', hook: '师父会记住你的每一次闪避与贪刀' },
@@ -80,7 +82,8 @@ for (const { page, other, hook } of languages) {
     const frames = cells(galleryRow[0])
     assert.equal(frames.length, gallery.length)
     gallery.forEach((file, i) => assert.ok(frames[i].includes('src="' + file + '"'), file))
-    assert.ok(md.indexOf(diagram) > md.indexOf(gallery[2]))
+    assert.ok(md.indexOf(evolution) > md.indexOf(gallery[2]))
+    assert.ok(md.indexOf(diagram) > md.indexOf(evolution))
     for (const required of ['Qwen/Qwen3-32B', 'MODELSCOPE_API_KEY', 'DASHSCOPE_API_KEY', 'OPENAI_API_KEY',
       '873 KB', '15.33°', '1,392', '4.2–6.0', 'docker run', '7860:7860', 'npm run dev']) {
       assert.ok(md.includes(required), page + ' lacks ' + required)
@@ -90,7 +93,7 @@ for (const { page, other, hook } of languages) {
   test(page + ' resolves every relative image and document to a nonempty repository file', async () => {
     const url = new URL(page, root)
     const links = linkDestinations(await readFile(url, 'utf8'))
-    for (const required of [other, 'LICENSE', 'Dockerfile', 'docs/x-launch-kit.md', demo, cover, ...gallery, diagram]) {
+    for (const required of [other, 'LICENSE', 'Dockerfile', 'docs/x-launch-kit.md', demo, ...allStills, diagram]) {
       assert.ok(links.includes(required), page + ' lacks ' + required)
     }
     for (const link of links) {
@@ -106,7 +109,7 @@ for (const { page, other, hook } of languages) {
 
 test('the release media fits the download budget and decodes at showcase resolution', async () => {
   let bytes = 0
-  for (const file of [demo, cover, ...gallery, diagram]) {
+  for (const file of [demo, ...allStills, diagram]) {
     bytes += (await stat(new URL(file, root))).size
   }
   assert.ok(bytes < 6_500_000, 'showcase media: ' + bytes + ' bytes')
@@ -120,7 +123,7 @@ test('the release media fits the download budget and decodes at showcase resolut
   assert.ok(anim.pages && anim.pages >= 72)
   const duration = (anim.delay ?? []).reduce((sum, ms) => sum + ms, 0)
   assert.ok(Math.abs(duration - 6000) < 250, 'loop duration in ms: ' + duration)
-  for (const file of [cover, ...gallery]) {
+  for (const file of allStills) {
     const jpeg = await readFile(new URL(file, root))
     const meta = await sharp(jpeg).metadata()
     assert.equal(meta.format, 'jpeg', file)

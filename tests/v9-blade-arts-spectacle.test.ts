@@ -37,7 +37,7 @@ before(async () => {
     configFile: false,
     cacheDir: cache,
     logLevel: 'error',
-    server: { host: '127.0.0.1', port: 0, strictPort: true, hmr: false, watch: null },
+    server: { host: '127.0.0.1', port: 0, strictPort: false, hmr: false, watch: null },
     optimizeDeps: { include: ['three'], entries: [] },
     plugins: [
       {

@@ -30,7 +30,7 @@ before(async () => {
   server = await createServer({
     configFile: false, logLevel: 'error', appType: 'custom', cacheDir: cache,
     define: { __PACKAGED_MODELS__: JSON.stringify(['C01', 'C01-walk', 'C01-run', 'W01']) },
-    server: { host: '127.0.0.1', port: Number(process.env.V8_TEST_PORT || 0), strictPort: true, hmr: false },
+    server: { host: '127.0.0.1', port: Number(process.env.V8_TEST_PORT || 0), strictPort: false, hmr: false },
     optimizeDeps: { noDiscovery: true, include: ['three', 'three/addons/loaders/GLTFLoader.js', 'three/addons/utils/SkeletonUtils.js'] },
     plugins: [{ name: 'character-fixture',
       resolveId(id) { if (id === '/fixture/three.js') return id },
