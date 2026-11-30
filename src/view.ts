@@ -2,6 +2,7 @@ import * as T from 'three'
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js'
 import { AssetRegistry } from './assets'
 import { Figure } from './figures'
+import { strikes } from './beats'
 import { Film } from './film'
 import { Effects } from './effects'
 import { catalog } from './library'
@@ -32,6 +33,99 @@ export const cameraPresets = ids.map((id, i) => ({
   id,
   label: ['古道远眺', '关门弟子', '独腿宗师', '殿门', '出刀', '拔拐', '石桥', '灵宝', '落剑'][i]
 }))
+// Presentation beats keep running through local hitstop. A replay frame can be drawn
+// repeatedly or sought directly, so its simulation timestamp remains authoritative.
+class CombatLens {
+  execution = 0
+  parry = 0
+  flash = 0
+  kick = 0
+  finalCut = false
+  lowHp = 0
+  readonly impact = new T.Vector4(.5, .5, 0, 0)
+  private point = v()
+  private clock = 0
+  private displayTime = 0
+  private executing = false
+  private executionStart = -Infinity
+  private cue?: World['highlight']
+  private cueStart = -Infinity
+  private shockFrame = -Infinity
+  private shockStart = -Infinity
+
+  update(s: World, t: number, delta: number, snap: boolean, reset: boolean) {
+    const display = Number(document.timeline.currentTime) / 1000
+    const replay = snap || t === s.frame / 60
+    const elapsed = delta <= 0 ? 0 : replay ? delta : Math.max(delta, clamp(display - this.displayTime, 0, .1))
+    this.displayTime = display
+    if (reset) {
+      this.clock = t
+      this.executing = false
+      this.finalCut = false
+      this.cue = undefined
+      this.executionStart = this.cueStart = this.shockFrame = this.shockStart = -Infinity
+    } else this.clock += elapsed
+
+    const p = s.player, cue = s.highlight
+    if (p.mode === 'execute' && !this.executing) this.executionStart = this.clock - p.age / 60
+    this.executing = p.mode === 'execute'
+    if (cue && (cue.frame !== this.cue?.frame || cue.kind !== this.cue.kind)) {
+      this.cueStart = this.clock - Math.max(0, s.frame - cue.frame) / 60
+      this.finalCut = this.executing && cue.kind === 'final'
+    }
+    this.cue = cue
+    const age = this.clock - this.executionStart, contact = strikes.judgment.impact / 60
+    const cueAge = this.clock - this.cueStart
+    this.execution = smooth(age / contact) * (1 - smooth((age - contact) / (.32 - contact)))
+    this.parry = cue?.kind === 'parry' ? smooth(cueAge / .032) * (1 - smooth((cueAge - .032) / .088)) : 0
+    const hit = cue?.kind === 'execute' || (this.finalCut && cue?.kind === 'final') ? cueAge
+      : this.executing && p.age >= strikes.judgment.impact ? age - contact : Infinity
+    this.flash = hit >= 0 ? 1 - smooth(hit / .115) : 0
+    this.kick = this.flash > 0 ? .055 * this.flash * Math.cos(hit * 91) : 0
+    const hp = p.maxHp > 0 ? p.hp / p.maxHp : 1
+    const target = clamp((.35 - hp) / .30, 0, 1)
+    this.lowHp = reset || snap || hp >= 1 ? target : T.MathUtils.damp(this.lowHp, target, 9, elapsed)
+  }
+
+  projectImpact(s: World, camera: T.PerspectiveCamera, effects: Effects) {
+    const cue = s.highlight, air = effects.airPulse
+    let frame = -Infinity, energy = 0, fromAir = false
+    if (cue && s.frame >= cue.frame && s.frame - cue.frame <= 11) {
+      frame = cue.frame
+      energy = cue.kind === 'dodge' ? .38 : 1
+      this.point.set(cue.x, groundY(cue.x, cue.z) + 1.05, cue.z)
+    }
+    for (const e of s.effects) {
+      const landing = e.type === 'sword_judgment'
+      const metal = e.type === 'bladeImpact' || e.type === 'clash' || (e.type === 'parry' && e.emphasis)
+      if (!landing && !(air.w > 0 && (metal || e.type === 'bladeWave'))) continue
+      // The judgment spell emits its earth strike on frame 38.
+      const age = e.age - (landing ? 38 : 0), born = s.frame - age
+      if (age < 0 || age > 11 || born < frame) continue
+      const contact = metal ? effects.impactEvidence(e.id) : undefined
+      if (born === frame && !contact) continue
+      const power = landing || e.emphasis ? 1 : e.type === 'bladeWave' ? .18 : .55
+      energy = Math.max(born === frame ? energy : 0, power)
+      frame = born
+      fromAir = !landing && !contact
+      if (contact) this.point.fromArray(contact.point)
+      else this.point.set(e.x, groundY(e.x, e.z) + (landing ? .18 : 1.05), e.z)
+    }
+    this.impact.w = 0
+    if (!energy || frame < this.shockFrame) return
+    if (frame !== this.shockFrame) {
+      this.shockFrame = frame
+      this.shockStart = this.clock - (s.frame - frame) / 60
+    }
+    const u = clamp((this.clock - this.shockStart) / .18, 0, 1)
+    if (u >= 1) return
+    this.point.project(camera)
+    if (this.point.z < -1 || this.point.z > 1) return
+    this.impact.set(fromAir ? air.x : this.point.x * .5 + .5, fromAir ? air.y : this.point.y * .5 + .5,
+      .045 + .49 * (1 - (1 - u) ** 2), energy * (1 - smooth(u)))
+  }
+}
+
 export class View {
   renderer: T.WebGLRenderer
   scene = new T.Scene()
@@ -69,6 +163,8 @@ export class View {
   private highlight = 0
   private speedFov = 0
   private spellFov = 0
+  private executionFov = 0
+  private readonly combatLens = new CombatLens()
   private spellShake = v()
   private readonly boom = v()
   private readonly safeEye = v()
@@ -287,7 +383,8 @@ export class View {
       const charge = smooth(age / 11) * (1 - smooth((age - 11) / 9))
       const flash = smooth((age - 11) / 5) * (1 - smooth((age - 16) / 38))
       this.judgmentLight.position.set(x, groundY(x, z) + 2.2, z)
-      this.judgmentLight.intensity = 5 * charge + 34 * flash * flash
+      const landing = smooth((age - 35) / 3) * (1 - smooth((age - 38) / 12))
+      this.judgmentLight.intensity = 5 * charge + 34 * flash * flash + 19 * landing
       if (combatView) {
         at.x += (x - at.x) * .095 * charge
         at.z += (z - at.z) * .095 * charge
@@ -592,6 +689,10 @@ export class View {
       at.x += (cue.x - at.x) * 0.18 * k
       at.z += (cue.z - at.z) * 0.18 * k
     }
+    const actionView = mode === 'play' || mode === 'execution' || mode === 'combat'
+    const cut = actionView ? this.combatLens.execution : 0
+    const parry = actionView ? this.combatLens.parry : 0
+    at.y += .15 * cut
     const lens = this.spellCamera(s, at, mode === 'play' || mode === 'combat' || mode === 'spell')
     const enteringPlay = mode === 'play' && !!this.lastCamera && this.lastCamera !== mode
     if (enteringPlay) this.handoff = 0
@@ -606,7 +707,7 @@ export class View {
     this.camera.position.sub(this.cameraShake).sub(this.cameraPush).lerp(eye, blend)
     this.cameraPush.set(0, 0, 0)
     this.cameraShake.set(0, 0, 0)
-    if (mode === 'play' || mode === 'execution' || mode === 'combat') {
+    if (actionView) {
       const hit = [...s.effects].reverse().find((e) => !!e.emphasis && e.age < 16)
       if (hit) {
         const k = (1 - hit.age / 16) ** 2 * (hit.emphasis === 'heavy' ? 0.088 : 0.125)
@@ -629,13 +730,19 @@ export class View {
       this.protectBoom(this.at, this.safeEye)
       this.camera.position.lerp(this.safeEye, returning ? smooth(this.handoff / 0.45) : 1)
     }
-    if (this.preset === 'auto' && this.highlight)
-      this.cameraPush.subVectors(this.at, this.camera.position).setLength(.85 * this.highlight)
+    const cue = s.highlight?.kind
+    const genericPush = this.preset === 'auto' && cue !== 'execute' && cue !== 'parry' && !(cue === 'final' && this.combatLens.finalCut)
+      ? .85 * this.highlight : 0
+    const push = Math.max(.55 * cut, .17 * parry, genericPush)
+    if (push > 0) this.cameraPush.subVectors(this.at, this.camera.position).setLength(push)
+    if (actionView) this.cameraShake.y += this.combatLens.kick
     this.camera.position.add(this.cameraPush).add(this.cameraShake)
     const eyePos = this.camera.position
     eyePos.y = Math.max(eyePos.y, cameraFloor(eyePos.x, eyePos.z))
     // Remove the previous optical impulse before following the base lens, even on a repeated replay frame.
-    this.camera.fov = T.MathUtils.lerp(this.camera.fov + this.spellFov, fov, blend) - lens
+    const baseFov = this.camera.fov + this.spellFov + this.executionFov
+    this.executionFov = 3.4 * cut
+    this.camera.fov = T.MathUtils.lerp(baseFov, fov, blend) - lens - this.executionFov
     this.spellFov = lens
     this.camera.updateProjectionMatrix()
     this.camera.lookAt(this.at)
@@ -688,6 +795,8 @@ export class View {
   }
   draw(s: World, t: number, snap = false, highlight = 0) {
     this.highlight = highlight
+    this.combatLens.update(s, t, t - this.lastTime, snap,
+      !this.lastCamera || s.frame < this.renderedFrame || t < this.lastTime)
     // Freeze the displayed skin and weapon before a sidestep pivots the live rig.
     if (s.frame > this.renderedFrame) this.effects.captureTakeoff(s, this.figures.get(s.player.id))
     if (s.frame < this.renderedFrame) this.figures.get(s.player.id)?.animator?.resetHero()
@@ -722,10 +831,15 @@ export class View {
         e.hp > 0 && e.mode !== 'yield' && (e.x - p.x) ** 2 + (e.z - p.z) ** 2 <= 6.5 ** 2),
       s.guardHeld
     )
-    this.lanternKey.intensity = title ? 8.2 + 0.24 * Math.sin(t * 4.6) : ending ? 24 : 0
+    this.lanternKey.intensity = title ? 8.2 + 0.24 * Math.sin(t * 4.6) : ending ? 24 : 11 * this.combatLens.flash
     if (ending)
       this.lanternKey.position.set(s.master.x - 1.8, groundY(s.master.x, s.master.z) + 3.3, s.master.z + 2.15)
     if (title) this.lanternKey.position.set(p.x + 1.35, groundY(p.x, p.z) + 1.93, p.z + 1.25)
+    if (!title && !ending && this.combatLens.flash) {
+      const contact = s.highlight || p
+      this.lanternKey.position.set((contact.x + p.x) * .5, groundY(contact.x, contact.z) + 2.04, (contact.z + p.z) * .5)
+        .lerp(this.camera.position, .20)
+    }
     if (s.phase === 'interlude') this.figures.get(p.id)!.root.visible = false
     ;(this.sky.material as T.ShaderMaterial).uniforms.moonAxis.value.set(
       title ? 0.36 : 0.61,
@@ -809,19 +923,27 @@ export class View {
     this.scenery.update(s, t, this.camera, this.chest, dt)
     this.effects.update(s, t, this.camera, this.figures)
     const flame = s.stage === 3 && s.bossPhase === 2 && !ending
-    const blade = flame ? s.master : p
-    this.terrain.bladeReflection(blade.x + 0.48 * Math.sin(blade.facing), groundY(blade.x, blade.z) + 1.05,
-      blade.z + 0.48 * Math.cos(blade.facing), flame, flame ? 2.3 : p.mode === 'idle' ? 0.15 : 1.1)
+    const fire = s.effects.find(e => e.type === 'meteor_cleave' || e.type === 'ignition')
+    if (fire) {
+      const heat = smooth(fire.age / 8) * (1 - smooth(fire.age / fire.life))
+      this.terrain.bladeReflection(fire.x, groundY(fire.x, fire.z) + .85, fire.z, true, 5.6 * heat)
+    } else {
+      const blade = flame ? s.enemies.find(a => a.kind === 'master') || s.master : p
+      this.terrain.bladeReflection(blade.x + .48 * Math.sin(blade.facing), groundY(blade.x, blade.z) + 1.05,
+        blade.z + .48 * Math.cos(blade.facing), flame, flame ? 2.3 : p.mode === 'idle' ? .15 : 1.1)
+    }
     this.terrain.reflect(this.renderer, this.scene, this.camera, groundY(p.x, p.z), snap)
+    this.combatLens.projectImpact(s, this.camera, this.effects)
     this.film.render(
       this.renderer,
       this.scene,
       this.camera,
       this.scenery.lamps,
       t,
-      this.effects.airPulse,
+      this.combatLens.impact,
       title,
-      highlight
+      highlight,
+      this.combatLens.lowHp
     )
   }
   frameSubjects() {

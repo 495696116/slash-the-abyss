@@ -52,18 +52,20 @@ export class Terrain {
     v.waterVisible = { value: 0 }
     v.bladeLight = { value: new T.Vector4() }
     v.bladeTint = { value: new T.Color() }
-    const m = new T.MeshStandardMaterial({ color: 0xffffff, roughness: 0.79, metalness: 0.06 })
+    const m = new T.MeshPhysicalMaterial({
+      roughness: 0.79, metalness: 0.025, ior: 1.46, anisotropy: 0.56, anisotropyRotation: Math.PI / 2
+    })
     m.onBeforeCompile = (s) => {
       Object.assign(s.uniforms, v)
       s.vertexShader =
-        'attribute vec3 groundMask; varying vec3 worldP, maskV; varying vec4 reflected; uniform mat4 mirrorVP;\n' +
-        s.vertexShader.replace(
+        'attribute vec3 groundMask, roadProfile; varying vec3 worldP, maskV, roadV; varying vec4 reflected; uniform mat4 mirrorVP;\n' +
+        s.vertexShader.replace('#include <uv_vertex>', '#include <uv_vertex>\nvUv=position.xz;').replace(
           '#include <project_vertex>',
           `#include <project_vertex>
-        worldP=(modelMatrix*vec4(transformed,1.)).xyz;maskV=groundMask;reflected=mirrorVP*vec4(worldP,1.);`
+        worldP=(modelMatrix*vec4(transformed,1.)).xyz;maskV=groundMask;roadV=roadProfile;reflected=mirrorVP*vec4(worldP,1.);`
         )
       s.fragmentShader =
-        `varying vec3 worldP,maskV;varying vec4 reflected;
+        `varying vec3 worldP,maskV,roadV;varying vec4 reflected;
         uniform sampler2D floorD,floorN,floorR,trailD,trailN,trailR,rockD,rockN,rockR,erosion,mirrorMap;uniform float hasMaps,waterVisible;
         uniform vec4 bladeLight;uniform vec3 bladeTint;
         ` +
@@ -74,29 +76,38 @@ export class Terrain {
             `#include <color_fragment>
         vec2 guv=worldP.xz;float grain=fb(guv*.65),small=n2(guv*14.);
         float plaza=maskV.x,slope=maskV.y,edge=maskV.z;
+        float road=roadV.y*(1.-smoothstep(.18,.43,slope));
         float remnant=smoothstep(.43,.68,fb(guv*.22+14.)+.09*sin(guv.y*.58))*(1.-edge)*smoothstep(17.,22.,guv.y);
-        plaza=max(plaza,remnant*.82);
+        plaza=max(plaza,max(remnant*.82,road*(.40+.54*smoothstep(.30,.65,grain+.12*roadV.z))));
         vec2 stoneUV=vec2(guv.x*.30,guv.y*.30),trailUV=guv*.38,rockUV=vec2(guv.x*.75+guv.y*.68,worldP.y+.12*guv.y)*.30;
         vec3 slabs=texture2D(floorD,stoneUV).rgb,mud=texture2D(trailD,trailUV).rgb,rock=texture2D(rockD,rockUV).rgb;
         vec2 tile=guv*vec2(.88,1.42);tile.x+=mod(floor(tile.y),2.)*.5;vec2 mortar=min(fract(tile),1.-fract(tile));
         float joint=smoothstep(.003,.034,min(mortar.x,mortar.y));
         vec3 bare=mix(vec3(.068,.092,.118)*(.48+.61*grain+.4*small),mix(vec3(dot(mud,vec3(.22,.65,.13))),mud,.29)*vec3(.74,.88,1.03)+vec3(.012,.021,.034),hasMaps);
-        vec3 paved=mix(vec3(.139,.179,.215)*(.42+.61*joint)*(.68+grain*.6),slabs*vec3(.34,.43,.52),hasMaps);
+        vec3 paved=mix(vec3(.125,.169,.198)*(.42+.61*joint)*(.68+grain*.6),slabs*vec3(.32,.43,.49),hasMaps);
         vec3 stone=mix(vec3(.092,.12,.145)*(.61+grain),rock*.78,hasMaps);
         float crust=texture2D(erosion,guv*.10).r, powder=texture2D(erosion,guv*.67).r;
         float frostN=.46*crust+.31*grain+.20*powder+.03*small;
-        float basin=.46*crust+.38*grain+.16*texture2D(floorR,stoneUV).r;
-        float wet=smoothstep(.36,.76,plaza)*smoothstep(.40,.59,basin)*(1.-smoothstep(.13,.42,slope))*(.82+.18*joint);
-        float snow=smoothstep(.41,.76,frostN+edge*.16+(1.-plaza)*.035-plaza*.115)*(1.-smoothstep(.20,.60,slope))*(1.-wet);
+        float slabR=texture2D(floorR,stoneUV).r;
+        float seam=mix(1.-joint,smoothstep(.54,.77,slabR),hasMaps);
+        float downwind=fract(-tile.x);
+        float lee=mix(smoothstep(.04,.15,downwind)*(1.-smoothstep(.15,.28,downwind)),
+                      smoothstep(.025,.17,texture2D(floorR,stoneUV+vec2(.009,-.006)).r-slabR),hasMaps);
+        float track=abs(abs(roadV.x+.17*sin(guv.y*.47)+.44*(grain-.5))-1.32);
+        float rut=1.-smoothstep(.16,.81,track);
+        float basin=.46*crust+.35*grain+.19*powder;
+        float wet=road*smoothstep(.39,.72,basin+.22*rut+.28*roadV.z+.19*seam);
+        float snow=smoothstep(.43,.76,frostN+edge*.17+lee*.14-road*.075)
+                  *(1.-smoothstep(.17,.48,slope))*(1.-smoothstep(.13,.73,wet));
         vec3 pigment=mix(mix(bare,paved,plaza),stone*vec3(.63,.72,.84),smoothstep(.15,.55,slope));
         diffuseColor.rgb=mix(pigment,vec3(.25,.32,.41)*(.56+.32*grain+.22*texture2D(trailD,trailUV*2.36).r),snow*.64);
-        diffuseColor.rgb=mix(diffuseColor.rgb,diffuseColor.rgb*.58,wet);
+        diffuseColor.rgb*=mix(vec3(1.),vec3(.49,.57,.60),wet);
         if(reflected.w>0.&&wet>.001&&waterVisible>.5){
-          vec2 uv=reflected.xy/reflected.w*.5+.5+vec2(sin(guv.y*12.),cos(guv.x*9.))*.0017;
+          vec2 uv=reflected.xy/reflected.w*.5+.5+(texture2D(floorN,stoneUV).xy-.5)*.010;
           vec3 reflection=texture2D(mirrorMap,clamp(uv,.002,.998)).rgb;
           reflection/=1.+max(reflection.r,max(reflection.g,reflection.b))*.82;
           float grazing=1.-abs(normalize(cameraPosition-worldP).y);
-          diffuseColor.rgb+=reflection*wet*(.18+.34*grazing*grazing);
+          diffuseColor.rgb+=reflection*wet*(.055+.39*pow(grazing,3.));
         }`
           )
           .replace(
@@ -104,22 +115,41 @@ export class Terrain {
             `#include <normal_fragment_maps>
         vec3 nm=mix(texture2D(trailN,trailUV).xyz,texture2D(floorN,stoneUV).xyz,plaza)*2.-1.;
         nm=mix(nm,texture2D(rockN,rockUV).xyz*2.-1.,slope);
-        vec3 tang=normalize(dFdx(vViewPosition)),bt=normalize(cross(normal,tang));normal=normalize(normal+(.36-.26*wet)*(nm.x*tang+nm.y*bt));`
+        normal=normalize(normal+mix(.34,.115,wet)*(nm.x*tbn[0]+nm.y*tbn[1]));`
           )
           .replace(
             '#include <roughnessmap_fragment>',
             `#include <roughnessmap_fragment>
-        float dryR=mix(texture2D(trailR,trailUV).r,texture2D(floorR,stoneUV).r,plaza)*.40+.47;
-        roughnessFactor=mix(mix(dryR,.86,snow),mix(.18,.28,powder),wet);`
+        float dryR=mix(texture2D(trailR,trailUV).r,slabR,plaza)*.40+.47;
+        roughnessFactor=mix(mix(dryR,.86,snow),mix(.18,.26,powder),wet);`
+          )
+          .replace(
+            '#include <lights_physical_fragment>',
+            `#include <lights_physical_fragment>
+        // The shallow water coat follows the stone grain. Every scene light shares this BRDF.
+        material.alphaT=mix(pow2(material.roughness),material.alphaT,wet);
+        material.specularColor=mix(material.specularColor,vec3(.025),wet);
+        material.specularColorBlended=mix(material.specularColor,diffuseColor.rgb,metalnessFactor);`
+          )
+          .replace(
+            '#include <lights_fragment_end>',
+            `#include <lights_fragment_end>
+        // The wet coat already reflects the outdoor scene. Keep the studio fill
+        // used for the characters from printing its white panels on the flagstones.
+        vec3 fill=reflectedLight.indirectSpecular;
+        float fillPeak=max(fill.r,max(fill.g,fill.b));
+        reflectedLight.indirectSpecular*=mix(1.,.42/(1.+4.*fillPeak),wet);`
           )
           .replace(
             '#include <opaque_fragment>',
             `vec3 bladeRay=bladeLight.xyz-worldP;float proximity=dot(bladeRay,bladeRay);
-          vec3 halfway=normalize(normalize(cameraPosition-worldP)+normalize(bladeRay+vec3(.0001)));
-          float steel=pow(max(halfway.y,0.),mix(18.,76.,wet));
-          outgoingLight+=bladeTint*wet*bladeLight.w*(.10+steel*2.4)/(1.+proximity);
+          vec3 halfway=mat3(viewMatrix)*normalize(normalize(cameraPosition-worldP)+normalize(bladeRay+vec3(.0001)));
+          vec2 grainAngle=vec2(dot(halfway,material.anisotropyT),dot(halfway,material.anisotropyB))*vec2(3.8,12.);
+          float steel=exp(-dot(grainAngle,grainAngle))*smoothstep(.4,.85,dot(halfway,normal));
+          outgoingLight+=bladeTint*wet*bladeLight.w*(.065+steel*3.6)/(1.+proximity);
           float peak=max(outgoingLight.r,max(outgoingLight.g,outgoingLight.b));
-          float shoulder=mix(.83,.65,wet);outgoingLight*=shoulder*(1.-exp(-peak/shoulder))/max(.0001,peak);
+          float warm=smoothstep(.06,.46,outgoingLight.r-outgoingLight.b);
+          float shoulder=mix(.83,1.38,wet*warm);outgoingLight*=shoulder*(1.-exp(-peak/shoulder))/max(.0001,peak);
           #include <opaque_fragment>`
           )
     }
@@ -133,7 +163,9 @@ export class Terrain {
   private surface(minZ: number, maxZ: number, nx: number, nz: number, bridge: boolean) {
     const verts: number[] = [],
       mask: number[] = [],
+      profile: number[] = [],
       ix: number[] = []
+    const lanterns = placements.filter(p => p.id === 'P01')
     for (let j = 0; j <= nz; j++) {
       const z = minZ + ((maxZ - minZ) * j) / nz
       for (let i = 0; i <= nx; i++) {
@@ -151,6 +183,10 @@ export class Terrain {
                 0.6
             )
         const side = Math.abs(x - centerX(z)) / roadWidth(z)
+        let lampDistanceSq = Infinity
+        for (const lamp of lanterns)
+          lampDistanceSq = Math.min(lampDistanceSq, (x - lamp.x) ** 2 + (z - lamp.z) ** 2)
+        profile.push(x - centerX(z), 1 - smooth(.89, 1.09, side), Math.exp(-lampDistanceSq / 11))
         verts.push(x, y, z)
         mask.push(
           bridge ? 1 : smooth(-18, -26, z) * (1 - smooth(0.9, 1.19, side)),
@@ -167,6 +203,7 @@ export class Terrain {
     const geo = new T.BufferGeometry()
     geo.setAttribute('position', new T.Float32BufferAttribute(verts, 3))
     geo.setAttribute('groundMask', new T.Float32BufferAttribute(mask, 3))
+    geo.setAttribute('roadProfile', new T.Float32BufferAttribute(profile, 3))
     geo.setIndex(ix)
     geo.computeVertexNormals()
     const mesh = new T.Mesh(geo, this.ground)
