@@ -94,6 +94,35 @@ float q=(rings+teeth+star+stem+prism+arm+shock*.7)*smoothstep(0.,.09,age)*(1.-sm
 gl_FragColor=vec4(mix(tint,vec3(1.92,1.60,.96),clamp(q-.38,0.,1.)),clamp(q,0.,1.));`
 const beamFrag = `float az=.40+.6*pow(abs(sin(u.x*12.566+clock*.26)),4.);
 float face=abs(dot(normalize(viewN),normalize(viewRay)));float f=pow(1.-u.y,1.58)*az*pow(smoothstep(0.,.96,face),1.8);gl_FragColor=vec4(tint*(.8+f*.84),f*(1.-age)*.55);`
+const lootColumn = `
+  float face=max(0.,dot(normalize(viewN),normalize(viewRay)));
+  float grain=texture2D(noiseMap,fract(vec2(u.x*2.+u.y*.32,u.y*.94-clock*.24))).r;
+  float silk=pow(.5+.5*cos(u.x*37.7+grain*3.4-u.y*7.+clock*2.),3.);
+  float veil=pow(face,1.7)*pow(1.-u.y,.78)*smoothstep(.01,.13,u.y);
+  gl_FragColor=vec4(tint*(.67+.37*grain+.48*silk),age*veil);`
+const lootCircles = `
+  vec2 p=(u-.5)*2.;float r=length(p),a=atan(p.y,p.x);
+  float pulse=fract(clock*.67),breathe=.77+.20*cos(clock*3.2);
+  float inner=exp(-abs(r-.39)*88.)*breathe;
+  float outer=exp(-abs(r-.65)*100.)*(.53+.24*cos(4.*a-clock));
+  float ripple=exp(-abs(r-.45-.49*pulse)*65.)*(1.-pulse);
+  float pool=exp(-r*r*5.)*.22;
+  gl_FragColor=vec4(tint,age*(inner*.91+outer+ripple*.59+pool));`
+const lootStar = `
+  vec2 p=(u-.5)*2.;float r=length(p);
+  float rays=exp(-abs(p.x)*61.-abs(p.y)*3.4)+exp(-abs(p.y)*72.-abs(p.x)*4.2);
+  float core=exp(-r*23.),glow=exp(-r*r*9.);
+  gl_FragColor=vec4(mix(tint,vec3(2.1,1.9,1.45),core),age*min(1.,core+rays*.70+glow*.19)*(1.-smoothstep(.66,1.,r)));`
+const lootWake = `
+  float edge=abs(u.x-.5)*2., silk=exp(-edge*edge*2.8);
+  float spine=exp(-abs(u.x-.49-.06*sin(u.y*8.))*25.);
+  gl_FragColor=vec4(mix(tint,vec3(2.2,1.83,1.12),spine*.84),
+    pow(u.y,.80)*(1.-smoothstep(.50,1.,edge))*(.70*silk+.30*spine));`
+function alignToStone(mark: T.Object3D, x: number, z: number) {
+  const normal = new T.Vector3(groundY(x - .25, z) - groundY(x + .25, z), .5,
+    groundY(x, z - .25) - groundY(x, z + .25)).normalize()
+  mark.quaternion.setFromUnitVectors(new T.Vector3(0, 0, 1), normal)
+}
 function beam(radius: number, h: number, mat: T.Material) {
   const mesh = new T.Mesh(new T.CylinderGeometry(radius * 0.65, radius, h, 14, 1, true), mat)
   mesh.position.y = h * 0.5
@@ -132,20 +161,29 @@ interface Visual {
   seeds?: number[]
   trail?: T.Mesh<T.BufferGeometry, T.ShaderMaterial>
 }
+interface DropVisual extends Visual {
+  item: T.Group
+  modelScale: number
+  beacon: T.Group
+  glint: T.Mesh<T.PlaneGeometry, T.ShaderMaterial>
+}
 export class Effects {
   root = new T.Group()
   readonly arts = new BladeArts(swordGeo, arcGeo)
   private footfalls = new Footfalls()
   private used = new Set<number>()
   private active = new Map<number, Visual>()
-  private drops = new Map<number, Visual>()
+  private drops = new Map<number, DropVisual>()
   private warnings = new Map<string, ReturnType<Effects['warning']>>()
   readonly airPulse = new T.Vector4(0, 0, 0, 0)
   private projected = new T.Vector3()
   private projectiles = new Map<number, T.Group>()
   private models: Map<string, T.Object3D> = new Map()
   private object = new T.Object3D()
-  private bag = new T.Vector2(-0.86, -0.76)
+  private readonly flightCurve = new T.QuadraticBezierCurve3()
+  private readonly ribbonPoint = new T.Vector3()
+  private readonly ribbonSide = new T.Vector3()
+  private readonly ribbonEye = new T.Vector3()
   private puffGeo = new T.BufferGeometry()
   constructor() {
     this.root.add(this.arts.root, this.footfalls.root)
@@ -225,7 +263,25 @@ export class Effects {
       v.mats.push(m)
       return m
     }
-    if (e.type === 'executionSeal') {
+    if (e.type === 'lootLanded') {
+      const ring = plane(e.hue === 43 ? 3.05 : 1.86, mat(`
+        vec2 p=(u-.5)*2.;float r=length(p),a=atan(p.y,p.x);
+        float radius=.07+.85*(1.-pow(1.-age,2.4));
+        float ring=exp(-abs(r-radius)*64.)+.41*exp(-abs(r-radius*.81)*85.);
+        float flecks=pow(.5+.5*cos(12.*a),16.)*exp(-abs(r-radius*1.07)*29.);
+        gl_FragColor=vec4(tint*1.6,(ring+.68*flecks)*(1.-age));`))
+      alignToStone(ring, e.x, e.z)
+      g.add(ring)
+    } else if (e.type === 'pickup') {
+      const halo = new T.Mesh(new T.PlaneGeometry(1.55, 1.55), mat(`
+        vec2 p=(u-.5)*2.;float r=length(p),a=atan(p.y,p.x);
+        float rim=exp(-abs(r-.08-.75*age)*49.);
+        float motes=pow(.5+.5*cos(7.*a),17.)*exp(-abs(r-.13-.86*age)*29.);
+        gl_FragColor=vec4(mix(tint*1.5,vec3(1.92,1.73,1.23),exp(-r*13.)),
+          (rim+.65*motes+.46*exp(-r*7.))*(1.-age));`))
+      halo.renderOrder = 6
+      g.add(halo)
+    } else if (e.type === 'executionSeal') {
       g.add(plane(e.size * 2, mat(glyph)))
     } else if (e.type === 'bladeImpact' || e.type === 'clash' || (e.type === 'parry' && e.emphasis)) {
       const burst = metalBurst(e)
@@ -435,41 +491,110 @@ export class Effects {
     this.root.add(g)
     return v
   }
-  private makeDrop(d: World['drops'][number]): Visual {
-    const v: Visual = { root: new T.Group(), mats: [] },
-      color = palette(d.item === 'L01' ? 155 : 39),
-      src = this.models.get(d.item)
-    const obj =
-      src?.clone(true) || new T.Mesh(new T.OctahedronGeometry(0.2), new T.MeshStandardMaterial({ color }))
-    obj.traverse((n) => {
-      if (n instanceof T.Mesh) n.userData.sharedGeometry = true
-    })
+  private makeDrop(d: World['drops'][number]): DropVisual {
+    const rare = d.item === 'L02'
+    const root = new T.Group(), item = new T.Group(), beacon = new T.Group()
+    root.name = d.item + '-loot-' + d.id
+    beacon.name = 'loot-beacon'
+    const mats: T.ShaderMaterial[] = []
+    const material = (hex: number, fragment: string, strength = 1) => {
+      const m = shader(new T.Color(hex).multiplyScalar(strength), fragment)
+      mats.push(m)
+      return m
+    }
+    const color = rare ? 0xffa946 : 0x64edba
+    const src = this.models.get(d.item)
+    const obj = src?.clone(true) ?? new T.Mesh(new T.OctahedronGeometry(.2),
+      material(color, 'gl_FragColor=vec4(tint*(.4+abs(normalize(viewN).y)),1.);'))
+    if (src) obj.traverse(n => { if (n instanceof T.Mesh) n.userData.sharedGeometry = true })
     const b = new T.Box3().setFromObject(obj),
       k = (d.item === 'L01' ? 0.55 : 0.6) / Math.max(0.001, b.getSize(new T.Vector3()).y),
       center = b.getCenter(new T.Vector3())
-    const item = new T.Group()
     obj.position.sub(center)
     item.add(obj)
     item.scale.setScalar(k)
-    v.root.add(item)
-    for (const [w, h] of [
-      [0.055, 3.7],
-      [0.16, 3.15],
-      [0.37, 2.85]
-    ]) {
-      const m = shader(color, beamFrag.replace('f*(1.-age)*.55', 'f*(1.-age)*.32*smoothstep(.025,.23,u.y)'))
-      v.mats.push(m)
-      v.root.add(beam(w, h, m))
+    const layers = rare
+      ? [[.054, 5.1, 0xffe7aa, 2.35], [.22, 4.45, 0xff9b3b, 1.22], [.56, 3.75, 0xff7434, .36]]
+      : [[.043, 2.9, 0xb9ffdf, 1.55], [.15, 2.48, 0x4fd8a4, .96], [.37, 2.1, 0x49cda4, .36]]
+    for (const [radius, height, hex, strength] of layers) {
+      const m = material(hex, lootColumn, strength)
+      m.side = T.FrontSide
+      beacon.add(beam(radius, height, m))
     }
-    const m = shader(
-      color,
-      `vec2 p=(u-.5)*vec2(2.2,2.9);float n=texture2D(noiseMap,u*2.1+vec2(clock*.04,0.)).r;
-        float pool=exp(-dot(p,p)*5.6)*smoothstep(.16,.75,n);gl_FragColor=vec4(tint*.84,pool*.35);`
-    )
-    v.mats.push(m)
-    v.root.add(plane(1.8, m))
-    this.root.add(v.root)
-    return v
+    const circles = plane(rare ? 2.36 : 1.78, material(color, lootCircles, 1.2))
+    alignToStone(circles, d.x + d.dx, d.z + d.dz)
+    beacon.add(circles)
+    const glint = new T.Mesh(new T.PlaneGeometry(1, 1), material(color, lootStar, 1.35))
+    glint.renderOrder = 6
+    root.add(item, beacon, glint)
+    this.root.add(root)
+    return { root, item, modelScale: k, beacon, glint, mats }
+  }
+  private updateDrop(v: DropVisual, d: World['drops'][number], player: World['player'], cam: T.Camera) {
+    const rare = d.item === 'L02', toss = Math.min(1, d.age / 37)
+    const x = d.x + d.dx * toss, z = d.z + d.dz * toss, y = groundY(x, z) + .085
+    const resting = Math.max(0, d.age - 37) / 60, clock = resting + d.id * .13
+    const bob = .036 * Math.sin(clock * 2.7) * Math.min(1, resting * 7)
+    const lift = 4 * toss * (1 - toss) * (rare ? 2.12 : 1.76)
+    v.root.position.set(x, y, z)
+    v.item.position.set(0, .34 + lift + bob, 0)
+    v.item.rotation.set(toss * TAU, d.id + toss * 4.3 + resting * .82, .48 * Math.sin(toss * Math.PI))
+    v.item.scale.setScalar(v.modelScale)
+    v.beacon.visible = toss === 1 && d.flight < 0
+    v.glint.quaternion.copy(cam.quaternion)
+    const reveal = .23 + .77 * T.MathUtils.smoothstep(resting, 0, .14)
+    for (const mat of v.mats) {
+      mat.uniforms.clock.value = clock
+      mat.uniforms.age.value = reveal
+    }
+    const pulse = (clock * .71) % 1
+    v.glint.visible = v.beacon.visible || d.flight >= 0
+    v.glint.position.set(0, rare ? .78 + 2.12 * pulse : .63 + bob, 0)
+    v.glint.scale.setScalar(rare ? .94 : .42)
+    v.glint.material.uniforms.age.value = reveal * (.18 + .80 * Math.sin(Math.PI * pulse) ** 6)
+    if (v.trail) v.trail.visible = d.flight >= 0
+    if (d.flight < 0) return
+
+    const curve = this.flightCurve, k = Math.min(1, d.flight / 32)
+    const progress = k * (.55 + .45 * k)
+    curve.v0.set(x, y + .34, z)
+    curve.v2.set(player.x, groundY(player.x, player.z) + player.y + 1.13, player.z)
+    curve.v1.lerpVectors(curve.v0, curve.v2, .43)
+    // A sideways bow keeps the ribbon readable even when the hero runs straight toward the drop.
+    const dx = player.x - x, dz = player.z - z, distance = Math.hypot(dx, dz)
+    const bend = (rare ? .57 : -.47) / Math.max(.5, distance)
+    curve.v1.x += dz * bend
+    curve.v1.z -= dx * bend
+    curve.v1.y += 1.64 + .22 * Math.min(3, distance)
+    curve.getPoint(progress, v.root.position)
+    v.item.position.set(0, 0, 0)
+    v.item.scale.setScalar(v.modelScale * (1 - T.MathUtils.smoothstep(k, .01, .62)))
+    v.glint.position.set(0, 0, 0)
+    v.glint.scale.setScalar((rare ? .85 : .68) * (.68 + .32 * Math.sin(Math.PI * k)))
+    v.glint.material.uniforms.age.value = .94
+    if (!v.trail) {
+      const geo = new T.PlaneGeometry(1, 1, 1, 20)
+      const positions = geo.getAttribute('position') as T.BufferAttribute
+      positions.setUsage(T.DynamicDrawUsage)
+      const m = shader(new T.Color(rare ? 0xffa44f : 0x5be6b4).multiplyScalar(1.55), lootWake)
+      v.trail = new T.Mesh(geo, m)
+      v.trail.name = d.item + '-ribbon-' + d.id
+      v.trail.frustumCulled = false
+      v.trail.renderOrder = 5
+      this.root.add(v.trail)
+    }
+    const buffer = v.trail.geometry.getAttribute('position')
+    for (let n = 0; n <= 20; n++) {
+      const tail = n / 20, f = Math.max(0, progress - tail * .52)
+      const center = curve.getPoint(f, this.ribbonPoint)
+      const side = this.ribbonSide.lerpVectors(curve.v1, curve.v2, f)
+      side.sub(this.ribbonEye.lerpVectors(curve.v0, curve.v1, f))
+      side.cross(this.ribbonEye.subVectors(cam.position, center)).normalize()
+        .multiplyScalar((rare ? .13 : .105) * (1 - tail * .94))
+      buffer.setXYZ(n * 2, center.x - side.x, center.y - side.y, center.z - side.z)
+      buffer.setXYZ(n * 2 + 1, center.x + side.x, center.y + side.y, center.z + side.z)
+    }
+    buffer.needsUpdate = true
   }
   private warning() {
     const arc = plane(
@@ -531,6 +656,12 @@ export class Effects {
       }
       used.add(e.id)
       const age = e.age / e.life
+      if (e.type === 'pickup') {
+        v.root.position.set(s.player.x, groundY(s.player.x, s.player.z) + s.player.y + 1.13, s.player.z)
+        // Place the flash on the near surface of the armor so the torso does not swallow its first ring.
+        v.root.position.addScaledVector(this.projected.subVectors(cam.position, v.root.position).normalize(), .24)
+        v.root.quaternion.copy(cam.quaternion)
+      }
       for (const m of v.mats) {
         m.uniforms.age.value = m.userData.seconds ? Math.min(1, e.age / 60 / m.userData.seconds) : age
         m.uniforms.clock.value = t
@@ -591,67 +722,14 @@ export class Effects {
         this.release(v)
         this.active.delete(id)
       }
-    const anchor = new T.Vector3(this.bag.x, this.bag.y, -0.4).unproject(cam)
-    const validDrops = new Set(s.drops.map((d) => d.id))
+    const validDrops = new Set(s.drops.map(d => d.id))
     for (const d of s.drops) {
       let v = this.drops.get(d.id)
       if (!v) {
         v = this.makeDrop(d)
         this.drops.set(d.id, v)
       }
-      const p = Math.min(1, d.age / 36),
-        x = d.x + d.dx * p,
-        z = d.z + d.dz * p,
-        y = groundY(x, z)
-      v.root.position.set(x, y + 0.07, z)
-      const item = v.root.children[0]
-      item.position.set(0, 0.36 + Math.sin(p * Math.PI) * 1.46 + (p === 1 ? 0.07 * Math.sin(t * 2.6) : 0), 0)
-      item.rotation.y = t * 2.15
-      for (const m of v.mats) {
-        m.uniforms.age.value = 0
-        m.uniforms.clock.value = t
-      }
-      for (const beam of v.root.children.slice(1)) beam.visible = p >= 1 && d.flight < 0
-      if (d.flight >= 0) {
-        const k = d.flight / 32,
-          origin = new T.Vector3(x, y + 0.31, z),
-          end = anchor,
-          mid = origin
-            .clone()
-            .lerp(end, 0.48)
-            .add(new T.Vector3(-0.7, 2.4, 0))
-        const curve = new T.QuadraticBezierCurve3(origin, mid, end),
-          pos = curve.getPoint(k)
-        if (!v.trail) {
-          const geo = new T.PlaneGeometry(1, 1, 1, 12)
-          const material = shader(
-            palette(d.item === 'L01' ? 152 : 39),
-            'float a=sin(u.x*3.14159)*u.y;gl_FragColor=vec4(tint*1.9,a*.88);'
-          )
-          v.trail = new T.Mesh(geo, material)
-          v.trail.frustumCulled = false
-          this.root.add(v.trail)
-        }
-        const buffer = v.trail.geometry.getAttribute('position')
-        for (let n = 0; n <= 12; n++) {
-          const u = 1 - n / 12,
-            f = Math.max(0, k - (1 - u) * 0.28),
-            center = curve.getPoint(f)
-          const side = curve
-            .getTangent(f)
-            .cross(cam.position.clone().sub(center))
-            .normalize()
-            .multiplyScalar(0.068 * u * (1 - k * 0.82))
-          for (let j = 0; j < 2; j++) {
-            const a = center.clone().addScaledVector(side, j === 0 ? -1 : 1)
-            buffer.setXYZ(n * 2 + j, a.x, a.y, a.z)
-          }
-        }
-        buffer.needsUpdate = true
-        v.root.position.copy(pos)
-        item.position.y = 0
-        v.root.scale.setScalar(Math.max(0.02, 1 - k * 0.98))
-      }
+      this.updateDrop(v, d, s.player, cam)
     }
     for (const [id, v] of this.drops)
       if (!validDrops.has(id)) {
@@ -705,11 +783,5 @@ export class Effects {
         o.removeFromParent()
         this.projectiles.delete(id)
       }
-  }
-  bagAnchor(element: Element | null) {
-    if (!element) return
-    const b = element.getBoundingClientRect()
-    if (b.width)
-      this.bag.set(((b.x + b.width / 2) / innerWidth) * 2 - 1, 1 - ((b.y + b.height / 2) / innerHeight) * 2)
   }
 }

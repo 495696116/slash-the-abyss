@@ -8,11 +8,62 @@ type Loop = { element: HTMLAudioElement; gain: GainNode; pauseTimer?: number }
 const effectsGain = 0.86
 const musicGain = effectsGain / 3
 const impactLevel = 0.69
+// Each partial has its own decay so the struck metal loses its bright edge before the body stops ringing.
+function partial(ctx: BaseAudioContext, out: AudioNode, when: number, hz: number, level: number,
+  duration: number, endHz = hz, attack = .005) {
+  const tone = ctx.createOscillator(), gain = ctx.createGain()
+  tone.frequency.setValueAtTime(hz, when)
+  if (hz !== endHz) tone.frequency.exponentialRampToValueAtTime(endHz, when + duration * .82)
+  gain.gain.setValueAtTime(0, when)
+  gain.gain.linearRampToValueAtTime(level, when + attack)
+  gain.gain.exponentialRampToValueAtTime(.0001, when + duration)
+  tone.connect(gain).connect(out)
+  tone.onended = () => { tone.disconnect(); gain.disconnect() }
+  tone.start(when)
+  tone.stop(when + duration)
+}
+function lootChime(ctx: BaseAudioContext, bus: AudioNode, rare: boolean, pickup: boolean) {
+  const now = ctx.currentTime, base = rare ? 932 : 659
+  const decay = (rare ? 1.17 : .67) * (pickup ? .58 : 1)
+  const strike = pickup ? now + .068 : now
+  if (pickup) partial(ctx, bus, now, base * .84, .095, .19)
+  const pitch = base * (pickup ? 1.26 : 1)
+  partial(ctx, bus, strike, pitch, .13, decay)
+  partial(ctx, bus, strike, pitch * 1.008, .032, decay * .89)
+  partial(ctx, bus, strike, pitch * 2.61, .055, decay * .56)
+  partial(ctx, bus, strike, pitch * 4.09, .022, decay * .30)
+}
+function judgmentSound(ctx: BaseAudioContext, bus: AudioNode, noise: AudioBuffer, age: number) {
+  const now = ctx.currentTime
+  const beat = (delay: number) => now + Math.max(0, delay - age / 60)
+  partial(ctx, bus, now, 84, .16, .36, 61, .051)
+  partial(ctx, bus, now, 129, .065, .29, 108, .035)
+  for (let i = 0; i < 3; i++) {
+    const at = beat(.14 + i * .058)
+    const gust = ctx.createBufferSource(), band = ctx.createBiquadFilter(), gain = ctx.createGain()
+    gust.buffer = noise
+    band.type = 'bandpass'
+    band.Q.value = .95
+    band.frequency.setValueAtTime(870 + i * 170, at)
+    band.frequency.exponentialRampToValueAtTime(2580 - i * 170, at + .061)
+    band.frequency.exponentialRampToValueAtTime(440, at + .19)
+    gain.gain.setValueAtTime(0, at)
+    gain.gain.linearRampToValueAtTime(.22 - i * .025, at + .055)
+    gain.gain.exponentialRampToValueAtTime(.0001, at + .20)
+    gust.connect(band).connect(gain).connect(bus)
+    gust.onended = () => { gust.disconnect(); band.disconnect(); gain.disconnect() }
+    gust.start(at, i * .013, .205)
+  }
+  const landing = beat(.38)
+  partial(ctx, bus, landing, 103, .22, .57, 42)
+  partial(ctx, bus, landing, 296, .12, .78, 247)
+  partial(ctx, bus, landing + .009, 761, .065, .68)
+  partial(ctx, bus, landing + .015, 1785, .033, .35)
+}
 const groups: Record<string, RegExp> = {
   swing: /swing|whoosh|slash|swish/,
   hit: /hit|impact|strike/,
   parry: /parry|clang|clash|block/,
-  drop: /loot|jade|chime|bell|drop/,
   wind: /wind|snow|ambient|blizzard/,
   step: /step|foot/,
   magic: /magic|soul|burst|spell|thunder|slam/,
@@ -31,6 +82,7 @@ export class AudioDirector {
   private voice: GainNode | null = null
   private samples = new Map<string, Promise<AudioBuffer>>()
   private thunder: AudioBuffer | null = null
+  private swordWind: AudioBuffer | null = null
   private bank: Record<string, string[]> = {}
   private tracks: Record<string, string> = {}
   private loops = new Map<string, Loop>()
@@ -147,11 +199,15 @@ export class AudioDirector {
       this.music.gain.value = musicGain
       this.voice.gain.value = 1
       this.thunder = this.ctx.createBuffer(1, Math.floor(this.ctx.sampleRate * .94), this.ctx.sampleRate)
+      this.swordWind = this.ctx.createBuffer(1, Math.ceil(this.ctx.sampleRate * .25), this.ctx.sampleRate)
+      const wind = this.swordWind.getChannelData(0)
       const noise = this.thunder.getChannelData(0)
       let low = 0
       for (let i = 0; i < noise.length; i++) {
         const t = i / this.ctx.sampleRate
-        low += (Math.random() * 2 - 1 - low) * .027
+        const white = Math.random() * 2 - 1
+        if (i < wind.length) wind[i] = white
+        low += (white - low) * .027
         const roll = Math.exp(-t * 5.9) + .38 * Math.exp(-Math.abs(t - .23) * 14)
         noise[i] = roll * (low * 2.3 + .21 * Math.sin(t * 297 - t * t * 81)) * Math.min(1, t * 100)
       }
@@ -260,6 +316,17 @@ export class AudioDirector {
     }
   }
   private event(e: Effect) {
+    if ((e.type === 'lootLanded' || e.type === 'pickup') && this.ctx && this.effects) {
+      lootChime(this.ctx, this.effects, e.hue === 43, e.type === 'pickup')
+      this.heard.sfx.add(e.type)
+      return
+    }
+    if (e.type === 'sword_judgment' && this.ctx && this.effects && this.swordWind) {
+      judgmentSound(this.ctx, this.effects, this.swordWind, e.age)
+      this.heard.sfx.add('sword_judgment')
+      return
+    }
+    if (e.type === 'earthStrike' && e.source === 'sword_judgment') return
     if (e.type === 'parry' && e.emphasis === 'parry' && this.ctx && this.effects) {
       const ctx = this.ctx, now = ctx.currentTime
       // Short, inharmonic bronze partials above the sampled metal attack.
@@ -328,13 +395,10 @@ export class AudioDirector {
           shield: 'parry',
           clash: 'parry',
           execute: 'parry',
-          lootLanded: 'drop',
-          pickup: 'drop',
           drink: 'drink',
           footprint: 'step',
           ignition: 'magic',
           earthStrike: 'magic',
-          sword_judgment: 'magic',
           thrust: 'swing',
           wound: 'hit'
         } as Record<string, string>
@@ -426,7 +490,8 @@ export class AudioDirector {
   update(s: World, playEffects = true, sceneWillNarrate = false) {
     if (!this.ctx || !this.inputReady || this.cinemaOn) return
     if (s.serial < this.lastFx) this.lastFx = -1
-    if (playEffects) for (const e of s.effects) if (e.id > this.lastFx && e.age < 5) this.event(e)
+    // One display frame can span six simulation ticks on a busy GPU.
+    if (playEffects) for (const e of s.effects) if (e.id > this.lastFx && e.age <= 6) this.event(e)
     this.lastFx = s.serial
     const tells = s.enemies.filter((a) => perilous(a) && a.age >= a.duration * 0.37)
     for (const a of tells) if (!this.warned.has(a.id) && playEffects) void this.sample('peril', 0.55)
