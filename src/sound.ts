@@ -493,9 +493,6 @@ export class AudioDirector {
         noise[i] = roll * (low * 2.3 + .21 * Math.sin(t * 297 - t * t * 81)) * Math.min(1, t * 100)
       }
       void this.loadTask.then(() => {
-        for (const [id, url] of Object.entries(this.tracks)) {
-          if (url && !this.loops.has(id)) this.ensureLoop(id, url)
-        }
         for (const url of new Set(
           Object.entries(this.bank)
             .filter(([k]) => k !== 'wind')
@@ -595,7 +592,7 @@ export class AudioDirector {
     if (!l) {
       const element = new Audio()
       element.loop = true
-      element.preload = 'auto'
+      element.preload = 'metadata'
       const gain = this.ctx!.createGain()
       gain.gain.value = 0
       this.ctx!.createMediaElementSource(element).connect(gain).connect(this.music!)
@@ -605,6 +602,7 @@ export class AudioDirector {
     if (url && l.element.getAttribute('src') !== url) {
       l.element.oncanplaythrough = null
       l.element.onloadedmetadata = null
+      l.element.ondurationchange = null
       l.element.src = url
     }
     return l
@@ -636,29 +634,17 @@ export class AudioDirector {
         }).catch(() => {})
       } else fadeIn()
     }
-    // Wait until initial Range download finishes (canplaythrough) before seeking to 28%,
-    // avoiding mid-transfer Range aborts (net::ERR_ABORTED) and missing-duration 0.0s starts.
-    if (srcChanged || element.readyState < 4) {
+    if (srcChanged || element.readyState < 1 || !Number.isFinite(element.duration) || !element.duration) {
       let started = false
       const ready = () => {
-        if (started) return
-        if (!Number.isFinite(element.duration) || !element.duration) return
+        if (started || !Number.isFinite(element.duration) || !element.duration) return
         started = true
-        element.oncanplaythrough = null
         element.onloadedmetadata = null
+        element.ondurationchange = null
         startPlayback()
       }
-      if (element.readyState >= 4 && Number.isFinite(element.duration) && element.duration > 0) {
-        ready()
-      } else {
-        element.oncanplaythrough = ready
-        window.setTimeout(() => {
-          if (!started) {
-            if (element.readyState >= 1) ready()
-            else element.onloadedmetadata = ready
-          }
-        }, 1200)
-      }
+      if (element.readyState >= 1 && Number.isFinite(element.duration) && element.duration > 0) ready()
+      else element.onloadedmetadata = element.ondurationchange = ready
       return
     }
     startPlayback()

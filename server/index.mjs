@@ -100,6 +100,8 @@ const server = http.createServer(async (req, res) => {
           }
           start = r[1] ? Number(r[1]) : Math.max(0, s.size - Number(r[2]))
           end = r[1] && r[2] ? Math.min(end, Number(r[2])) : end
+          if (url.startsWith('/assets/audio/music/') && start === 0 && !r[2] && s.size > 262144)
+            end = Math.min(end, 65535)
           if (start > end) {
             res.writeHead(416, { 'Content-Range': 'bytes */' + s.size })
             return res.end()

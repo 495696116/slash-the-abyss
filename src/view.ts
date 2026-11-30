@@ -625,8 +625,9 @@ export class View {
     } else if (mode === 'farewell' || mode === 'gate') {
       const settled = s.phase === 'victory', travel = settled ? 1 : smooth((s.sceneTick - 82) / 294)
       const scroll = portrait ? 0 : settled ? 1 : smooth((s.sceneTick - 453) / 121)
-      eye.set(gateX + 6.3 + .6 * travel + .85 * scroll, 0, gateZ + 42.5 - 1.2 * travel)
-      eye.y = groundY(eye.x, eye.z) + 2.05 + .35 * travel
+      const summitY = groundY(gateX, gateZ)
+      eye.set(gateX + 5.15 + .58 * travel + .72 * scroll, 0, gateZ + 35.6 - 1.2 * travel)
+      eye.y = Math.max(groundY(eye.x, eye.z), summitY) + 2.45 + .35 * travel
       const axis = v(gateX - eye.x, 0, gateZ - eye.z), distance = axis.length()
       axis.normalize()
       // Fit the nearest possible eave and the nearest soles inside the *visible*
@@ -637,7 +638,7 @@ export class View {
         Math.atan2(groundY(x, z) - .10 - eye.y, (x - eye.x) * axis.x + (z - eye.z) * axis.z - .42)))
       const pitch = (high + low) * .5
       at.set(gateX, eye.y + distance * Math.tan(pitch), gateZ)
-      const safeHeight = Math.min(.73, .905 * this.camera.aspect / 2.35)
+      const safeHeight = Math.min(.745, .92 * this.camera.aspect / 2.35)
       fov = 2 * T.MathUtils.radToDeg(Math.atan(Math.tan((high - low) * .5) / safeHeight))
       horizontalShift = portrait ? 0 : -.08 + .42 * scroll
     } else if (mode === 'draw' || mode === 'master' || mode === 'duel') {
