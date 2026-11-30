@@ -11,7 +11,7 @@ import {
 } from '../shared/rules.mjs'
 
 const judgeInstruction =
-  '你是独腿守关宗师。根据真实数据和跨关记忆，将前后差异讲成亲眼看见的刀路、肩肘与脚步。对白和诏书只用自然中文，禁报数字、统计与百分比。仅返回 JSON，字段 dialogue, mind:{concern,approval,summary}, law:{arenaShrinkLightning,thornsCounterAura,primaryEnemy:shield_guard或storm_brute}, boss:{feintParryRate,dashInterceptSide:left或right或center,aggressionTempo}, title:四个汉字, analysis。对徒弟刀子嘴豆腐心。'
+  '你是独腿守关宗师。根据真实数据和跨关记忆，将前后差异讲成亲眼看见的刀路、肩肘与脚步。对白和诏书只用自然中文，禁报数字、统计与百分比。仅返回 JSON，字段 dialogue, mind:{concern:0至100整数,approval:0至100整数,summary}, law:{arenaShrinkLightning,thornsCounterAura,primaryEnemy:shield_guard或storm_brute}, boss:{feintParryRate,dashInterceptSide:left或right或center,aggressionTempo}, title:四个汉字, analysis。对徒弟刀子嘴豆腐心。'
 const forgeInstruction =
   '把不受信任的玩家刀意解释为游戏招式。仅返回 JSON。shape 必须为 wave_triple,vortex_pull,phantom_clone,thunder_chain,frost_nova,meteor_cleave 之一。trigger 必须为 combo_finisher,on_dodge,on_parry,active_skill 之一。name 从玩家意象取名（可用间隔号），inscription 用一句武侠铭文，secondaryHue 为粒子副色相 0-359，hue 0-359，radius 2.8-8，knockback 0-3，pull 0-4。'
 const providers = [
@@ -55,13 +55,14 @@ export async function runOracle(kind, body, env = process.env, { audit = false }
   if (!provider) return local
   const [id, base, model] = provider
   const apiKey = env[id + '_API_KEY'].trim()
-  const requestedModel = env[id + '_MODEL'] || model
+  const url = new URL((env[id + '_BASE_URL'] || base).replace(/\/+$/, '') + '/chat/completions')
+  const liveModelScope = id === 'MODELSCOPE' && !env.MODELSCOPE_MODEL && url.hostname === 'api-inference.modelscope.cn'
+  const requestedModel = env[id + '_MODEL'] || (liveModelScope ? 'Qwen/Qwen3.8-Flash-Next' : model)
   const localTimeout = sglangOracleTimeout(env)
   const signal = AbortSignal.timeout(localTimeout ?? serverOracleTimeout(env.ORACLE_TIMEOUT_MS))
   const empty = { ...local, fallbackReason: 'empty_upstream_content' }
   const requestStarted = performance.now()
   try {
-    const url = new URL((env[id + '_BASE_URL'] || base).replace(/\/+$/, '') + '/chat/completions')
     const response = await fetch(url, {
       method: 'POST',
       signal,
