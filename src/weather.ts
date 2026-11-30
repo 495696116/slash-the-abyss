@@ -1,5 +1,6 @@
 import * as T from 'three'
-import { randomStream } from './route'
+import { centerX, groundY, inBridge, randomStream, roadWidth } from './route'
+import { terrainY } from './terrain'
 const flakeResolution = 128,
   maxFlakePixels = 13
 function snowTexture() {
@@ -28,6 +29,8 @@ export class Weather {
   private rain = { value: 0 }
   private eye = { value: new T.Vector3() }
   private downpour: T.LineSegments
+  private readonly mistSeeds: T.Vector3[]
+  private readonly mistOffsets = new T.InstancedBufferAttribute(new Float32Array(36 * 3), 3).setUsage(T.DynamicDrawUsage)
   constructor() {
     const rd = randomStream(1147),
       p: number[] = [],
@@ -47,7 +50,10 @@ export class Weather {
       flake: { value: this.snow },
       maxFlake: { value: maxFlakePixels }
     }
-    const moving = `vec3 span=vec3(36.,17.,36.);vec3 b=position+vec3(-clock*1.62,-clock*(.88+sz*6.),clock*.37);b.x+=.34*sin(b.y*.86+b.z+clock);vec3 pos=eye+mod(b-eye+span*.5,span)-span*.5;`
+    const moving = `vec3 span=vec3(36.,17.,36.);
+      vec3 drift=vec3(-1.54,-.93-sz*5.,.86);
+      vec3 b=position+clock*drift;b.x+=.28*sin(b.y*.86+b.z+clock);
+      vec3 pos=eye+mod(b-eye+span*.5,span)-span*.5;`
     const flakes = new T.Points(
       geo,
       new T.ShaderMaterial({
@@ -55,15 +61,27 @@ export class Weather {
         transparent: true,
         depthWrite: false,
         vertexShader:
-          `attribute float sz;uniform float clock,cover,rain,maxFlake;uniform vec3 eye;varying float a,streak;void main(){` +
+          `attribute float sz;uniform float clock,cover,rain,maxFlake;uniform vec3 eye;
+          varying float a,streak,defocus;varying vec2 windDir;void main(){` +
           moving +
           `
       if(rain>.5){pos.y=eye.y+mod(b.y-eye.y+8.5-clock*9.,17.)-8.5;}
       vec4 mv=viewMatrix*vec4(pos,1.);gl_Position=projectionMatrix*mv;
-      float nearLens=cover*(1.-smoothstep(.25,2.5,-mv.z));
-      gl_PointSize=clamp(sz*(235.+190.*nearLens+rain*320.)/max(.35,-mv.z),1.,mix(6.,maxFlake,nearLens)+rain*10.);
-      streak=rain;a=smoothstep(.19,.7,-mv.z)*(.30+.52*(1.-smoothstep(2.,18.,-mv.z)))*(1.-nearLens*.72);}`,
-        fragmentShader: `uniform sampler2D flake;varying float a,streak;void main(){vec2 p=gl_PointCoord-.5;p.x=(p.x+p.y*.28*streak)*(1.+streak*7.);float d=length(p)*2.;gl_FragColor=vec4(.84,.91,.98,a*mix(texture2D(flake,gl_PointCoord).a,(1.-smoothstep(.0,1.,d))*.7,streak));}`
+      defocus=(1.-smoothstep(.4,3.0,-mv.z))*smoothstep(.034,.075,sz)*(1.-rain);
+      gl_PointSize=clamp(sz*(250.+230.*defocus+rain*320.)/max(.35,-mv.z),1.,mix(6.,maxFlake,defocus)+rain*10.);
+      vec2 screenWind=(mat3(viewMatrix)*mix(drift,vec3(-3.,-13.,.65),rain)).xy;
+      windDir=screenWind/max(.001,length(screenWind));
+      streak=mix(.32*(1.-defocus),1.,rain);
+      float center=1.-smoothstep(.12,.80,length(gl_Position.xy/max(.1,gl_Position.w)));
+      a=smoothstep(.24,.88,-mv.z)*(.29+.38*(1.-smoothstep(2.,18.,-mv.z)))
+        *(1.-defocus*(.38+.32*center))*(1.-cover*.14);}`,
+        fragmentShader: `uniform sampler2D flake;varying float a,streak,defocus;varying vec2 windDir;
+        void main(){vec2 p=(gl_PointCoord-.5)*vec2(2.,-2.);
+          vec2 line=vec2(dot(p,vec2(-windDir.y,windDir.x))*(1.+6.*streak),dot(p,windDir));
+          float d=length(p);
+          float crystal=mix(texture2D(flake,gl_PointCoord).a,1.-smoothstep(.03,1.,length(line)),streak);
+          float disc=(1.-smoothstep(.28,1.,d))*.46;
+          gl_FragColor=vec4(.73,.83,.91,a*mix(crystal,disc,defocus));}`
       })
     )
     flakes.frustumCulled = false
@@ -113,13 +131,43 @@ export class Weather {
         transparent: true,
         depthWrite: false,
         side: T.DoubleSide,
-        vertexShader: `attribute vec3 offset;uniform float clock,cover;uniform vec3 eye;varying vec2 u;varying float opacity;void main(){u=uv;vec3 span=vec3(36.,17.,36.);vec3 p=eye+mod(offset+vec3(-clock*4.,-clock*.72,clock*.2)-eye+span*.5,span)-span*.5;
-      p+=vec3(position.x*.91,position.x*.14+position.y*.016,position.x*.15);vec4 mv=viewMatrix*vec4(p,1.);gl_Position=projectionMatrix*mv;opacity=smoothstep(.25+cover,1.5+cover,-mv.z)*mix(.13,.052,cover);}`,
+        vertexShader: `attribute vec3 offset;uniform float clock,cover;uniform vec3 eye;varying vec2 u;varying float opacity;void main(){u=uv;vec3 span=vec3(36.,17.,36.);vec3 p=eye+mod(offset+vec3(-3.4,-1.08,1.90)*clock-eye+span*.5,span)-span*.5;
+      p+=vec3(position.x*.94,position.x*.30+position.y*.021,-position.x*.52);vec4 mv=viewMatrix*vec4(p,1.);gl_Position=projectionMatrix*mv;
+      opacity=smoothstep(2.,5.,-mv.z)*(1.-smoothstep(13.,21.,-mv.z))*mix(.17,.066,cover);}`,
         fragmentShader: `varying vec2 u;varying float opacity;void main(){float edge=1.-smoothstep(.05,.5,abs(u.y-.5));gl_FragColor=vec4(.57,.72,.83,sin(u.x*3.14159)*edge*opacity);}`
       })
     )
     wind.frustumCulled = false
     this.root.add(wind)
+    const mistGeo = new T.InstancedBufferGeometry()
+    mistGeo.index = tri.index
+    mistGeo.setAttribute('position', tri.getAttribute('position'))
+    mistGeo.setAttribute('uv', tri.getAttribute('uv'))
+    mistGeo.setAttribute('offset', this.mistOffsets)
+    mistGeo.instanceCount = this.mistOffsets.count
+    this.mistSeeds = Array.from({ length: mistGeo.instanceCount }, () => new T.Vector3(rd() * 46, rd(), rd() * 46))
+    mistGeo.setAttribute('seed', new T.InstancedBufferAttribute(new Float32Array(this.mistSeeds.map(p => p.y)), 1))
+    const mist = new T.Mesh(mistGeo, new T.ShaderMaterial({
+      uniforms: u, transparent: true, depthWrite: false,
+      vertexShader: `attribute vec3 offset;attribute float seed;uniform vec3 eye;
+        varying vec2 veil;varying float fade,phase;void main(){
+          vec4 mv=viewMatrix*vec4(offset,1.);veil=uv*2.-1.;phase=seed*17.;
+          mv.xy+=position.xy*vec2(5.2+6.4*seed,.48+seed*1.2);
+          gl_Position=projectionMatrix*mv;
+          vec2 span=abs(offset.xz-eye.xz);
+          fade=smoothstep(2.,6.,-mv.z)*(1.-smoothstep(17.,23.,max(span.x,span.y)));
+        }`,
+      fragmentShader: `uniform float clock;varying vec2 veil;varying float fade,phase;
+        void main(){float curl=.19*sin(veil.x*5.+phase+clock*.44)+.11*sin(veil.x*9.-phase);
+          vec2 p=vec2(veil.x,veil.y+curl);
+          float body=max(0.,1.-dot(p,p));
+          float folds=.64+.36*sin(veil.x*8.+phase+1.9*sin(p.y*4.+clock*.27));
+          gl_FragColor=vec4(.16,.235,.31,.14*fade*body*body*folds);
+        }`
+    }))
+    mist.frustumCulled = false
+    mist.renderOrder = 5
+    this.root.add(mist)
   }
   update(t: number, cam: T.Camera, cover: boolean, rain: boolean) {
     this.cover.value = Number(cover)
@@ -127,5 +175,16 @@ export class Weather {
     this.downpour.visible = rain
     this.clock.value = t
     this.eye.value.copy(cam.position)
+    this.mistSeeds.forEach((seed, i) => {
+      const x = cam.position.x + T.MathUtils.euclideanModulo(seed.x - t * .76 - cam.position.x + 23, 46) - 23
+      const z = cam.position.z + T.MathUtils.euclideanModulo(seed.z + t * .42 - cam.position.z + 23, 46) - 23
+      let y = terrainY(x, z)
+      if (inBridge(z)) {
+        const deck = i % 3 === 0 && Math.abs(x - centerX(z)) < roadWidth(z)
+        y = Math.max(y, groundY(x, z) - (deck ? 0 : 4.8 + seed.y * 3.5))
+      }
+      this.mistOffsets.setXYZ(i, x, y + .25 + .44 * seed.y, z)
+    })
+    this.mistOffsets.needsUpdate = true
   }
 }

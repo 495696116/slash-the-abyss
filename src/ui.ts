@@ -1,7 +1,7 @@
 import { catalog, type AssetMap } from './library'
 import { dialogue } from './beats'
 import { TitleScreen } from './title-screen'
-import { sentinelName, type Input, type Soul, type World } from './types'
+import { sentinelName, type Actor, type Input, type Soul, type World } from './types'
 import { cameraPresets } from './view'
 export const names = ['', '试锋', '破执', '断羁']
 const weather = ['', '山腰残碑古道', '断刃牌坊石桥', '山巅镇渊殿前']
@@ -41,6 +41,12 @@ const watchCounters = ['parrySuccessCount', 'dodgeLeft', 'dodgeRight', 'backHits
 type WatchStats = Pick<World['stats'], typeof watchCounters[number]>
 const whisperDuration = 2600
 const whisperInterval = 4200
+const executeCue = '破势 · 左键断金'
+const brotherKinds = ['elder', 'swift'] as const
+const counterReports: Record<string, { notice: string; note: string }> = {
+  '剑反　·　破法': { notice: '剑反破法', note: '见你借来剑破法，已记下还锋时机' },
+  '截脉　·　破招': { notice: '截脉破招', note: '见你截脉断招，已记下出刀先后' }
+}
 
 function observedMove(previous: WatchStats, stats: WatchStats) {
   if (stats.parrySuccessCount > previous.parrySuccessCount) return '听刃辨势，已记下你架刀火候'
@@ -54,9 +60,9 @@ function observedMove(previous: WatchStats, stats: WatchStats) {
 const notices: Record<string, string> = {
   '正面封锁　·　弹反或绕背': '正面有盾，可弹反或绕背',
   '师父横刀　·　收势再攻': '师父已架刀',
-  '架势已破　·　轻击一闪': '架势已破，可轻击处决',
+  '架势已破　·　轻击一闪': '架势已破',
   '踏隙　·　极限闪避': '闪避成功',
-  '完美弹反　·　轻击处决': '弹反成功，可轻击处决',
+  '完美弹反　·　轻击处决': '弹反成功',
   '回身　·　追风斩': '', '一闪　·　断金': '', '八卦镇魂刀阵': '',
   '饮露回元': '已饮灵丹', '破势剑波　·　踏隙越锋': '剑气将至，可闪避',
   '灵丹入囊　·　饮药 +1': '灵丹 +1', '赤金魂玉　·　刀势增强': '魂玉 +1',
@@ -81,6 +87,9 @@ const esc = (s: unknown) =>
     (m) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[m]!
   )
 const key = (s: string) => `<kbd>${s}</kbd>`
+const healthTrack = (kind: 'health' | 'enemy', hp: string, loss: string) =>
+  `<div class="bar ${kind}"><i class="damage-trail" id="${loss}"></i><i class="blood" id="${hp}"></i></div>`
+const executeSeal = (id: string) => `<span class="execute-seal" id="${id}" aria-hidden="true" hidden>${executeCue}</span>`
 function spoken(line: string | undefined, fallback: string) {
   if (!line || /断山河|活不过三息|休伤你二师兄/u.test(line)) return esc(fallback)
   return esc(line.replace(/[！!]+/gu, '。').replace(/—{2,}/gu, '，'))
@@ -179,6 +188,8 @@ export class UI {
   private watcherLabel: HTMLElement
   private whisper: HTMLElement
   private previousWatch: WatchStats | null = null
+  private previousReport = ''
+  private previousReportTime = 0
   private lastWhisperAt = -Infinity
   private probe = document.createElement('pre')
   private dialog = document.createElement('dialog')
@@ -199,6 +210,7 @@ export class UI {
   debug = false
   review = false
   private lastHud = ''
+  private healthReadings = new Map<string, { actor: string; fraction: number }>()
   constructor(private hooks: Hooks) {
     const layer = document.getElementById('interface')!
     this.title = new TitleScreen(hooks.listen)
@@ -359,6 +371,7 @@ export class UI {
   invalidate() {
     this.signature = ''
     this.lastHud = ''
+    this.healthReadings.clear()
     this.previousIntent = ''
     this.crafting = false
     this.previousWatch = null
@@ -421,12 +434,17 @@ export class UI {
     const label = online ? 'Qwen3-32B · 宗师观招已连线' : '守关宗师 · 实时观招推演中'
     if (this.watcherLabel.textContent !== label) this.watcherLabel.textContent = label
     const now = performance.now(), age = now - this.lastWhisperAt
+    const report = s.noticeTime > 0 ? s.notice : ''
+    const freshReport = report !== this.previousReport || s.noticeTime > this.previousReportTime
+    const newReport = freshReport ? counterReports[report]?.note : ''
+    this.previousReport = report
+    this.previousReportTime = s.noticeTime
     if (age >= whisperDuration && !this.whisper.hidden) this.whisper.hidden = true
     if (!this.previousWatch) {
       this.previousWatch = { ...s.stats }
       return
     }
-    const line = age >= whisperInterval ? observedMove(this.previousWatch, s.stats) : ''
+    const line = age >= whisperInterval ? newReport || observedMove(this.previousWatch, s.stats) : ''
     for (const field of watchCounters) this.previousWatch[field] = s.stats[field]
     if (!line) return
     this.lastWhisperAt = now
@@ -439,6 +457,33 @@ export class UI {
       { opacity: 1, transform: 'none', offset: .78 },
       { opacity: 0, transform: 'none' }
     ], { duration: whisperDuration, easing: 'ease-out', fill: 'forwards' })
+  }
+  private drawHealth(id: string, actor?: Actor) {
+    const owner = actor?.id ?? ''
+    const fraction = actor && actor.maxHp > 0 ? Math.max(0, Math.min(1, actor.hp / actor.maxHp)) : 0
+    const previous = this.healthReadings.get(id)
+    if (previous?.actor === owner && previous.fraction === fraction) return
+    const blood = this.hud.querySelector<HTMLElement>('#' + id)!
+    const trail = blood.previousElementSibling as HTMLElement, frame = blood.parentElement!
+    const damage = previous?.actor === owner && fraction < previous.fraction
+    const chasing = trail.getAnimations()
+    // A second cut holds the gold at its current painted edge, even halfway through a chase.
+    const from = damage && chasing.length ? getComputedStyle(trail).transform : `scaleX(${previous?.fraction ?? fraction})`
+    for (const animation of [...chasing, ...frame.getAnimations()]) animation.cancel()
+    const to = `scaleX(${fraction})`
+    blood.style.transform = trail.style.transform = to
+    if (damage) {
+      trail.animate([{ transform: from }, { transform: to }], {
+        delay: 260, duration: 460, easing: 'cubic-bezier(0.22, 1, 0.36, 1)', fill: 'backwards'
+      })
+      frame.animate([
+        { borderColor: '#f5f7eb', transform: 'none' },
+        { borderColor: '#fff3d1', transform: 'translateX(var(--hit-shift))', offset: .24 },
+        { borderColor: '#b8a581', transform: 'translateX(calc(-1 * var(--hit-shift)))', offset: .52 },
+        { transform: 'none' }
+      ], 180)
+    }
+    this.healthReadings.set(id, { actor: owner, fraction })
   }
   draw(s: World, playing = this.filmPlaying) {
     this.active = s
@@ -505,23 +550,27 @@ export class UI {
       if (this.lastHud) {
         this.hud.querySelector('#notice')?.replaceChildren()
         this.lastHud = ''
+        this.healthReadings.clear()
       }
       return
     }
-    const p = s.player,
-      live = s.enemies.filter((e) => e.hp > 0),
-      foe = live.find((e) => e.id === s.focusId) || live.find((e) => e.id === s.token) || live[0]
+    const p = s.player, live = s.enemies.filter(e => e.hp > 0)
+    const focused = live.find(e => e.id === s.focusId) || live.find(e => e.id === s.token)
+    const marked = focused && focused.parryWindow > 0 ? focused : live.find(e => e.parryWindow > 0)
+    const lastFoe = live.length ? undefined : this.healthReadings.get('enemyhp')
+    const showingLastCut = lastFoe?.actor && (lastFoe.fraction > 0 || this.hud.querySelector('#enemyloss')?.getAnimations().length)
+    const foe = marked || focused || live[0] || (showingLastCut ? s.enemies.find(e => e.id === lastFoe.actor) : undefined)
     if (!this.hud.querySelector('#hp')) {
       const btn = (id: string, key: string, label: string, action: string) =>
         `<button class="ability ${id === 'gourd' ? 'flask-slot' : ''}" data-hold="${action}" aria-label="${label}（${key}）" title="${label}（${key}）" style="--image:url('${esc(this.art['icon_' + id] || '')}')"><i></i><em></em>
           ${['q', 'e', 'ult'].includes(action) ? '<span class="slot-time" hidden></span>' : ''}
           ${action === 'ult' ? '<span class="ult-call" hidden>可破阵</span>' : ''}
           <kbd>${key}</kbd><small class="skill-label">${label}</small></button>`
-      this.hud.innerHTML = `<div class="hud-shade"></div><div class="vitals"><div><div class="nameplate">关门弟子 <small id="hpnum"></small></div><div class="bar health"><i id="loss"></i><i id="hp"></i></div><div class="bar posture"><i id="post"></i></div></div></div>
+      this.hud.innerHTML = `<div class="hud-shade"></div><div class="vitals"><div><div class="nameplate">关门弟子 <small id="hpnum"></small></div>${healthTrack('health', 'hp', 'loss')}<div class="bar posture"><i id="post"></i></div></div></div>
         <div class="stage-id"><span id="chapter-id"></span><b id="weather"></b><small id="remaining"></small></div>
-        <div class="brother-hud" hidden>${['elder', 'swift'].map((k) => `<div><span id="name-${k}"></span><div class="bar enemy"><i id="hp-${k}"></i></div><div class="bar brother-posture"><i id="post-${k}"></i></div><small id="yield-${k}" hidden>败退</small></div>`).join('')}</div>
-        <div class="enemy-hud"><span id="enemyname"></span><div class="bar enemy"><i id="enemyhp"></i></div><div class="bar brother-posture"><i id="enemypost"></i></div></div>
-        <div id="notice" class="notice"></div><div class="satchel">${btn('gourd', 'E', '灵丹', 'drink')}<div><b id="flasks"></b><small id="gems"></small></div></div>
+        <div class="brother-hud" hidden>${brotherKinds.map((k) => `<div><span id="name-${k}"></span>${healthTrack('enemy', 'hp-' + k, 'loss-' + k)}<div class="bar brother-posture"><i id="post-${k}"></i></div>${executeSeal('execute-' + k)}<small id="yield-${k}" hidden>败退</small></div>`).join('')}</div>
+        <div class="enemy-hud"><span id="enemyname"></span>${healthTrack('enemy', 'enemyhp', 'enemyloss')}<div class="bar brother-posture"><i id="enemypost"></i></div>${executeSeal('enemyexecute')}</div>
+        <div id="notice" class="notice" role="status"></div><div class="satchel">${btn('gourd', 'E', '灵丹', 'drink')}<div><b id="flasks"></b><small id="gems"></small></div></div>
         <div class="techniques">${btn('slash', '左键/J', '连斩', 'light')}${btn('heavy', '长按/U', '重劈', 'heavy')}${btn('parry', '右键/K', '架刀', 'guard')}${btn('dodge', '空格/⇧', '闪避', 'dodge')}<span class="divider"></span>${btn('soul1', 'Q', '刀魂一', 'q')}${btn('soul2', 'F', '刀魂二', 'e')}${btn('ult', 'V', '刀阵', 'ult')}</div>
         <div class="touch-layout"><div class="touch-pad">${[
           ['↑', 'up'],
@@ -546,17 +595,17 @@ export class UI {
               : ''
     const rescue = s.brothers && s.enemies.find((e) => e.mode === 'cover')
     const notice = s.notice.startsWith('断刃二式') || s.souls.some((soul) => soul.name === s.notice)
-      ? '' : notices[s.notice] ?? s.notice
-    const msg = rescue ? '沈重山上前掩护' : s.noticeTime > 0 ? notice : warn
+      ? '' : counterReports[s.notice]?.notice ?? notices[s.notice] ?? s.notice
+    const msg = marked ? executeCue : rescue ? '沈重山上前掩护' : s.noticeTime > 0 ? notice : warn
     const sigHud = [
       s.stage,
-      Math.ceil(p.hp),
-      Math.ceil(p.posture),
+      p.id, p.hp, p.maxHp,
+      Math.ceil(p.posture), p.maxPosture,
       Math.floor(s.energy),
       foe?.id,
-      foe?.hp,
-      foe?.posture,
-      ...(s.brothers ? s.enemies.map((x) => x.hp + '/' + x.posture) : []),
+      foe?.hp, foe?.maxHp,
+      foe?.posture, foe?.maxPosture, marked?.id, !!s.brothers,
+      ...(s.brothers ? s.enemies.map(e => [e.id, e.hp, e.maxHp, e.posture, e.maxPosture, e.parryWindow > 0, e.mode === 'yield'].join(':')) : []),
       ...s.souls.map((soul) => soul.name + ':' + soul.hue),
       s.flasks,
       s.gems,
@@ -571,8 +620,7 @@ export class UI {
     const bar = (id: string, n: number) =>
       (el(id).style.transform = 'scaleX(' + Math.max(0, Math.min(1, n)) + ')')
     el('hpnum').textContent = Math.ceil(p.hp) + ' / ' + p.maxHp
-    bar('hp', p.hp / p.maxHp)
-    bar('loss', p.hp / p.maxHp)
+    this.drawHealth('hp', p)
     bar('post', p.posture / p.maxPosture)
     el('chapter-id').textContent = '第' + numbers[s.stage] + '境　·　' + names[s.stage]
     el('weather').textContent = s.brothers ? '寒松断桥' : weather[s.stage]
@@ -584,19 +632,33 @@ export class UI {
           : '封印可解'
     const pair = this.hud.querySelector<HTMLElement>('.brother-hud')!
     pair.hidden = !s.brothers
-    this.hud.querySelector<HTMLElement>('.enemy-hud')!.hidden = !!s.brothers
-    if (s.brothers)
-      for (const a of s.enemies) {
-        el('name-' + a.kind).textContent = foes[a.kind]
-        el('yield-' + a.kind).hidden = a.mode !== 'yield'
-        bar('post-' + a.kind, a.posture / a.maxPosture)
-        bar('hp-' + a.kind, a.hp / a.maxHp)
+    this.hud.querySelector<HTMLElement>('.enemy-hud')!.hidden = !!s.brothers || !foe
+    const enemyPosture = (id: string, actor?: Actor) => {
+      const fraction = actor && actor.maxPosture > 0 ? actor.posture / actor.maxPosture : 0
+      bar(id, fraction)
+      el(id).parentElement!.classList.toggle('near-break', !!actor && actor.hp > 0 && fraction >= .75)
+    }
+    if (s.brothers) {
+      for (const kind of brotherKinds) {
+        const a = s.enemies.find(e => e.kind === kind), name = el('name-' + kind)
+        name.parentElement!.hidden = !a
+        this.drawHealth('hp-' + kind, a)
+        if (!a) continue
+        name.textContent = foes[kind]
+        el('yield-' + kind).hidden = a.mode !== 'yield'
+        enemyPosture('post-' + kind, a)
+        el('execute-' + kind).hidden = !(a.hp > 0 && a.parryWindow > 0)
       }
-    if (s.brothers) el('remaining').textContent = live.length ? '同门拦路' : '师兄已让道'
-    el('enemyname').textContent = foe ? (foe.kind === 'sentinel' ? sentinelName(foe.id) : foes[foe.kind]) : ''
-    bar('enemyhp', foe ? foe.hp / foe.maxHp : 0)
-    bar('enemypost', foe ? foe.posture / foe.maxPosture : 0)
-    el('notice').textContent = msg
+      el('remaining').textContent = live.length ? '同门拦路' : '师兄已让道'
+    } else {
+      el('enemyname').textContent = foe ? (foe.kind === 'sentinel' ? sentinelName(foe.id) : foes[foe.kind]) : ''
+      this.drawHealth('enemyhp', foe)
+      enemyPosture('enemypost', foe)
+      el('enemyexecute').hidden = !marked
+    }
+    const cue = el('notice')
+    cue.classList.toggle('execute-call', !!marked)
+    if (cue.textContent !== msg) cue.textContent = msg
     el('flasks').textContent = '灵丹　' + s.flasks
     el('gems').textContent = '魂玉　' + s.gems
     const bag = this.hud.querySelector<HTMLElement>('.satchel')!

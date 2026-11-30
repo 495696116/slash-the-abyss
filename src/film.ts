@@ -52,23 +52,40 @@ export class Film {
         aspect: { value: 1 },
         impact: { value: new T.Vector4() },
         highlight: { value: 0 },
-        cover: { value: 0 },
-        eye: { value: new T.Vector3() }
+        lowHp: { value: 0 },
+        cover: { value: 0 }
       },
-      fragmentShader: `varying vec2 st;uniform sampler2D src,depths,b1,b2,b3;uniform vec2 px,nearFar;uniform float aspect,clock,highlight;uniform mat4 invVP;uniform vec4 lamps[8];uniform vec3 eye; uniform vec4 impact; uniform float cover;
+      fragmentShader: `varying vec2 st;
+      uniform sampler2D src,depths,b1,b2,b3;uniform vec2 px,nearFar;
+      uniform float aspect,clock,highlight,lowHp,cover;uniform mat4 invVP;uniform vec4 lamps[8],impact;
       float linearZ(float d){return nearFar.x*nearFar.y/(nearFar.y-d*(nearFar.y-nearFar.x));}
       float z(vec2 uv){return linearZ(texture2D(depths,uv).r);}
       float lumin(vec3 c){return dot(c,vec3(.2126,.7152,.0722));}
       void main(){
         float raw=texture2D(depths,st).r,dist=linearZ(raw);vec4 w=invVP*vec4(st*2.-1.,raw*2.-1.,1.);vec3 world=w.xyz/w.w;
-        vec2 q=(st-impact.xy)*vec2(aspect,1.);float lens=exp(-pow((length(q)-impact.z)/.008,2.))*impact.w;
-        vec2 bend=normalize(q+vec2(.00001))*vec2(1./aspect,1.)*.0075*lens;
-        vec3 c=texture2D(src,st+bend).rgb;
+        vec2 oval=(st-.5)*vec2(1.03,1.20);
+        float edge=length(oval);
+        vec2 uv=st,split=vec2(0.);
+        if(impact.w>0.){
+          vec2 delta=st-impact.xy;
+          float radius=length(delta*vec2(aspect,1.));
+          vec2 axis=delta/max(length(delta),.0001);
+          float pulse=clamp(impact.w,0.,1.)*smoothstep(.060,.125,radius);
+          float shell=(radius-impact.z)/(.019+.018*impact.z),wake=shell+1.6;
+          float bend=(exp(-shell*shell)-.42*exp(-wake*wake))*.00345;
+          uv+=axis*(bend*pulse);
+          split=axis*(.00092*pulse*smoothstep(.30,.66,edge)*smoothstep(.16,.36,radius));
+        }
+        vec3 c=texture2D(src,uv).rgb;
+        if(dot(split,split)>1.e-10){
+          c.r=texture2D(src,uv+split).r;
+          c.b=texture2D(src,uv-split).b;
+        }
         float coc=cover*smoothstep(4.6,22.,dist)*2.8;
         if(coc>.03){vec2 d=coc*px;c=(c*2.+texture2D(src,st+d).rgb+texture2D(src,st-d).rgb+
           texture2D(src,st+vec2(d.x,-d.y)).rgb+texture2D(src,st+vec2(-d.x,d.y)).rgb)/6.;}
-        vec3 north=texture2D(src,st+vec2(0.,px.y)).rgb,south=texture2D(src,st-vec2(0.,px.y)).rgb;
-        vec3 east=texture2D(src,st+vec2(px.x,0.)).rgb,west=texture2D(src,st-vec2(px.x,0.)).rgb;
+        vec3 north=texture2D(src,uv+vec2(0.,px.y)).rgb,south=texture2D(src,uv-vec2(0.,px.y)).rgb;
+        vec3 east=texture2D(src,uv+vec2(px.x,0.)).rgb,west=texture2D(src,uv-vec2(px.x,0.)).rgb;
         float gx=abs(lumin(east)-lumin(west)),gy=abs(lumin(north)-lumin(south));
         c=mix(c,gx>gy?(north+south)*.5:(east+west)*.5,clamp((gx+gy-.065)*.85,0.,.32));
         float occ=0.,rad=clamp(27./max(1.,dist),1.5,9.);
@@ -86,11 +103,23 @@ export class Film {
           c+=vec3(1.35,.57,.16)*visible*(exp(-d*1.62)*.55+exp(-d*d*14.)*.52);
           c+=vec3(.77,.29,.078)*visible*air*exp(-d*d*.24)*.20;}
         c+=texture2D(b1,st).rgb*.075+texture2D(b2,st).rgb*.105+texture2D(b3,st).rgb*.17;
-        float l=lumin(c),shade=1.-smoothstep(.04,.36,l);
-        c=c*mix(vec3(.93,.989,1.07),vec3(1.024,1.,.959),smoothstep(.18,1.08,l))+vec3(.002,.004,.009)*shade;
-        c*=1.-.21*smoothstep(.25,.75,length((st-.5)*vec2(.96,1.1)));
+        float l=lumin(c),shade=1.-smoothstep(.027,.34,l);
+        float amber=smoothstep(.10,.68,l)*smoothstep(.015,.22,c.r-c.b);
+        c*=mix(vec3(1.),vec3(.77,.946,1.075),shade);
+        c+=vec3(.0006,.0015,.0034)*shade;
+        c*=mix(vec3(1.),vec3(1.085,1.008,.914),amber);
+        c*=1.-(.235+.012*sin(clock*.94))*smoothstep(.24,.78,edge);
         float inkEdge=length((st-.5)*vec2(1.05,1.30))+.012*sin(st.x*49.+sin(st.y*63.));
         c*=1.-highlight*.60*smoothstep(.22,.70,inkEdge);
+        if(lowHp>0.){
+          float beat=pow(.5+.5*cos(clock*8.168),4.);
+          float rim=smoothstep(.39,.77,edge);
+          float frost=sin(oval.x*66.+oval.y*39.+2.2*sin(oval.y*19.));
+          float vein=smoothstep(.76,.99,frost)*smoothstep(.53,.78,edge);
+          float blood=lowHp*rim*(.61+.39*beat);
+          c*=1.-blood*vec3(.29,.74,.63);
+          c+=blood*(vec3(.056,.0025,.010)+vein*vec3(.014,.022,.034));
+        }
         gl_FragColor=vec4(min(c,vec3(2.24)),1.);
         #include <tonemapping_fragment>
         #include <colorspace_fragment>
@@ -127,7 +156,7 @@ export class Film {
       r.setRenderTarget(previous)
     }
   }
-  render(r: T.WebGLRenderer, scene: T.Scene, camera: T.PerspectiveCamera, lamps: T.Vector3[], t: number, impact: T.Vector4, cover: boolean, highlight: number) {
+  render(r: T.WebGLRenderer, scene: T.Scene, camera: T.PerspectiveCamera, lamps: T.Vector3[], t: number, impact: T.Vector4, cover: boolean, highlight: number, lowHp = 0) {
     const u = this.finish.uniforms
     u.invVP.value.multiplyMatrices(camera.matrixWorld, camera.projectionMatrixInverse)
     u.nearFar.value.set(camera.near, camera.far)
@@ -135,7 +164,7 @@ export class Film {
     u.impact.value.copy(impact)
     u.cover.value = Number(cover)
     u.highlight.value = highlight
-    u.eye.value.copy(camera.position)
+    u.lowHp.value = lowHp
     const sorted = lamps
       .map((l) => ({ p: l, d: l.distanceToSquared(camera.position) }))
       .sort((a, b) => a.d - b.d)

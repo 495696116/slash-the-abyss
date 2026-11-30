@@ -1,6 +1,6 @@
 import * as T from 'three'
 import { perilous } from './beats'
-import { metalBurst, skinContact, hitText } from './impact'
+import { bladeRadianceLimit, clashPoint, metalBurst, skinContact, hitText } from './impact'
 import { BladeArts } from './blade-arts'
 import { Footfalls } from './footfalls'
 import { MistDash } from './mist-dash'
@@ -44,7 +44,7 @@ function plane<M extends T.Material>(size: number, mat: M) {
   return m
 }
 const palette = (h: number) => new T.Color().setHSL((h % 360) / 360, 0.68, 0.61, T.SRGBColorSpace)
-function fan(span: number, width = 0.28) {
+function fan(span: number, width = 0.28, planar = false) {
   const pos: number[] = [],
     uv: number[] = [],
     ix: number[] = []
@@ -55,7 +55,8 @@ function fan(span: number, width = 0.28) {
     for (let j = 0; j < 4; j++) {
       const v = j / 3,
         r = 0.74 + v * width * w,
-        y = 0.21 + 0.27 * Math.sin(a + 0.52) + 0.05 * Math.sin(v * Math.PI) * w
+        y = planar ? .21 + r * (.18 * Math.sin(a) + .084 * Math.cos(a))
+          : 0.21 + 0.27 * Math.sin(a + 0.52) + 0.05 * Math.sin(v * Math.PI) * w
       pos.push(Math.sin(a) * r, y, Math.cos(a) * r)
       uv.push(u, v)
       if (i < 68 && j < 3) {
@@ -70,17 +71,43 @@ function fan(span: number, width = 0.28) {
   g.setIndex(ix)
   return g
 }
-const arcGeo = fan(3.95),
-  fineArc = fan(3.65, 0.145)
-const crescent = `float lead=min(1.,age*3.6+.69);float band=(1.-smoothstep(lead-.05,lead+.02,u.x))*smoothstep(max(-.1,lead-.93),lead-.40,u.x);
-float er=texture2D(noiseMap,vec2(u.x*2.7-clock*.55,u.y*.79)).r;
-float ridges=texture2D(inkMap,vec2(u.x*1.6-clock*.45,u.y)).r;
-float grain=.5+.5*sin(u.y*70.+u.x*19.-clock*20.+er*5.);
-float edge=exp(-abs(u.y-.89)*16.);float body=.17+.36*grain+.48*ridges;
-float dissolve=smoothstep(age*.84-.16,age*.84+.13,er*.59+.21+.32*u.y);
-gl_FragColor=vec4(mix(tint*(body+.45),vec3(2.05,1.72,1.22),max(edge,.68*smoothstep(lead-.31,lead,u.x))),band*dissolve*(1.-smoothstep(.50,1.,age))*(.17+.67*u.y));`
-const inkArc = `float e=texture2D(noiseMap,vec2(u.x*2.3,u.y)).r;float sweep=smoothstep(u.x-.07,u.x+.11,age*3.2+.63);
-gl_FragColor=vec4(.071,.009,.023,sweep*(1.-age)*(.23+e*.62)*sin(3.14159*u.y));`
+const arcGeo = fan(3.95)
+const arcBrush = (speed = 3.35) => `
+  float lead=min(1.07,.19+${speed.toFixed(4)}*age);
+  float swept=1.-smoothstep(lead-.025,lead+.012,u.x);
+  float tips=smoothstep(0.,.045,u.x)*(1.-smoothstep(.94,1.,u.x));
+  float n=texture2D(noiseMap,vec2(u.x*2.1-clock*1.52,u.y*.81+u.x*.31)).r;
+  float fibre=texture2D(inkMap,vec2(u.x*1.9-clock*.92,u.y*1.26)).r;
+  float comb=.5+.5*sin(71.*u.y+10.*u.x+9.*n-clock*32.);
+  float decay=smoothstep(.43,1.,age);
+  float erosion=smoothstep(decay*.99-.10,decay*.99+.10,.48*n+.31*fibre+.21*comb);
+  float tail=.31+.69*smoothstep(lead-.86,lead-.055,u.x);
+  float alpha=swept*tips*erosion*(1.-smoothstep(.64,1.,age));
+`
+const inkArc = arcBrush(3.35 * 1.35) + `
+  float bristles=sin(u.y*97.+n*12.+u.x*11.);
+  float dry=smoothstep(.13,.53,n*.43+fibre*.34+comb*.23+.14*u.y);
+  float ragged=.12+.11*n+.048*bristles;
+  float brush=smoothstep(ragged-.05,ragged+.055,u.y)*(1.-smoothstep(.79,.99,u.y));
+  gl_FragColor=vec4(mix(vec3(.008,.014,.020),tint*.051,fibre),alpha*brush*dry*(.75+.18*tail));`
+const arcSilk = arcBrush() + `
+  float threads=pow(comb,5.)*(.35+.65*fibre);
+  float flute=exp(-abs(u.y-.31-.042*sin(12.*u.x+n*3.))*35.);
+  float body=smoothstep(.04,.67,u.y)*(1.-smoothstep(.67,.84,u.y));
+  float heat=smoothstep(.50,.88,tint.r-tint.b);
+  vec3 veil=mix(tint,vec3(1.05,.109,.017),heat*(1.-u.y)*.84);
+  gl_FragColor=vec4(veil*(.55+1.08*threads),alpha*tail*(body*(.19+.53*threads)+.34*flute));`
+const crescent = arcBrush() + `
+  float ridge=.875+.044*sin(3.14159*u.x)+.011*(n-.5);
+  float edge=exp(-abs(u.y-ridge)/clamp(fwidth(u.y)*.72,.027,.066));
+  float halo=exp(-abs(u.y-ridge)*11.);
+  float head=exp(-abs(u.x-min(1.,lead-.033))*18.);
+  float heat=smoothstep(.50,.88,tint.r-tint.b);
+  vec3 core=mix(mix(tint,vec3(1.),.59),vec3(1.,.59,.16),heat);
+  float fleck=smoothstep(.43,.72,age)*pow(comb,12.)*smoothstep(.57,.79,fibre+.13*n)*u.y;
+  vec3 steel=mix(tint*1.25,core*3.5,max(edge,fleck));
+  ${bladeRadianceLimit('steel')}
+  gl_FragColor=vec4(steel,alpha*(.47+.53*tail)*min(1.,edge+.27*halo+.33*head*u.y+fleck));`
 const glyph = `vec2 p=(u-.5)*2.;float r=length(p),a=atan(p.y,p.x);float spin=clock*.56;
 float rings=exp(-abs(r-.88)*105.)+.63*exp(-abs(r-.81)*144.)+.72*exp(-abs(r-.56)*112.);
 float runeA=mod(a+spin+3.14159,.523599)-.2618;vec2 g=vec2(runeA*2.1,(r-.69)*5.);
@@ -118,6 +145,116 @@ const lootWake = `
   float spine=exp(-abs(u.x-.49-.06*sin(u.y*8.))*25.);
   gl_FragColor=vec4(mix(tint,vec3(2.2,1.83,1.12),spine*.84),
     pow(u.y,.80)*(1.-smoothstep(.50,1.,edge))*(.70*silk+.30*spine));`
+
+// The warning mesh supplies arc length across U and distance to release along V.
+const chargeSeal = `
+  float edge=min(u.x,1.-u.x), v=u.y;
+  float charge=min(1.,age/releaseAt);
+  float n=texture2D(noiseMap,vec2(u.x*1.65,v*1.7-clock*.86)).r;
+  float grain=texture2D(inkMap,vec2(u.x*1.2,v-clock*.33)).r;
+  float curl=.5+.5*cos(42.*v-clock*12.+n*6.+sin(u.x*13.)*1.6);
+  float stream=pow(curl,6.)*(.32+.68*grain);
+  float flank=exp(-edge/max(.011,.65*fwidth(u.x)));
+  float frame=exp(-abs(v-.963)/max(.009,fwidth(v)*.6));
+  float rail=.47*exp(-abs(edge-.036)*180.)*(.55+.45*grain);
+  float cursor=mix(.037,.963,charge);
+  float line=exp(-abs(v-cursor)/max(.012,fwidth(v)*.65));
+  float charged=1.-smoothstep(cursor-.028,cursor+.025,v);
+  float teeth=pow(.5+.5*cos(u.x*94.25),13.)*exp(-abs(v-.921)*58.);
+  float l=min(1.,.73*flank+rail+frame*.82+teeth*.52);
+  float strike=smoothstep(.82,.995,charge);
+  vec3 pigment=mix(vec3(.113,.009,.017),vec3(.63,.047,.024),.27+.36*charged+.36*stream);
+  pigment=mix(pigment,mix(vec3(.88,.23,.057),vec3(1.65,.72,.19),strike),l);
+  pigment=mix(pigment,vec3(2.16,1.11,.29),line);
+  float opacity=(.31+.25*charged+.24*stream+.43*l+.65*line)*smoothstep(0.,.045,v);
+  float residual=1.-smoothstep(releaseAt,releaseAt+.13,age);
+  gl_FragColor=vec4(pigment,min(.98,opacity)*residual);`
+
+function sealAtlas() {
+  const canvas = document.createElement('canvas')
+  canvas.width = 256
+  canvas.height = 128
+  const pen = canvas.getContext('2d')!
+  pen.font = 'bold 108px "Kaiti SC","STKaiti","Noto Serif CJK SC",serif'
+  pen.textAlign = 'center'
+  pen.textBaseline = 'middle'
+  pen.fillStyle = '#fff'
+  pen.fillText('危', 64, 69)
+  pen.fillText('断', 192, 69)
+  return new T.CanvasTexture(canvas)
+}
+const stampSample = `uniform sampler2D seals;
+  float stamp(vec2 p,float cell){
+    vec2 q=p+.5;
+    return texture2D(seals,vec2((cell+clamp(q.x,0.,1.))*.5,clamp(q.y,0.,1.))).a
+      *step(max(abs(p.x),abs(p.y)),.5);
+  }`
+const dangerGlint = `
+  vec2 p=(u-.5)*2.;float r=length(p);
+  vec2 spokes=abs(mat2(.94,-.342,.342,.94)*p);
+  float cross=exp(-spokes.x*105.-spokes.y*4.5)+exp(-spokes.y*114.-spokes.x*3.8);
+  float paper=exp(-dot(p,p)*20.);
+  float letter=stamp((p-vec2(0.,.22))/.76,0.);
+  vec3 color=mix(vec3(.54,.024,.014),vec3(2.18,.73,.23),min(1.,cross));
+  gl_FragColor=vec4(mix(color,vec3(2.19,1.39,.56),letter),
+    age*min(1.,.5*paper+cross+letter)*(1.-smoothstep(.82,1.,r)));`
+const deathSeal = `
+  vec2 p=(u-.5)*2.;float r=length(p),a=atan(p.y,p.x);
+  float radius=.60+.32*exp(-age*16.);
+  float ring=exp(-abs(r-radius)*78.);
+  float sector=cos(8.*a+age*10.);
+  float gap=smoothstep(-.40,-.10,sector);
+  float inner=exp(-abs(r-radius+.084)*116.)*smoothstep(.01,.23,cos(a*4.-age*7.));
+  float nib=pow(.5+.5*cos(a*16.+age*20.),14.)*exp(-abs(r-radius+.045)*50.);
+  float pulse=.5+.5*cos(age*20.);
+  float d=abs(p.x)*1.24+abs(p.y)*.90;
+  float sight=exp(-abs(d-.156-.016*pulse)*90.)+.72*(1.-smoothstep(.012,.065,d));
+  float hooks=exp(-min(abs(p.x),abs(p.y))*102.)*exp(-abs(r-radius+.18)*22.);
+  float letter=stamp((p-vec2(0.,.32))/.28,1.);
+  float red=max(gap*ring,inner), gold=min(1.,sight+.68*nib+hooks+letter);
+  float backing=exp(-abs(r-radius)*24.)*.44+.32*exp(-d*8.);
+  vec3 ink=mix(vec3(.19,.009,.016),vec3(1.49,.095,.021),red);
+  gl_FragColor=vec4(mix(ink,vec3(2.14,1.16,.31),gold),min(1.,backing+red+gold));`
+
+const boltFrag = `
+  float r=abs(2.*u.x-1.),head=smoothstep(.43,.91,u.y);
+  float n=texture2D(noiseMap,vec2(u.y*2.3-clock*2.1,u.x)).r;
+  float silk=pow(.5+.5*sin(u.y*28.-clock*17.+n*5.+r*9.),3.);
+  float forks=sin(floor(u.y*14.)*2.4+clock*10.);
+  float bolt=exp(-abs(u.x-.22-.12*forks)*39.)+
+    .72*exp(-abs(u.x-.78+.10*forks)*44.)*smoothstep(.23,.71,u.y);
+  float spine=exp(-r*6.)*(.35+.65*head);
+  vec3 fire=mix(vec3(.55,.038,.007),vec3(1.93,.82,.105),min(1.,spine+.36*silk));
+  fire=mix(fire,vec3(.025,1.65,1.83),min(1.,bolt*1.18));
+  float alpha=sin(3.14159*u.y)*(1.-.78*r)*(.18+.41*silk+.72*spine+.86*bolt);
+  gl_FragColor=vec4(fire,min(1.,alpha));`
+
+type MarkShape = 'fan' | 'lance' | 'seal'
+function markGeometry(shape: MarkShape, reach: number) {
+  const geo = new T.PlaneGeometry(1, 1, 28, 14)
+  const pos = geo.getAttribute('position') as T.BufferAttribute, uv = geo.getAttribute('uv')
+  for (let i = 0; i < pos.count; i++) {
+    const side = 2 * uv.getX(i) - 1, v = uv.getY(i), radius = .23 + (reach - .23) * v
+    if (shape === 'seal') pos.setXYZ(i, side * reach, 0, (1 - 2 * v) * reach)
+    else if (shape === 'lance')
+      pos.setXYZ(i, side * (.035 + .47 * Math.sin(Math.PI * v) ** .70), 0, radius)
+    else pos.setXYZ(i, radius * Math.sin(side * .91), 0, radius * Math.cos(side * .91))
+  }
+  pos.setUsage(T.DynamicDrawUsage)
+  return geo
+}
+function drapeMark(mesh: T.Mesh<T.PlaneGeometry>, x: number, z: number, facing: number) {
+  const y = groundY(x, z) + .084
+  if (mesh.position.x === x && mesh.position.y === y && mesh.position.z === z && mesh.rotation.y === facing) return
+  mesh.position.set(x, y, z)
+  mesh.rotation.y = facing
+  const pos = mesh.geometry.getAttribute('position'), c = Math.cos(facing), s = Math.sin(facing)
+  for (let i = 0; i < pos.count; i++) {
+    const dx = pos.getX(i), dz = pos.getZ(i)
+    pos.setY(i, groundY(x + c * dx + s * dz, z - s * dx + c * dz) + .084 - y)
+  }
+  pos.needsUpdate = true
+}
 function alignToStone(mark: T.Object3D, x: number, z: number) {
   const normal = new T.Vector3(groundY(x - .25, z) - groundY(x + .25, z), .5,
     groundY(x, z - .25) - groundY(x, z + .25)).normalize()
@@ -155,6 +292,7 @@ interface Visual {
   label?: T.Sprite
   ghosts?: T.MeshBasicMaterial[]
   contact?: { skinned: boolean; point: number[]; tangent: number[]; sparks: number }
+  scar?: { mesh: T.Mesh; target: Figure; follow: (out: T.Vector3) => T.Vector3 }
   mats: T.ShaderMaterial[]
   swords?: T.InstancedMesh
   tails?: T.InstancedMesh
@@ -167,6 +305,17 @@ interface DropVisual extends Visual {
   beacon: T.Group
   glint: T.Mesh<T.PlaneGeometry, T.ShaderMaterial>
 }
+interface CombatMark extends Visual {
+  shape: MarkShape
+  floor: T.Mesh<T.PlaneGeometry, T.ShaderMaterial>
+  sign: T.Mesh<T.PlaneGeometry, T.ShaderMaterial>
+  opened: number
+  remaining: number
+}
+interface Projectile extends Visual {
+  hostile: T.Group
+  returned?: T.Group
+}
 export class Effects {
   root = new T.Group()
   readonly arts = new BladeArts(swordGeo, arcGeo)
@@ -174,10 +323,12 @@ export class Effects {
   private used = new Set<number>()
   private active = new Map<number, Visual>()
   private drops = new Map<number, DropVisual>()
-  private warnings = new Map<string, ReturnType<Effects['warning']>>()
+  private marks = new Map<string, CombatMark>()
+  private seenMarks = new Set<string>()
+  private letters?: T.CanvasTexture
   readonly airPulse = new T.Vector4(0, 0, 0, 0)
   private projected = new T.Vector3()
-  private projectiles = new Map<number, T.Group>()
+  private projectiles = new Map<number, Projectile>()
   private models: Map<string, T.Object3D> = new Map()
   private object = new T.Object3D()
   private readonly flightCurve = new T.QuadraticBezierCurve3()
@@ -207,10 +358,12 @@ export class Effects {
   }
   clear() {
     this.arts.clear()
-    for (const pool of [this.active, this.drops]) {
+    for (const pool of [this.active, this.drops, this.marks, this.projectiles]) {
       for (const x of pool.values()) this.release(x)
       pool.clear()
     }
+    this.letters?.dispose()
+    this.letters = undefined
   }
   impactEvidence(id: number) {
     return this.active.get(id)?.contact
@@ -241,20 +394,21 @@ export class Effects {
     }
     v.root.removeFromParent()
     for (const m of v.mats) m.dispose()
+    const geometries = new Set<T.BufferGeometry>()
     v.root.traverse((o) => {
       if (v.ghosts && o instanceof T.SkinnedMesh) o.skeleton.dispose()
       if (
-        o instanceof T.Mesh &&
+        (o instanceof T.Mesh || (o instanceof T.Points && o.userData.ownedGeometry)) &&
         !o.userData.sharedGeometry &&
         o.geometry !== arcGeo &&
-        o.geometry !== fineArc &&
         o.geometry !== swordGeo
       )
-        o.geometry.dispose()
+        geometries.add(o.geometry)
       if (o instanceof T.InstancedMesh) o.dispose()
     })
+    for (const geometry of geometries) geometry.dispose()
   }
-  private create(e: Effect, figures: Map<string, Figure>): Visual {
+  private create(e: Effect, figures: Map<string, Figure>, playerId: string): Visual {
     const v: Visual = { root: new T.Group(), mats: [] },
       g = v.root,
       c = palette(e.hue)
@@ -284,20 +438,14 @@ export class Effects {
     } else if (e.type === 'executionSeal') {
       g.add(plane(e.size * 2, mat(glyph)))
     } else if (e.type === 'bladeImpact' || e.type === 'clash' || (e.type === 'parry' && e.emphasis)) {
-      const burst = metalBurst(e)
       const side = e.cut === 2 ? -1 : 1
       const tangent = new T.Vector3(Math.cos(e.angle) * side, e.emphasis === 'heavy' ? -0.86 : 0.12, -Math.sin(e.angle) * side)
-      const travel = figures.get(e.source || '')?.bladeTravel
-      if (travel && travel.lengthSq() > 0.0001) tangent.copy(travel)
+      const source = figures.get(e.source || '')
+      const travel = source?.bladeTravel
+      if (travel && travel.lengthSq() > 1e-6) tangent.copy(travel)
       tangent.normalize()
       const local = tangent.clone().applyAxisAngle(T.Object3D.DEFAULT_UP, -e.angle)
-      const turn = new T.Quaternion().setFromUnitVectors(new T.Vector3(side, 0, 0), local)
-      const velocities = burst.mesh.geometry.getAttribute('velocity')
-      const velocity = new T.Vector3()
-      for (let i = 0; i < velocities.count; i++) {
-        velocity.fromBufferAttribute(velocities, i).applyQuaternion(turn)
-        velocities.setXYZ(i, velocity.x, velocity.y, velocity.z)
-      }
+      const burst = metalBurst(e, local)
       g.add(burst.mesh)
       v.mats.push(burst.mesh.material)
       const ring = new T.Mesh(
@@ -311,9 +459,27 @@ export class Effects {
       ring.renderOrder = 6
       g.add(ring)
       v.air = ring
+      const skin = e.type === 'clash' ? null : skinContact(e, figures)
       if (e.type !== 'clash') {
         v.label = hitText(e)
         g.add(v.label)
+        const scar = mat(`float edge=abs(2.*u.y-1.),end=abs(2.*u.x-1.);
+          float ink=texture2D(inkMap,vec2(u.x,u.y*.53)).r;
+          float line=exp(-edge*7.)*(1.-smoothstep(.02,.36,age));
+          gl_FragColor=vec4(mix(vec3(.075,.018,.021),vec3(2.06,1.21,.49),line),
+            (1.-smoothstep(.36,.98,end))*(1.-smoothstep(.2,.98,edge))*(.59+.41*ink)*(1.-age));`, false)
+        scar.uniforms.cutAxis = { value: local }
+        scar.vertexShader = `uniform vec3 cutAxis;uniform float age;varying vec2 u;
+          void main(){u=uv;vec4 p=modelViewMatrix*vec4(cutAxis*position.x*(.45+.22*age),1.);
+          vec2 axis=(mat3(modelViewMatrix)*cutAxis).xy;
+          p.xy+=normalize(vec2(-axis.y,axis.x)+vec2(.0001))*position.y*.058;
+          p.z+=.016;gl_Position=projectionMatrix*p;}`
+        const mark = new T.Mesh(new T.PlaneGeometry(1, 1), scar)
+        mark.name = 'contact-cut'
+        mark.renderOrder = 7
+        g.add(mark)
+        const target = figures.get(e.owner)
+        if (skin?.follow && target) v.scar = { mesh: mark, target, follow: skin.follow }
       }
       const ink = mat('', false)
       ink.vertexShader = `uniform float age;void main(){vec3 p=position*vec3(4.9,2.9,3.2)*age;
@@ -322,12 +488,8 @@ export class Effects {
       ink.fragmentShader =
         'uniform float age;void main(){float d=length(gl_PointCoord-.5);gl_FragColor=vec4(.071,.012,.018,(1.-smoothstep(.07,.5,d))*(1.-age)*.67);}'
       g.add(new T.Points(this.puffGeo, ink))
-      const skin = e.type === 'clash' ? null : skinContact(e, figures)
-      const point = skin?.point || new T.Vector3(e.x, groundY(e.x, e.z) + 1, e.z)
-      if (e.type === 'clash') {
-        const grip = figures.get(e.owner)?.gripMeasurement()
-        if (grip) point.fromArray(grip.grip).lerp(this.projected.fromArray(grip.tip), .53)
-      }
+      const point = skin?.point || (e.type === 'clash' && clashPoint(source, figures.get(e.owner))) ||
+        new T.Vector3(e.x, groundY(e.x, e.z) + 1, e.z)
       v.contact = { point: point.toArray(), tangent: tangent.toArray(), skinned: !!skin?.skinned, sparks: burst.count }
     } else if (e.type === 'thrust') {
       const range = Math.min(e.size, 2.65), lift = 0.21
@@ -349,47 +511,37 @@ export class Effects {
         g.add(new T.Mesh(new T.TubeGeometry(curve, 24, strand ? 0.01 : 0.022, 5, false), gold))
       }
     } else if (slashes.has(e.type) || e.type === 'bladeWave') {
-      if (e.cut !== undefined && e.type !== 'bladeWave') {
-        const wind = mat('')
-        wind.uniforms.tint.value = new T.Color(e.type === 'heavySlash' ? 0xefb57c : 0xa4d6ed)
-        wind.vertexShader =
-          'uniform float age;void main(){float a=position.x*5.9+age*1.65;float r=.71+position.z+.72*age;vec3 p=vec3(sin(a)*r,.76+position.y*.65+age*(.52+position.z),cos(a)*r);vec4 mv=modelViewMatrix*vec4(p,1.);gl_PointSize=clamp(22./max(.8,-mv.z),1.,5.);gl_Position=projectionMatrix*mv;}'
-        wind.fragmentShader =
-          'uniform float age;uniform vec3 tint;void main(){gl_FragColor=vec4(tint,(1.-smoothstep(.05,.5,length(gl_PointCoord-.5)))*(1.-age)*.69);}'
-        g.add(new T.Points(this.puffGeo, wind))
-      }
-      const cut = e.cut ?? 1,
-        rich = e.cut !== undefined || e.type === 'bladeWave'
-      const grip = rich ? figures.get(e.owner)?.gripMeasurement() : null
-      const slope = grip ? T.MathUtils.clamp((grip.tip[1] - grip.grip[1]) * 0.45, -0.45, 0.45) : 0
-      for (const layer of rich ? ['ink', 'outer', 'inner'] : ['ink', 'outer']) {
-        const under = layer === 'ink',
-          inner = layer === 'inner',
-          material = mat(under ? inkArc : crescent, !under)
-        material.userData.seconds = under ? 0.55 : 0.28
-        if (rich && !under)
-          material.uniforms.tint.value = new T.Color(
-            inner ? 0xe0e7d8 : cut === 0 || cut === 3 ? 0xffbc65 : 0xe5aa62
-          )
-        else if (e.type === 'enemySlash' && !under)
-          material.uniforms.tint.value = new T.Color(e.owner === 'swift' ? 0xbcbab0 : 0xae845e)
-        const mesh = new T.Mesh(rich ? fineArc : arcGeo, material)
-        mesh.renderOrder = under ? 4 : 6
-        mesh.scale.setScalar(
-          e.size * (rich && e.type !== 'bladeWave' ? 0.79 : 1) * (under ? 1.045 : inner ? 0.82 : 1)
-        )
-        mesh.position.y =
-          (grip ? T.MathUtils.clamp(grip.grip[1] - groundY(e.x, e.z), 0.65, 1.2) - 0.38 : 0.44) +
-          (inner ? 0.14 : 0)
-        mesh.rotation.set(
-          -0.08 - slope * 0.42,
-          inner ? 0.1 : 0,
-          (cut === 2 ? -0.38 : cut === 0 ? -0.55 : 0.28) + slope * 0.42
-        )
-        if (e.type === 'bladeWave') {
-          mesh.scale.y *= 0.22
-          mesh.position.y = 0.16
-        }
+      const wave = e.type === 'bladeWave', enemy = e.type === 'enemySlash'
+      const heavy = e.type === 'heavySlash' || e.type === 'execute' || (wave && e.hue === 35)
+      const finisher = e.cut === 3, left = e.cut === 2
+      const span = heavy ? 4.12 : finisher ? 4.36 : enemy ? 3.20 : 3.48
+      const width = heavy ? .43 : finisher ? .33 : enemy ? .21 : .225
+      // A planar cut projects once even when viewed edge-on. A folded ribbon
+      // would add both faces into the same HDR pixels at its silhouette.
+      const geometry = fan(span, width, true)
+      const owner = figures.get(e.owner || playerId)
+      const grip = owner?.gripMeasurement()
+      const height = grip ? T.MathUtils.clamp(grip.grip[1] - groundY(e.x, e.z), .67, 1.36) : .97
+      const slope = grip ? T.MathUtils.clamp((grip.tip[1] - grip.grip[1]) * .31, -.27, .27) : 0
+      const color = heavy ? 0xff9d42 : enemy ? 0xdd9a75 : finisher || wave ? 0x77caff : 0xb6e4eb
+      const glowTime = Math.min(e.life / (60 * 1.35), heavy ? .39 : finisher ? .34 : .30)
+      g.name = e.type + '-' + e.id
+      for (const [layer, code] of [['ink', inkArc], ['silk', arcSilk], ['edge', crescent]] as const) {
+        const under = layer === 'ink', material = mat(code, !under)
+        if (under) material.vertexShader = vertex.replace('vec4 mv=modelViewMatrix*vec4(position,1.);', `
+          vec3 ink=position;
+          ink.xz*=1.-.092*(1.-uv.y)*sin(3.14159*uv.x);
+          vec4 mv=modelViewMatrix*vec4(ink,1.);`)
+        material.uniforms.tint.value = new T.Color(color)
+        material.userData.seconds = glowTime * (under ? 1.35 : 1)
+        const mesh = new T.Mesh(geometry, material)
+        mesh.name = 'blade-' + layer
+        mesh.renderOrder = under ? 4 : layer === 'silk' ? 5 : 6
+        const scale = e.size * (wave ? .94 : enemy ? .85 : heavy ? .88 : .83) * (under ? 1.012 : 1)
+        mesh.scale.set(left ? -scale : scale, scale * (wave ? .19 : 1), scale)
+        mesh.position.y = (wave ? .13 : height - .21 * scale) - (under ? .032 : 0)
+        mesh.rotation.set(wave ? 0 : -.10 - slope * .38, 0,
+          wave ? 0 : (heavy ? -.98 : left ? -.41 : finisher ? .15 : .27) + slope)
         g.add(mesh)
       }
     } else if (e.type === 'blink') {
@@ -596,30 +748,125 @@ export class Effects {
     }
     buffer.needsUpdate = true
   }
-  private warning() {
-    const arc = plane(
-      5,
-      shader(
-        new T.Color(0x772e27),
-        `vec2 p=(u-.5)*2.;float a=atan(p.x,-p.y),r=length(p);
-      float n=texture2D(noiseMap,vec2(a*2.1,.19)).r;float taper=1.-smoothstep(.29,.72,abs(a));
-      float mark=exp(-abs(r-.79-.046*n)*106.)*taper*smoothstep(.17,.59,n);
-      gl_FragColor=vec4(tint,mark*(.48+.24*age));`,
-        false
-      )
-    )
-    const glint = new T.Mesh(
-      new T.PlaneGeometry(1.66, 1.66),
-      shader(
-        new T.Color(0xb11217),
-        `vec2 p=(u-.5)*2.;float r=length(p);float rays=exp(-abs(p.x)*76.)*exp(-abs(p.y)*4.)+exp(-abs(p.y)*56.)*exp(-abs(p.x)*3.6);
-      float a=(rays+exp(-r*16.)*.6)*(1.-smoothstep(.40,1.,r))*age;
-      gl_FragColor=vec4(mix(vec3(1.52,.028,.016),vec3(2.3,1.15,.68),exp(-r*21.)),a);`
-      )
-    )
-    glint.renderOrder = 8
-    this.root.add(arc, glint)
-    return { arc, glint }
+  private warning(key: string, shape: MarkShape, reach: number) {
+    this.seenMarks.add(key)
+    const old = this.marks.get(key)
+    if (old?.shape === shape) return old
+    if (old) this.release(old)
+    const lock = shape === 'seal', root = new T.Group()
+    const floorMat = shader(new T.Color(), lock ? deathSeal : chargeSeal, false)
+    const signMat = shader(new T.Color(), lock ? deathSeal : dangerGlint, false)
+    if (!lock) {
+      floorMat.uniforms.releaseAt = { value: 1 }
+      floorMat.fragmentShader = 'uniform float releaseAt;\n' + floorMat.fragmentShader
+    }
+    this.letters ??= sealAtlas()
+    for (const m of lock ? [floorMat, signMat] : [signMat]) {
+      m.uniforms.seals = { value: this.letters }
+      m.fragmentShader = stampSample + m.fragmentShader
+    }
+    const floor = new T.Mesh(markGeometry(shape, reach), floorMat)
+    const size = lock ? .88 : 1.12
+    const sign = new T.Mesh(new T.PlaneGeometry(size, size), signMat)
+    floor.name = lock ? 'execution-ground' : 'charge-ground'
+    sign.name = lock ? 'execution-chest' : 'danger-glint'
+    floor.frustumCulled = false
+    floor.renderOrder = 3
+    sign.renderOrder = 9
+    sign.material.depthTest = false
+    root.name = key
+    root.add(floor, sign)
+    this.root.add(root)
+    const mark = { shape, root, floor, sign, mats: [floorMat, signMat], opened: 0, remaining: 0 }
+    this.marks.set(key, mark)
+    return mark
+  }
+  private updateMarks(s: World, t: number, cam: T.Camera, figures: Map<string, Figure>) {
+    this.seenMarks.clear()
+    for (const foe of s.enemies) {
+      if (s.ruleset !== '2.0' || foe.hp <= 0) continue
+      const y = groundY(foe.x, foe.z) + foe.y
+      if (foe.mode === 'windup' || foe.mode === 'cast' || perilous(foe)) {
+        const lance = foe.mode === 'cast' || foe.mode === 'rushAim'
+        const m = this.warning('warning-' + foe.id, lance ? 'lance' : 'fan', lance ? 4.15 : 2.67)
+        const duration = Math.max(1, foe.duration)
+        // Cast includes recovery: the projectiles leave on frame 32 of the 53-frame clip.
+        const release = foe.mode === 'cast' ? Math.min(32, duration) : duration
+        drapeMark(m.floor, foe.x, foe.z, foe.facing)
+        m.floor.material.uniforms.age.value = T.MathUtils.clamp(foe.age / duration, 0, 1)
+        m.floor.material.uniforms.releaseAt.value = release / duration
+        m.floor.material.uniforms.clock.value = t
+        const grip = figures.get(foe.id)?.gripMeasurement()
+        if (grip) m.sign.position.fromArray(grip.tip)
+        else m.sign.position.set(foe.x, y + 1.58, foe.z)
+        m.sign.position.y = Math.max(m.sign.position.y, y + 1.35)
+        m.sign.quaternion.copy(cam.quaternion)
+        const until = release - foe.age
+        const flash = Math.exp(-(((until - .22 * 60) / 2.8) ** 2))
+        m.sign.material.uniforms.age.value = until < 0 ? 0 : .16 + .21 * (1 - T.MathUtils.smoothstep(until, 0, 14)) + .78 * flash
+      }
+      if (foe.parryWindow > 0) {
+        const m = this.warning('execute-' + foe.id, 'seal', 1.24)
+        if (foe.parryWindow > m.remaining) m.opened = s.frame
+        m.remaining = foe.parryWindow
+        const elapsed = Math.max(0, (s.frame - m.opened) / 60)
+        drapeMark(m.floor, foe.x, foe.z, 0)
+        m.sign.position.set(foe.x, y + 1.15, foe.z)
+        m.sign.quaternion.copy(cam.quaternion)
+        for (const mat of m.mats) mat.uniforms.age.value = elapsed
+      }
+    }
+    for (const [key, m] of this.marks) {
+      if (this.seenMarks.has(key)) continue
+      this.release(m)
+      this.marks.delete(key)
+    }
+    if (!this.marks.size && this.letters) {
+      this.letters.dispose()
+      this.letters = undefined
+    }
+  }
+  private makeBolt(id: number): Projectile {
+    const root = new T.Group(), hostile = revenantWisp('bolt'), mats: T.ShaderMaterial[] = []
+    // The stock wisp is a shared template. Its two point clouds use one buffer.
+    // Give the live bolt ownership so deleting it cannot invalidate another bolt.
+    const geometries = new Map<T.BufferGeometry, T.BufferGeometry>()
+    hostile.traverse(o => {
+      if (!(o instanceof T.Mesh || o instanceof T.Points)) return
+      const shared = o.geometry
+      if (!geometries.has(shared)) geometries.set(shared, shared.clone())
+      o.geometry = geometries.get(shared)!
+      o.userData.ownedGeometry = true
+      o.material = o.material.clone()
+      o.material.uniforms.clock = spiritClock
+      mats.push(o.material)
+    })
+    hostile.name = 'hostile-wisp'
+    root.name = 'orb-' + id
+    root.add(hostile)
+    this.root.add(root)
+    return { root, mats, hostile }
+  }
+  private returnTrail(bolt: Projectile) {
+    const root = new T.Group(), mat = shader(new T.Color(), boltFrag)
+    mat.uniforms.clock = spiritClock
+    mat.vertexShader = `varying vec2 u;uniform float clock;
+      void main(){u=uv;float width=(.031+.11*sin(3.14159*u.y))*(.74+.26*u.y);
+      float twist=u.y*4.6+clock*4.;
+      vec3 p=vec3((u.x*2.-1.)*width,.033*sin(u.y*13.-clock*10.)*sin(3.14159*u.y),(u.y-1.)*.89);
+      p.xy=mat2(cos(twist),-sin(twist),sin(twist),cos(twist))*p.xy;
+      gl_Position=projectionMatrix*modelViewMatrix*vec4(p,1.);}`
+    const geometry = new T.PlaneGeometry(1, 1, 1, 20)
+    for (let i = 0; i < 2; i++) {
+      const ribbon = new T.Mesh(geometry, mat)
+      ribbon.rotation.z = i * Math.PI / 2
+      ribbon.frustumCulled = false
+      root.add(ribbon)
+    }
+    root.name = 'parried-lightning'
+    bolt.mats.push(mat)
+    bolt.root.add(root)
+    return root
   }
   update(s: World, t: number, cam: T.PerspectiveCamera, figures: Map<string, Figure>) {
     const used = this.used
@@ -651,7 +898,7 @@ export class Effects {
         continue
       let v = this.active.get(e.id)
       if (!v) {
-        v = this.create(e, figures)
+        v = this.create(e, figures, s.player.id)
         this.active.set(e.id, v)
       }
       used.add(e.id)
@@ -667,6 +914,14 @@ export class Effects {
         m.uniforms.clock.value = t
       }
       v.ghosts?.forEach((m, i) => (m.opacity = (1 - age) * (0.105 + i * 0.055)))
+      if (v.scar) {
+        const { mesh, target, follow } = v.scar
+        mesh.visible = figures.get(e.owner) === target
+        if (mesh.visible) {
+          target.root.updateMatrixWorld(true)
+          mesh.position.copy(v.root.worldToLocal(follow(this.projected)))
+        }
+      }
       if (v.air) {
         v.air.quaternion.copy(v.root.quaternion).invert().multiply(cam.quaternion)
         if (age < 0.52) {
@@ -736,51 +991,27 @@ export class Effects {
         this.release(v)
         this.drops.delete(id)
       }
-    const warns = new Set<string>()
-    for (const a of s.enemies) {
-      if (!perilous(a)) continue
-      let w = this.warnings.get(a.id)
-      if (!w) {
-        w = this.warning()
-        this.warnings.set(a.id, w)
-      }
-      w.arc.position.set(a.x, groundY(a.x, a.z) + 0.082, a.z)
-      w.arc.rotation.set(-Math.PI / 2, 0, -a.facing + Math.PI)
-      const fraction = a.age / Math.max(1, a.duration)
-      w.arc.material.uniforms.age.value = fraction
-      const grip = figures.get(a.id)?.gripMeasurement()
-      if (grip) w.glint.position.fromArray(grip.tip)
-      else w.glint.position.set(a.x, groundY(a.x, a.z) + 1.38, a.z)
-      w.glint.quaternion.copy(cam.quaternion)
-      w.glint.rotateZ(0.39)
-      w.glint.material.uniforms.age.value = Math.exp(-Math.pow((fraction - 0.55) / 0.2, 2))
-      warns.add(a.id)
-    }
-    for (const [id, w] of this.warnings)
-      if (!warns.has(id)) {
-        for (const m of [w.arc, w.glint]) {
-          m.removeFromParent()
-          m.geometry.dispose()
-          m.material.dispose()
-        }
-        this.warnings.delete(id)
-      }
+    this.updateMarks(s, t, cam, figures)
     spiritClock.value = t
     const orbs = new Set<number>()
     for (const orb of s.orbs) {
       orbs.add(orb.id)
-      let o = this.projectiles.get(orb.id)
-      if (!o) {
-        o = revenantWisp('bolt')
-        this.projectiles.set(orb.id, o)
-        this.root.add(o)
+      let bolt = this.projectiles.get(orb.id)
+      if (!bolt) {
+        bolt = this.makeBolt(orb.id)
+        this.projectiles.set(orb.id, bolt)
       }
-      o.position.set(orb.x, groundY(orb.x, orb.z) + 0.86, orb.z)
-      o.rotation.y = Math.atan2(orb.dx, orb.dz)
+      const reflected = s.ruleset === '2.0' && orb.owner === s.player.id
+      bolt.root.position.set(orb.x, groundY(orb.x, orb.z) + .86, orb.z)
+      bolt.root.rotation.y = Math.atan2(orb.dx, orb.dz)
+      bolt.root.scale.setScalar(reflected ? 1.35 : 1)
+      if (reflected) bolt.returned ??= this.returnTrail(bolt)
+      bolt.hostile.visible = !reflected
+      if (bolt.returned) bolt.returned.visible = reflected
     }
-    for (const [id, o] of this.projectiles)
+    for (const [id, bolt] of this.projectiles)
       if (!orbs.has(id)) {
-        o.removeFromParent()
+        this.release(bolt)
         this.projectiles.delete(id)
       }
   }

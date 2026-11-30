@@ -8,6 +8,120 @@ const radians = T.MathUtils.degToRad
 const world = (joint: T.Object3D) => joint.getWorldPosition(vector())
 const rotation = (joint: T.Object3D) => joint.getWorldQuaternion(new T.Quaternion())
 
+// C01's source positions are in bind-pose metres. Select the loose material there,
+// then displace the posed skin in world metres (the imported armature is scaled .01).
+const clothVertex = `
+  #include <skinning_vertex>
+  #ifdef USE_SKINNING
+    vec3 rest = position;
+    float hair = smoothstep(1.48, 1.515, rest.y) * (1. - smoothstep(1.60, 1.75, rest.y))
+      * smoothstep(.064, .153, -rest.z) * (1. - smoothstep(.085, .14, abs(rest.x)));
+    float hem = smoothstep(.35, .47, rest.y) * (1. - smoothstep(.72, .92, rest.y))
+      * smoothstep(.103, .182, length(rest.xz * vec2(.81, 1.2)))
+      * (1. - smoothstep(.25, .31, abs(rest.x)));
+    float loose = max(hair, .82 * hem);
+    float gust = sin(clothTime * 3.1 + rest.y * 8. + rest.x * 9.);
+    vec3 drift = vec3(clothOffset.x + .008 * gust, .003 * gust, clothOffset.y
+      + .005 * sin(clothTime * 2.3 + rest.z * 11.));
+    drift *= min(1., .14 / max(.0001, length(drift)));
+    transformed += mat3(bindMatrixInverse) * (loose * drift);
+  #endif`
+
+export class HeroClothSpring {
+  readonly offset = { value: new T.Vector2() }
+  private clock = { value: 0 }
+  private velocity = new T.Vector2()
+  private supportVelocity = new T.Vector2()
+  private lastSupport = new T.Vector2()
+  private speed = new T.Vector2()
+  private target = new T.Vector2()
+  private displacement = new T.Vector2()
+  private head: T.Object3D | undefined
+  private hand: T.Object3D | undefined
+  private point = new T.Vector3()
+  private lastHeading = 0
+  private lastFrame = -1
+
+  constructor(rig: T.Object3D) {
+    this.head = rig.getObjectByName('Head')
+    this.hand = rig.getObjectByName('RightHand')
+    const dress = (material: T.Material) => {
+      const original = material.onBeforeCompile.bind(material)
+      const key = material.customProgramCacheKey()
+      material.onBeforeCompile = (shader, renderer) => {
+        original(shader, renderer)
+        shader.uniforms.clothOffset = this.offset
+        shader.uniforms.clothTime = this.clock
+        shader.vertexShader = 'uniform vec2 clothOffset; uniform float clothTime;\n' +
+          shader.vertexShader.replace('#include <skinning_vertex>', clothVertex)
+      }
+      material.customProgramCacheKey = () => key + '-cloth-inertia'
+      material.needsUpdate = true
+    }
+    rig.traverse(mesh => {
+      if (!(mesh instanceof T.SkinnedMesh)) return
+      const materials = Array.isArray(mesh.material) ? mesh.material : [mesh.material]
+      materials.forEach(dress)
+      const depth = new T.MeshDepthMaterial({ depthPacking: T.RGBADepthPacking })
+      dress(depth)
+      mesh.customDepthMaterial = depth
+      materials[0].addEventListener('dispose', () => depth.dispose())
+    })
+  }
+
+  update(x: number, z: number, heading: number, frame: number, time: number) {
+    this.clock.value = time
+    if (frame === this.lastFrame) return
+    // The tied hair follows the skull, and the sword arm tugs the mantle on resheathing.
+    let sx = x, sz = z
+    if (this.head) {
+      this.head.getWorldPosition(this.point)
+      sx += .32 * (this.point.x - x)
+      sz += .32 * (this.point.z - z)
+    }
+    if (this.hand) {
+      this.hand.getWorldPosition(this.point)
+      sx += .075 * (this.point.x - x)
+      sz += .075 * (this.point.z - z)
+    }
+    const dt = (frame - this.lastFrame) / 60
+    this.speed.set(sx - this.lastSupport.x, sz - this.lastSupport.y)
+    const reset = this.lastFrame < 0 || dt <= 0 || dt > .16 || this.speed.length() > Math.max(1.5, dt * 32)
+    const yaw = Math.atan2(Math.sin(heading - this.lastHeading), Math.cos(heading - this.lastHeading))
+    this.lastSupport.set(sx, sz)
+    this.lastHeading = heading
+    this.lastFrame = frame
+    if (reset) {
+      this.offset.value.set(0, 0)
+      this.velocity.set(0, 0)
+      this.supportVelocity.set(0, 0)
+      return
+    }
+    const turn = .16 * T.MathUtils.clamp(yaw / dt, -16, 16)
+    this.speed.multiplyScalar(1 / dt)
+    this.speed.x -= turn * Math.cos(heading)
+    this.speed.y += turn * Math.sin(heading)
+    const offset = this.offset.value, velocity = this.velocity
+    velocity.addScaledVector(this.supportVelocity, .47).addScaledVector(this.speed, -.47)
+    this.supportVelocity.copy(this.speed)
+    this.target.copy(this.speed).multiplyScalar(-.008).clampLength(0, .075)
+
+    // Exact damped oscillator over this simulation interval. Re-rendering a frozen
+    // frame, changing refresh rate or skipping a couple of ticks consumes no extra impulse.
+    const omega = 14, damping = .48 * omega, wd = Math.sqrt(omega * omega - damping * damping)
+    const decay = Math.exp(-damping * dt), sine = Math.sin(wd * dt) / wd, cosine = Math.cos(wd * dt)
+    this.displacement.subVectors(offset, this.target)
+    offset.copy(this.target).addScaledVector(this.displacement, decay * (cosine + damping * sine))
+      .addScaledVector(velocity, decay * sine)
+    velocity.multiplyScalar(decay * (cosine - damping * sine))
+      .addScaledVector(this.displacement, -decay * omega * omega * sine)
+    if (offset.lengthSq() > .14 ** 2) {
+      offset.setLength(.14)
+      velocity.addScaledVector(offset, -Math.max(0, velocity.dot(offset)) / offset.lengthSq())
+    }
+  }
+}
+
 function setRotation(joint: T.Object3D, desired: T.Quaternion) {
   joint.quaternion.copy(rotation(joint.parent!).invert().multiply(desired)).normalize()
   joint.updateWorldMatrix(false, true)

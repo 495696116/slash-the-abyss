@@ -2,12 +2,16 @@ import { presentationReady, type Presentation } from './cutscenes'
 import { dialogue, dialogueMix, perilous, speaker } from './beats'
 import { brotherCalls } from './brothers'
 import { catalog, type AssetMap } from './library'
+import { bridgeSouth } from './route'
 import type { Effect, World } from './types'
 type VoiceLine = { id: string; text: string; role: string }
 type Loop = { element: HTMLAudioElement; gain: GainNode; pauseTimer?: number }
 const effectsGain = 0.86
 const musicGain = effectsGain / 3
-const impactLevel = 0.69
+const confirmationGain = .62
+// The score's fader, through the music bus, sits at 35% of a full confirmation.
+const scoreLevel = confirmationGain * 1.05
+const impactLevel = .56
 // Each partial has its own decay so the struck metal loses its bright edge before the body stops ringing.
 function partial(ctx: BaseAudioContext, out: AudioNode, when: number, hz: number, level: number,
   duration: number, endHz = hz, attack = .005) {
@@ -21,6 +25,62 @@ function partial(ctx: BaseAudioContext, out: AudioNode, when: number, hz: number
   tone.onended = () => { tone.disconnect(); gain.disconnect() }
   tone.start(when)
   tone.stop(when + duration)
+}
+function grit(ctx: BaseAudioContext, out: AudioNode, noise: AudioBuffer, when: number, hz: number,
+  endHz: number, level: number, duration: number, attack: number, q: number) {
+  const source = ctx.createBufferSource(), band = ctx.createBiquadFilter(), gain = ctx.createGain()
+  source.buffer = noise
+  band.type = 'bandpass'
+  band.Q.value = q
+  band.frequency.setValueAtTime(hz, when)
+  if (endHz !== hz) band.frequency.exponentialRampToValueAtTime(endHz, when + duration)
+  gain.gain.setValueAtTime(0, when)
+  gain.gain.linearRampToValueAtTime(level, when + attack)
+  gain.gain.exponentialRampToValueAtTime(.0001, when + duration)
+  source.connect(band).connect(gain).connect(out)
+  source.onended = () => { source.disconnect(); band.disconnect(); gain.disconnect() }
+  source.start(when, Math.random() * (noise.duration - duration), duration)
+}
+function parryRing(ctx: BaseAudioContext, bus: AudioNode, noise: AudioBuffer, now: number) {
+  partial(ctx, bus, now, 88, .21, .090, 42, .003)
+  grit(ctx, bus, noise, now, 2800, 2800, .17, .035, .002, 2.8)
+  // A pair of freely decaying modes lets the edge ring after the scrape has stopped.
+  partial(ctx, bus, now, 2340, .12, .420, 2340, .002)
+  partial(ctx, bus, now, 3510, .064, .408, 3510, .003)
+}
+function clangPair(ctx: BaseAudioContext, bus: AudioNode, buffer: AudioBuffer, when: number) {
+  for (const [cents, pan, lag, level, decay] of [[-6, -.26, 0, .80, .48], [8, .34, .008, .28, .32]]) {
+    const source = ctx.createBufferSource(), gain = ctx.createGain(), position = ctx.createStereoPanner()
+    const at = when + lag
+    source.buffer = buffer
+    source.detune.value = cents
+    position.pan.value = pan
+    gain.gain.setValueAtTime(0, at)
+    gain.gain.linearRampToValueAtTime(level, at + .002)
+    gain.gain.setValueAtTime(level, at + .054)
+    gain.gain.exponentialRampToValueAtTime(.0001, at + decay)
+    source.connect(gain).connect(position).connect(bus)
+    source.onended = () => { source.disconnect(); gain.disconnect(); position.disconnect() }
+    source.start(at)
+    source.stop(at + decay)
+  }
+}
+function bladeAccent(ctx: BaseAudioContext, bus: AudioNode, noise: AudioBuffer, kind: 'execute' | 'break' | 'heavy') {
+  const now = ctx.currentTime, execute = kind === 'execute', broken = kind === 'break'
+  const intake = execute ? .048 : .030, strike = now + intake
+  partial(ctx, bus, now, 48, .075, intake - .006, 81, intake * .48)
+  partial(ctx, bus, strike, execute ? 128 : 107, execute ? .32 : .24, .19, 47, .003)
+  grit(ctx, bus, noise, strike, broken ? 3400 : 1850, 560, .24, execute ? .15 : .095, .005, 1.35)
+  partial(ctx, bus, strike + .004, broken ? 1790 : 1170, .095, execute ? .32 : .21)
+  return strike
+}
+function footfall(ctx: BaseAudioContext, bus: AudioNode, noise: AudioBuffer, e: Effect) {
+  const now = ctx.currentTime, stone = e.z <= bridgeSouth
+  const weight = .6 + Math.min(.4, (e.force ?? .12) * 2.2)
+  grit(ctx, bus, noise, now, stone ? 1150 : 1780, stone ? 460 : 840,
+    weight * (stone ? .075 : .092), stone ? .041 : .079, .005, .85)
+  if (stone) partial(ctx, bus, now, 196, weight * .043, .055, 111)
+  else grit(ctx, bus, noise, now + .022, 2350, 1250, weight * .044, .056, .009, 1.15)
 }
 function lootChime(ctx: BaseAudioContext, bus: AudioNode, rare: boolean, pickup: boolean) {
   const now = ctx.currentTime, base = rare ? 932 : 659
@@ -78,6 +138,7 @@ export class AudioDirector {
   private ctx: AudioContext | null = null
   private master: GainNode | null = null
   private effects: GainNode | null = null
+  private confirmation: GainNode | null = null
   private music: GainNode | null = null
   private voice: GainNode | null = null
   private samples = new Map<string, Promise<AudioBuffer>>()
@@ -185,6 +246,7 @@ export class AudioDirector {
       this.ctx = new AudioContext()
       this.master = this.ctx.createGain()
       this.effects = this.ctx.createGain()
+      this.confirmation = this.ctx.createGain()
       this.music = this.ctx.createGain()
       this.voice = this.ctx.createGain()
       const limiter = this.ctx.createDynamicsCompressor()
@@ -192,10 +254,12 @@ export class AudioDirector {
       limiter.ratio.value = 6
       this.master.connect(limiter).connect(this.ctx.destination)
       this.effects.connect(this.master)
+      this.confirmation.connect(this.effects)
       this.music.connect(this.master)
       this.voice.connect(this.master)
       this.master.gain.value = this.muted || this.cinemaOn ? 0 : 0.83
       this.effects.gain.value = effectsGain
+      this.confirmation.gain.value = confirmationGain
       this.music.gain.value = musicGain
       this.voice.gain.value = 1
       this.thunder = this.ctx.createBuffer(1, Math.floor(this.ctx.sampleRate * .94), this.ctx.sampleRate)
@@ -217,9 +281,9 @@ export class AudioDirector {
             .filter(([k]) => k !== 'wind')
             .flatMap(([, v]) => v)
         ))
-          void this.buffer(url)
+          void this.buffer(url).catch(() => {})
         const wind = this.bank.wind?.[0]
-        if (wind) this.loop('wind', wind, this.effects!, 0.23)
+        if (wind) this.loop('wind', wind, this.effects!, .13)
       })
     }
     if (this.loops.get(this.musicMode)?.element.paused) this.musicMode = ''
@@ -288,17 +352,23 @@ export class AudioDirector {
     l.gain.gain.linearRampToValueAtTime(volume, now + 0.75)
     return l
   }
-  private async sample(id: string, volume: number) {
+  private async pickSample(id: string) {
     const direct = this.replacements.sfx[id === 'peril' ? 'parry_clang_heavy' : id]
     const options = direct ? [direct] : this.bank[id] || []
     if (!options.length) return
     const variants = options.length > 1 ? options.filter((x) => x !== this.prev.get(id)) : options
     const url = variants[Math.floor(Math.random() * variants.length)]
     this.prev.set(id, url)
-    const ctx = this.ctx!,
-      b = await this.buffer(url),
-      source = ctx.createBufferSource(),
-      g = ctx.createGain()
+    const b = await this.buffer(url).catch(() => null)
+    if (!b || this.cinemaOn) return
+    this.heard.sfx.add(id)
+    return b
+  }
+  private async sample(id: string, volume: number, when = 0) {
+    const ctx = this.ctx!, b = await this.pickSample(id)
+    if (!b) return
+    const at = Math.max(ctx.currentTime, when)
+    const source = ctx.createBufferSource(), g = ctx.createGain()
     source.buffer = b
     source.playbackRate.value = 0.94 + Math.random() * 0.12
     g.gain.value = volume
@@ -307,9 +377,8 @@ export class AudioDirector {
       source.playbackRate.value = 1.62
       g.gain.setValueAtTime(volume, ctx.currentTime)
       g.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.23)
-      source.start(0, 0.035, 0.36)
-    } else source.start()
-    this.heard.sfx.add(id)
+      source.start(at, 0.035, 0.36)
+    } else source.start(at)
     source.onended = () => {
       source.disconnect()
       g.disconnect()
@@ -327,21 +396,30 @@ export class AudioDirector {
       return
     }
     if (e.type === 'earthStrike' && e.source === 'sword_judgment') return
-    if (e.type === 'parry' && e.emphasis === 'parry' && this.ctx && this.effects) {
-      const ctx = this.ctx, now = ctx.currentTime
-      // Short, inharmonic bronze partials above the sampled metal attack.
-      for (const [hz, level, decay] of [[2180, 0.13, 0.32], [3540, 0.065, 0.19]]) {
-        const tone = ctx.createOscillator(), envelope = ctx.createGain()
-        tone.frequency.value = hz
-        envelope.gain.setValueAtTime(0, now)
-        envelope.gain.linearRampToValueAtTime(level, now + 0.005)
-        envelope.gain.exponentialRampToValueAtTime(0.0001, now + decay)
-        tone.connect(envelope).connect(this.effects)
-        tone.onended = () => { tone.disconnect(); envelope.disconnect() }
-        tone.start(now)
-        tone.stop(now + decay)
-      }
+    if (e.type === 'parry' && this.ctx && this.confirmation && this.swordWind) {
+      const ctx = this.ctx, bus = this.confirmation, strike = ctx.currentTime + .006
+      parryRing(ctx, bus, this.swordWind, strike)
+      const key = this.replacements.sfx.parry_clang_heavy ? 'parry_clang_heavy' : 'parry'
+      void this.pickSample(key).then(buffer => {
+        if (buffer) clangPair(ctx, bus, buffer, Math.max(ctx.currentTime, strike))
+      })
       this.heard.sfx.add('parryBell')
+      return
+    }
+    // The execution draw has its own accent. Its later contact keeps the armor sample.
+    const accent = e.type === 'bladeImpact' && e.emphasis !== 'execute' ? e.emphasis : e.type
+    if ((accent === 'break' || accent === 'heavy' || accent === 'execute') && this.ctx && this.effects && this.swordWind) {
+      const strike = bladeAccent(this.ctx, this.effects, this.swordWind, accent)
+      const key = accent === 'execute' ? 'heavy_slash_whoosh' : 'hit_flesh_armor'
+      const fallback = accent === 'execute' ? 'swing' : 'hit'
+      void this.sample(this.replacements.sfx[key] ? key : fallback, impactLevel, strike)
+      return
+    }
+    if (e.type === 'footprint' && this.ctx && this.effects && this.swordWind) {
+      footfall(this.ctx, this.effects, this.swordWind, e)
+      if (this.bank.step?.length) void this.sample('step', .07)
+      this.heard.sfx.add('footprint')
+      return
     }
     if (e.type === 'ignition' && this.ctx && this.thunder && this.effects) {
       const rumble = this.ctx.createBufferSource()
@@ -375,12 +453,11 @@ export class AudioDirector {
       {
         heavySlash: 'heavy_slash_whoosh',
         bladeImpact: 'hit_flesh_armor',
-        parry: 'parry_clang_heavy',
         abyssGateOpen: 'abyss_gate_open'
       } as Record<string, string>
     )[e.type]
     if (direct && this.replacements.sfx[direct]) {
-      void this.sample(direct, e.type === 'abyssGateOpen' ? 1.14 : e.type === 'parry' ? 1.15 : impactLevel)
+      void this.sample(direct, e.type === 'abyssGateOpen' ? 1.14 : impactLevel)
       return
     }
     const group =
@@ -391,31 +468,16 @@ export class AudioDirector {
           enemySlash: 'swing',
           hit: 'hit',
           bladeImpact: 'hit',
-          parry: 'parry',
           shield: 'parry',
           clash: 'parry',
-          execute: 'parry',
           drink: 'drink',
-          footprint: 'step',
           ignition: 'magic',
           earthStrike: 'magic',
           thrust: 'swing',
           wound: 'hit'
         } as Record<string, string>
       )[e.type] || (/nova|cleave|triple|chain|vortex|phantom/.test(e.type) ? 'magic' : '')
-    if (group)
-      void this.sample(
-        group,
-        e.type === 'parry'
-          ? 1.35
-          : group === 'step'
-            ? 0.13
-            : group === 'swing'
-              ? 0.53
-              : group === 'hit'
-                ? impactLevel
-                : 0.73
-      )
+    if (group) void this.sample(group, group === 'swing' ? .53 : group === 'hit' ? impactLevel : .73)
   }
   private duckMusic(speaking: boolean) {
     if (!this.music || !this.ctx) return
@@ -523,7 +585,7 @@ export class AudioDirector {
             }
           }, 780)
         }
-      if (this.tracks[musicMode]) this.loop(musicMode, this.tracks[musicMode], this.music!, impactLevel)
+      if (this.tracks[musicMode]) this.loop(musicMode, this.tracks[musicMode], this.music!, scoreLevel)
     }
     // A simulation step can enter a movie one frame before its player opens.
     if (sceneWillNarrate) return
