@@ -1,4 +1,96 @@
 import * as T from 'three'
+import { dialogue, filmCues, scoreDialogue, speaker, type FilmCue } from './beats'
+import { CutsceneManager, presentationReady, refreshPresentation, type Slot } from './cutscenes'
+
+// Register the script before the audio director prepares its first cast.
+export const storyReady = presentationReady.then(scoreDialogue)
+export const refreshStory = () => refreshPresentation().then(scoreDialogue)
+
+export class StoryFilms extends CutsceneManager {
+  private caption = document.createElement('div')
+  private role = document.createElement('small')
+  private line = document.createElement('span')
+  private cue?: FilmCue
+  private take?: HTMLAudioElement
+  private frame = 0
+  private restoreCast?: () => void
+
+  constructor(mix: (active: boolean) => void, private silent: () => boolean, toggleMute: () => void) {
+    super(mix, silent, toggleMute)
+    this.caption.className = 'film-dialogue'
+    this.caption.setAttribute('aria-live', 'polite')
+    this.caption.append(this.role, this.line)
+  }
+
+  override play(slot: Slot, onEnd: () => void) {
+    if (this.playing) return false
+    this.clearTrack()
+    const cast = this.assets
+    void scoreDialogue(cast)
+    const voice = cast.audio.voice
+    // The original bridge painting splices two long takes mid-sentence. The new
+    // performances start at zero and follow the same two cues as the authored MP4.
+    if (slot === 'brothers') {
+      cast.audio.voice = { ...voice, b1_intro: '', b2_intro: '' }
+      this.restoreCast = () => { cast.audio.voice = voice }
+    }
+    if (!super.play(slot, onEnd)) {
+      this.clearTrack()
+      return false
+    }
+    const layer = document.querySelector<HTMLElement>('.pavo-film[data-slot="' + slot + '"]')!
+    layer.classList.add('has-film-script')
+    const tick = () => {
+      if (!this.playing || !layer.isConnected) { this.clearTrack(); return }
+      const painting = layer.querySelector<HTMLElement>('.paint-frame')
+      const video = layer.querySelector('video')
+      if (!layer.hidden && (painting || video)) {
+        if (this.caption.parentElement !== layer) layer.append(this.caption)
+        const elapsed = painting ? Number(painting.dataset.elapsed || 0) : video!.currentTime
+        const duration = painting ? 8.65 : video!.duration
+        const u = elapsed / duration
+        const next = filmCues[slot].find((cue) => u >= cue.from && u < cue.until)
+        if (next !== this.cue) {
+          this.take?.pause()
+          this.take = undefined
+          this.cue = next
+          if (next) {
+            this.role.textContent = speaker(next.line)
+            this.line.textContent = next.text || dialogue[next.line]
+            if (slot === 'brothers' && painting && voice[next.line]) {
+              const take = this.take = new Audio(voice[next.line])
+              take.muted = this.silent()
+              void take.play().then(() => this.heard.add(new URL(take.src).pathname)).catch(() => {})
+            }
+          }
+        }
+        this.caption.hidden = !next
+      }
+      this.frame = requestAnimationFrame(tick)
+    }
+    this.frame = requestAnimationFrame(tick)
+    return true
+  }
+
+  override syncMute() {
+    super.syncMute()
+    if (this.take) this.take.muted = this.silent()
+  }
+  override reset() {
+    super.reset()
+    this.clearTrack()
+  }
+  private clearTrack() {
+    cancelAnimationFrame(this.frame)
+    this.restoreCast?.()
+    this.restoreCast = undefined
+    this.take?.pause()
+    this.take = undefined
+    this.cue = undefined
+    this.caption.hidden = true
+    this.caption.remove()
+  }
+}
 
 const vertex = 'varying vec2 st;void main(){st=position.xy*.5+.5;gl_Position=vec4(position,1.);}'
 const target = (depth = false) =>
@@ -17,6 +109,7 @@ export class Film {
   private down: T.ShaderMaterial
   private finish: T.ShaderMaterial
   private halos = Array.from({ length: 8 }, () => new T.Vector4())
+  private hiddenLabels: T.Sprite[] = []
   private cameraSpace = new T.Vector3()
   constructor() {
     this.source.depthTexture = new T.DepthTexture(1, 1, T.UnsignedIntType)
@@ -146,7 +239,23 @@ export class Film {
     }
     for (; n < this.halos.length; n++) this.halos[n].set(0, 0, 1, 0)
     r.setRenderTarget(this.source)
-    r.render(scene, camera)
+    if (scene.userData.hideCombatHUD) {
+      // Names and hit text use wide canvas atlases. The lock reticle ignores
+      // depth. Square, depth-tested ward seals remain part of the scenery.
+      scene.traverseVisible((object) => {
+        if (!(object instanceof T.Sprite)) return
+        const atlas = object.material.map?.image
+        if (object.material.depthTest && !(atlas instanceof HTMLCanvasElement && atlas.width > atlas.height)) return
+        object.visible = false
+        this.hiddenLabels.push(object)
+      })
+    }
+    try {
+      r.render(scene, camera)
+    } finally {
+      for (const label of this.hiddenLabels) label.visible = true
+      this.hiddenLabels.length = 0
+    }
     let last = this.source
     this.quad.material = this.down
     for (const [i, b] of this.bloom.entries()) {

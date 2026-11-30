@@ -1,6 +1,6 @@
 import './style.css'
 import { CLIENT_ORACLE_TIMEOUT_MS } from '../shared/oracle-policy.mjs'
-import { CutsceneManager, presentationReady, refreshPresentation } from './cutscenes'
+import { StoryFilms, storyReady, refreshStory } from './film'
 import { fullstack } from './deployment'
 import { Combat } from './combat'
 import { scanWalkableGrid } from './arena'
@@ -16,7 +16,7 @@ let canvas = document.querySelector<HTMLCanvasElement>('#world')!
 const combat = new Combat(),
   highlight = new HighlightClock(),
   sound = new AudioDirector()
-const films = new CutsceneManager(
+const films = new StoryFilms(
   (active) => {
     clearInput()
     sound.cinema(active)
@@ -133,7 +133,7 @@ async function judge() {
     ['interlude', 'ending', 'victory'].includes(combat.state.phase)
   ) {
     submit({ command: 'judge', verdict })
-    if (stage === 3 && !manual) {
+    if (stage === 3 && !manual && !s.freeTrial) {
       try {
         localStorage.setItem(
           'zy-master-memory-v2',
@@ -179,10 +179,10 @@ function start() {
     // Capture the same inherited memory at the start of an exported input replay.
     combat.reset({ seed: combat.state.seed, initialState: copy(combat.state) })
     manual = false
-    submit({ command: 'start' })
     void films.playLatest('intro', () => {
       sound.skipIntro()
     })
+    submit({ command: 'start' })
     snap = true
   }
 }
@@ -206,6 +206,7 @@ function newRun() {
 }
 const ui = new UI({
   start,
+  listen: () => sound.unlock(),
   command: (c) => {
     sound.unlock()
     clearInput()
@@ -213,7 +214,16 @@ const ui = new UI({
       judgeKey = ''
       epoch++
     }
-    if (c === 'continue') void refreshPresentation().then((x) => sound.overrides(x.audio))
+    if (c === 'trial' && combat.state.phase === 'title') {
+      if (!ui.canStart) return
+      const souls = [localSoul('三道绯红刀气'), localSoul('弹反时放出连锁雷霆')]
+      combat.reset({ seed: combat.state.seed, stage: 3, initialState: { freeTrial: true, souls } })
+      manual = false
+      snap = true
+      updateUI()
+      return
+    }
+    if (c === 'continue') void refreshStory().then((x) => sound.overrides(x.audio))
     submit({ command: c })
     snap = true
   },
@@ -233,14 +243,15 @@ const ui = new UI({
   }
 })
 let presentationLoaded = false
-void presentationReady.then(() => {
+void storyReady.then((cast) => {
+  sound.overrides(cast.audio)
   presentationLoaded = true
   updateUI()
 })
 function updateUI() {
   const s = combat.state
   ui.setLoading(Math.min(view ? view.progress() : 1, presentationLoaded ? 1 : 0.97), view?.loadError)
-  ui.draw(s)
+  ui.draw(s, films.playing)
   ui.drawProbe(s, frameStats, lastInput)
   void judge()
 }
@@ -255,6 +266,10 @@ window.addEventListener('keydown', (e) => {
       e.preventDefault()
       films.skip()
     }
+    return
+  }
+  if (combat.state.phase === 'title') {
+    ui.titleKey(e)
     return
   }
   if (e.code === 'Escape' && !e.repeat) {
@@ -280,11 +295,6 @@ window.addEventListener('keydown', (e) => {
     return
   }
   if (ui.paused) return
-  if (combat.state.phase === 'title' && e.code === 'Enter' && !e.repeat) {
-    e.preventDefault()
-    start()
-    return
-  }
   const allowed = [
     'KeyW',
     'KeyA',
@@ -473,12 +483,20 @@ function flatDraw(s: World) {
   }
   c.restore()
 }
+let titleRigReady = false
 function render() {
   const s = combat.state,
     t = manual ? s.frame / 60 : playedTime
+  // Bind the rigs for shader warmup, then prime their loaded pose behind the painting.
+  if (s.phase === 'title') {
+    if (!snap && (!view?.ready || titleRigReady)) return
+    titleRigReady = view?.ready ?? true
+  }
   if (manual) highlight.update(s, 0, true)
-  if (view) view.draw(s, t, snap, highlight.strength)
-  else flatDraw(s)
+  if (view) {
+    view.scene.userData.hideCombatHUD = ui.hideCombatHUD
+    view.draw(s, t, snap, highlight.strength)
+  } else flatDraw(s)
   snap = false
 }
 function loop(ts: number) {
@@ -546,7 +564,7 @@ function state() {
     camera: view?.cameraEvidence(),
     assets: view ? { ...view.registry.status } : {},
     assetDetails: view?.assetDetails() || {},
-    ready: (view?.ready ?? true) && presentationLoaded,
+    ready: ui.canStart,
     presentation: films.assets,
     audioPlayback: { ...sound.evidence(), cinema: [...films.heard] },
     cinematicVideo: films.playing,

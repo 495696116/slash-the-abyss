@@ -1,10 +1,11 @@
 import { catalog, type AssetMap } from './library'
+import { dialogue } from './beats'
+import { TitleScreen } from './title-screen'
 import { sentinelName, type Input, type Soul, type World } from './types'
 import { cameraPresets } from './view'
 export const names = ['', '试锋', '破执', '断羁']
 const weather = ['', '山腰残碑古道', '断刃牌坊石桥', '山巅镇渊殿前']
 const numbers = ['', '壹', '贰', '叁']
-const signs = ['', 'Ⅰ', 'Ⅱ', 'Ⅲ']
 const foes: Record<string, string> = {
   elder: '大师兄 · 沈重山',
   swift: '二师兄 · 陆惊鸿',
@@ -30,10 +31,21 @@ const triggerNames: Record<string, string> = {
   combo_finisher: '三连终式觉醒'
 }
 const presets = ['三道绯红次元剑气波', '闪避原地留雷电爆炸残影', '把周围怪物吸过来的黑洞重劈']
+const notices: Record<string, string> = {
+  '正面封锁　·　弹反或绕背': '正面有盾，可弹反或绕背',
+  '师父横刀　·　收势再攻': '师父已架刀',
+  '架势已破　·　轻击一闪': '架势已破，可轻击处决',
+  '踏隙　·　极限闪避': '闪避成功',
+  '完美弹反　·　轻击处决': '弹反成功，可轻击处决',
+  '回身　·　追风斩': '', '一闪　·　断金': '', '八卦镇魂刀阵': '',
+  '饮露回元': '已饮灵丹', '破势剑波　·　踏隙越锋': '剑气将至，可闪避',
+  '灵丹入囊　·　饮药 +1': '灵丹 +1', '赤金魂玉　·　刀势增强': '魂玉 +1',
+  '封印再动　·　第二阵': '前方还有守卫', '余烬醒转　·　终阵': '前方还有守卫'
+}
 const icons: Record<string, string> = {
   sound: '<path d="M3 9h4l5-4v14l-5-4H3z M15 8c3 2 3 6 0 8m3-11c5 4 5 10 0 14"/>',
   mute: '<path d="M3 9h4l5-4v14l-5-4H3z M16 9l5 6m0-6-5 6"/>',
-  help: '<path d="M3 6h18v13H3zM6 9h1m2 0h1m2 0h1m2 0h1m2 0h1M6 12h1m2 0h1m2 0h1m2 0h1m2 0h1M8 16h8"/>',
+  help: '<path d="M6 3h13a2 2 0 0 1 0 4h-1v11m-12-15a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h12a2 2 0 0 0 0-4H7a2 2 0 0 0-2 2m3-10h6m-6 4h5"/>',
   blade: '<path d="m4 20 5-5m-3-3 6 6m-4-4L20 2l-2 7-7 7"/>',
   guard: '<path d="m12 3 8 3v6c0 5-5 8-8 10-3-2-8-5-8-10V6z M12 6v12"/>',
   wave: '<path d="m3 18 6-6-2-1 8-7m-7 16 7-7-2-1 7-7"/>',
@@ -49,6 +61,10 @@ const esc = (s: unknown) =>
     (m) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[m]!
   )
 const key = (s: string) => `<kbd>${s}</kbd>`
+function spoken(line: string | undefined, fallback: string) {
+  if (!line || /断山河|活不过三息|休伤你二师兄/u.test(line)) return esc(fallback)
+  return esc(line.replace(/[！!]+/gu, '。').replace(/—{2,}/gu, '，'))
+}
 function shortInscription(name: string) {
   const letters = [...name].filter((c) => /[\p{L}\p{N}]/u.test(c))
   return letters.length <= 4 ? letters.join('') : [...letters.slice(0, 2), ...letters.slice(-2)].join('')
@@ -94,19 +110,19 @@ const format = (sec: number) =>
   '″'
 const controls = [
   ['W A S D', '移动'],
-  ['左键 / J', '三段连斩 · 弹反后处决'],
-  ['长按左键 / U', '按住 0.26 秒自动重劈'],
-  ['右键 / K', '架刀 · 起手 0.24 秒弹反'],
-  ['空格 / Shift', '闪避 · 收身后 0.38 秒内轻击追斩'],
+  ['左键 / J', '连斩三次，弹反后轻击处决'],
+  ['长按左键 / U', '重劈，鼠标蓄力 0.26 秒'],
+  ['右键 / K', '架刀，起手 0.24 秒可弹反'],
+  ['空格 / Shift', '闪避，收身后轻击可追斩'],
   ['中键 / Tab', '锁敌或解锁 · 滚轮切换对手'],
   ['Q / F', '第一、第二铭刻刀魂'],
-  ['V', '八卦镇魂刀阵 · 召下八柄镇魂巨剑，消耗八成魂力'],
-  ['E / R', '饮用灵丹 · 回复四十五点气血'],
-  ['F3', '状态与输入探针'],
-  ['M / Esc', '声音 / 暂停与招式谱']
+  ['V', '布刀阵，消耗八成魂力'],
+  ['E / R', '饮用灵丹，回复 45 点气血'],
+  ['M / Esc', '静音 / 暂停与键位']
 ]
 export interface Hooks {
   start(): void
+  listen(): void
   command(c: Input['command']): void
   forge(s: string): void
   mute(): void
@@ -116,14 +132,17 @@ export interface Hooks {
   hold(action: string, down: boolean): void
 }
 export class UI {
-  private stage = document.createElement('div')
+  private title: TitleScreen
   private panel = document.createElement('div')
   private hud = document.createElement('div')
   private phaseBanner = document.createElement('div')
+  private awakeningLine = document.createElement('p')
   private tools = document.createElement('div')
   private probe = document.createElement('pre')
   private dialog = document.createElement('dialog')
   private progress = 0
+  private filmPlaying = false
+  private cinematic = false
   private art: AssetMap = {}
   private artReady = false
   private loadError = ''
@@ -139,47 +158,64 @@ export class UI {
   private lastHud = ''
   constructor(private hooks: Hooks) {
     const layer = document.getElementById('interface')!
-    void catalog
-      .then(async (lib) => {
-        this.art = lib.ui
-        await Promise.all(
-          Object.values(this.art).map((url) => {
-            const img = new Image()
-            img.src = url
-            return img.decode()
-          })
-        )
+    this.title = new TitleScreen(hooks.listen)
+    const iconsReady = catalog.then((lib) => {
+      this.art = lib.ui
+      const icons = Object.entries(this.art).filter(([id]) => id.startsWith('icon_'))
+      return Promise.all(icons.map(([, url]) => {
+        const img = new Image()
+        img.src = url
+        return img.decode()
+      }))
+    })
+    void Promise.all([this.title.ready, iconsReady])
+      .then(() => {
         this.artReady = true
-        this.signature = ''
+        this.title.loadingState(this.progress, this.canStart, this.loadError)
       })
       .catch(() => {
-        this.loadError = '题签读取失败，请刷新重试'
+        this.loadError = '山门资源读取失败'
+        this.title.loadingState(this.progress, false, this.loadError)
       })
-    this.stage.className = 'screen-frame'
     this.tools.className = 'tools'
     this.panel.className = 'story'
     this.hud.className = 'hud'
     this.probe.className = 'probe'
     this.probe.hidden = true
     this.phaseBanner.className = 'phase-challenge'
+    this.phaseBanner.id = 'awakening-banner'
+    this.phaseBanner.setAttribute('aria-hidden', 'true')
     this.phaseBanner.hidden = true
-    this.phaseBanner.innerHTML = '<span>萧断岳 · 断刃二式：</span><strong>焚渊裂岳</strong>'
-    layer.append(this.stage, this.tools, this.hud, this.panel, this.phaseBanner, this.probe, this.dialog)
+    this.awakeningLine.className = 'awakening-line'
+    this.awakeningLine.textContent = dialogue.m_phase2_roar
+    this.awakeningLine.hidden = true
+    this.tools.hidden = true
+    layer.append(this.tools, this.hud, this.panel, this.phaseBanner, this.awakeningLine, this.probe, this.dialog)
     this.tools.innerHTML = `<span class="ai-status" aria-live="polite"></span><button data-act="mute" class="icon-btn"></button><button data-act="help" class="icon-btn" aria-label="招式谱与暂停" title="招式谱与暂停 (Esc)">${icon('help')}</button>`
     this.soundIcon()
-    this.dialog.innerHTML = `<div class="book"><button data-act="help" class="close icon-btn" aria-label="关闭招式谱">${icon('close')}</button><div class="chapter">断刃关武备录</div><h2>招式谱</h2><div class="moves">${controls.map(([a, b]) => `<div>${key(a)}<span>${b}</span></div>`).join('')}</div><button class="primary" data-act="help">返回关内 ${icon('arrow')}</button></div>`
+    this.dialog.className = 'mountain-scroll'
+    this.dialog.setAttribute('aria-labelledby', 'book-title')
     this.dialog.addEventListener('cancel', (e) => {
       e.preventDefault()
-      this.help()
+      this.closeBook()
+    })
+    this.dialog.addEventListener('click', (e) => {
+      if (e.target === this.dialog) this.closeBook()
     })
     layer.addEventListener('click', (e) => {
       const b = (e.target as Element).closest<HTMLButtonElement>('button[data-act]')
       if (!b || b.disabled) return
       const act = b.dataset.act!
+      if (this.active?.phase === 'title' && !this.canStart) return
       if (act === 'start') hooks.start()
       else if (act === 'mute') {
         hooks.mute()
-      } else if (act === 'help') this.help()
+      } else if (act === 'motion') {
+        this.title.toggleMotion()
+        this.bookSettings()
+      } else if (act === 'close-book') this.closeBook()
+      else if (act === 'codex' || act === 'settings') this.openBook(act)
+      else if (act === 'help') this.help()
       else if (act === 'retry' || act === 'trial' || act === 'continue') hooks.command(act)
       else if (act === 'replay') hooks.replay()
       else if (act === 'forge' || act === 'preset') {
@@ -218,14 +254,58 @@ export class UI {
     b.setAttribute('aria-label', this.hooks.muted() ? '开启声音' : '静音')
     b.setAttribute('aria-pressed', String(this.hooks.muted()))
     b.title = this.hooks.muted() ? '开启声音 (M)' : '静音 (M)'
+    this.bookSettings()
+  }
+  private bookSettings() {
+    for (const [act, state] of [['mute', !this.hooks.muted()], ['motion', this.title.moves]] as const) {
+      const button = this.dialog.querySelector<HTMLButtonElement>(`[data-act="${act}"]`)
+      if (!button) continue
+      button.setAttribute('aria-pressed', String(state))
+      button.querySelector('b')!.textContent = act === 'motion' && this.title.systemStill ? '跟随系统静止' : state ? '开启' : '关闭'
+      if (act === 'motion') button.disabled = this.title.systemStill
+    }
+  }
+  private openBook(page: 'codex' | 'settings') {
+    if (this.dialog.open || this.cinematic || (this.active?.phase === 'title' && !this.canStart)) return
+    const codex = page === 'codex', home = this.active?.phase === 'title'
+    const bookSwitch = (act: string, label: string) =>
+      `<button type="button" class="book-switch" data-act="${act}"><span>${label}</span><b></b></button>`
+    this.dialog.innerHTML = `<article class="book"><button type="button" class="book-close" data-act="close-book" aria-label="合上卷册">${icon('close')}</button>
+      <h2 id="book-title">${codex ? '断刃宗卷' : '音画键位'}</h2>
+      ${codex ? `<h3>跨劫心境推演 · 破邪铸刀魂</h3>
+      <p>每过一劫，师父都会记下你怎样出刀、架刀和闪避。下一关的守势和他在殿前的刀路，也会随之改变。</p>
+      <p>在古道与断桥收刀后，写下想练的一招。铸成的两道刀魂，分别以 Q、F 施展。</p>`
+        : `<div class="book-settings">${bookSwitch('mute', '游戏声音')}${home ? bookSwitch('motion', '山门背景动态') : ''}</div>`}
+      <h3>键鼠招式谱</h3><div class="moves">${controls.map(([a, b]) => `<div>${key(a)}<span>${b}</span></div>`).join('')}</div>
+      <button type="button" class="book-return" data-act="close-book">${key('Esc')} ${home ? '返回山门' : '返回关内'}</button></article>`
+    this.bookSettings()
+    this.controlOn = true
+    this.dialog.showModal()
+  }
+  private closeBook() {
+    this.controlOn = false
+    if (this.dialog.open) this.dialog.close()
+    this.dialog.replaceChildren()
   }
   help() {
-    this.controlOn = !this.controlOn
-    if (this.controlOn && !this.dialog.open) this.dialog.showModal()
-    else if (this.dialog.open) this.dialog.close()
+    if (this.controlOn) this.closeBook()
+    else this.openBook('settings')
+  }
+  titleKey(e: KeyboardEvent) {
+    if (e.altKey || e.ctrlKey || e.metaKey) return
+    if (!e.repeat) this.hooks.listen()
+    if (e.code === 'KeyM' && !e.repeat) this.hooks.mute()
+    if (this.dialog.open || !this.canStart) return
+    if (e.code === 'Escape' && !e.repeat) {
+      e.preventDefault()
+      this.openBook('settings')
+    } else this.title.key(e)
   }
   get paused() {
-    return this.controlOn
+    return this.controlOn && this.active?.phase !== 'title'
+  }
+  get hideCombatHUD() {
+    return this.cinematic
   }
   setCraft(b: boolean) {
     this.crafting = b
@@ -242,16 +322,11 @@ export class UI {
     if (p !== this.progress || (error && error !== this.loadError)) {
       this.progress = p
       if (error) this.loadError = error
-      this.signature = ''
+      this.title.loadingState(p, this.canStart, this.loadError)
     }
   }
   get canStart() {
     return this.progress === 100 && this.artReady && !this.loadError
-  }
-  private title() {
-    const title = this.art['title-zhanyuan']
-    return `<section class="mountain-cover"><h1>${title ? `<img src="${esc(title)}" alt="斩渊">` : '斩渊'}</h1><div class="cover-sub"><i></i>断 刃 关<i></i></div></section>
-    <div class="cover-actions">${this.canStart ? `<button class="enter-gate" data-act="start"><i></i>点击踏入山门<i></i></button>` : `<div class="load-rail" role="progressbar" aria-valuenow="${this.progress}"><i style="width:${this.progress}%"></i></div><small>${this.loadError ? '载入中断，请刷新重试' : '风雪入卷　' + this.progress + '%'}</small>`}</div>`
   }
   private interlude(s: World) {
     const v = s.lastVerdict,
@@ -262,7 +337,7 @@ export class UI {
         ? Math.max(v?.brothers?.elder?.length || 0, v?.brothers?.swift?.length || 0) > 76
         : (v?.dialogue?.length || 0) > 100) || (soul?.inscription?.length || 0) > 72
     return `<div class="side-veil"></div><article class="scroll forge ${kin ? 'kin-forge' : ''} ${longNotes ? 'long-notes' : ''}"><div class="chapter"><i></i> 第${numbers[s.stage]}境 · ${kin ? '寒松断桥' : '山腰古道'}</div><h2>${kin ? '同门嘱刀' : '师父评刀'}<small>铸魂铭刻</small></h2>
-    ${kin ? `<div class="brother-notes"><section><h3>大师兄 · 沈重山</h3><p>${esc(v?.brothers?.elder || '把刀递过来，让我看看你的虎口。')}</p></section><section><h3>二师兄 · 陆惊鸿</h3><p>${esc(v?.brothers?.swift || '慢着，师兄还有句话。')}</p></section></div>` : `<div class="teacher"><span class="seal-small">师</span><p>${esc(v?.dialogue || '刀痕未冷，容为师看一眼你的收势。')}</p></div>`}
+    ${kin ? `<div class="brother-notes"><section><h3>大师兄 · 沈重山</h3><p>${spoken(v?.brothers?.elder, '把刀递过来。我看看你的手。')}</p></section><section><h3>二师兄 · 陆惊鸿</h3><p>${spoken(v?.brothers?.swift, '过桥小心。')}</p></section></div>` : `<div class="teacher"><span class="seal-small">师</span><p>${spoken(v?.dialogue, '把刀递给我。')}</p></div>`}
     ${v ? npcRecord(s) : ''}
     <label for="intent">将你的破邪执念写入刀中</label><div class="ink"><input id="intent" maxlength="160" autocomplete="off" placeholder="弹反时降下连锁雷霆" value="${esc(this.previousIntent || soul?.intent || '')}"><button data-act="forge" ${this.crafting ? 'disabled' : ''}>${this.crafting ? '铸造中' : '铸造'}</button></div>
     <div class="preset-list">${['绯红三叠浪', '踏影留雷', '黑洞重劈'].map((x, i) => `<button data-act="preset" data-index="${i}" ${this.crafting ? 'disabled' : ''}>${x}</button>`).join('')}</div>
@@ -271,40 +346,36 @@ export class UI {
   }
   private victory(s: World) {
     const v = s.lastVerdict
-    return `<div class="side-veil"></div><article class="scroll victory"><div class="chapter"><i></i> 断刃关 · 出关诏书</div><h2>${esc(v?.title || '宗师落印')}</h2><p class="farewell">「下山之后，莫回头，<br>替为师看看太平人间。」</p><p class="judgment">${esc(v?.analysis || '师父正提笔写下三劫战评……')}</p>
+    return `<div class="side-veil"></div><article class="scroll victory"><div class="chapter"><i></i> 断刃关 · ${s.freeTrial ? '演武记录' : '出关诏书'}</div><h2>${esc(v?.title || '师父落款')}</h2><p class="farewell">${dialogue.m_defeat_2}</p><p class="judgment">${spoken(v?.analysis, '师父正在落款。')}</p>
      <div class="seals">${s.souls.map((x: Soul) => `<div><small>刀魂铭牌</small><strong>${esc(x.name)}</strong></div>`).join('')}</div>
-     <div class="record">${s.history.map((h, i) => `<span>第${numbers[i + 1]}劫 <b>${format(h.clearTimeSec)}</b></span>`).join('')}</div>
+     <div class="record">${s.history.map((h, i) => h ? `<span>第${numbers[i + 1]}劫 <b>${format(h.clearTimeSec)}</b></span>` : '').join('')}</div>
      <p class="next">《斩渊 · 序章：断刃关》完<br><span>下一卷：入世斩渊</span></p>
      <div class="finish-actions"><button class="primary" data-act="replay">重走三劫 ${icon('arrow')}</button><button class="secondary" data-act="trial">自由试炼</button></div></article>`
   }
-  draw(s: World) {
+  draw(s: World, playing = this.filmPlaying) {
     this.active = s
     const status = this.tools.querySelector<HTMLElement>('.ai-status')!
-    const label = '✦ 断刃观招 · 实时推演'
+    const label = '观招推演'
     if (status.textContent !== label) status.textContent = label
     status.hidden = s.phase === 'title'
-    this.tools.hidden = this.review
-    this.panel.hidden = this.review
-    this.hud.hidden = this.review
+    this.panel.hidden = this.review && s.phase !== 'title'
     const awaken = s.phase === 'battle' && s.stage === 3 && s.enemies[0]?.mode === 'awaken'
     this.phaseBanner.hidden = !awaken
-    if (awaken) {
-      const age = s.enemies[0].age
-      this.phaseBanner.style.setProperty('--ink', String(Math.min(1, age / 12, Math.max(0, (84 - age) / 22))))
-      this.phaseBanner.style.setProperty('--sweep', Math.max(0, 1 - age / 15) * 13 + '%')
-      this.phaseBanner.style.setProperty('--wash', Math.min(130, Math.max(0, age - 57) * 5) + '%')
-    }
-    const cinematic =
-      s.phase === 'bridgeIntro' ||
-      s.phase === 'bridgeYield' ||
-      s.phase === 'draw' ||
-      s.phase === 'ending' ||
-      (s.stage === 3 && s.bossEntered && s.enemies[0]?.mode === 'awaken')
-    document.getElementById('interface')!.classList.toggle('is-film', cinematic)
+    this.awakeningLine.hidden = !awaken || this.review || playing
+    const cinematic = playing || awaken || ['bridgeIntro', 'bridgeYield', 'draw', 'ending'].includes(s.phase)
+    this.filmPlaying = playing
+    this.cinematic = cinematic
+    const layer = document.getElementById('interface')!
+    layer.classList.toggle('is-film', cinematic)
+    layer.classList.toggle('is-awakening', awaken)
+    if (cinematic && this.controlOn) this.closeBook()
     const combatVisible = s.phase === 'battle' && !cinematic && !this.review
+    this.hud.hidden = !combatVisible
     this.hud.inert = !combatVisible
     this.hud.classList.toggle('in-battle', combatVisible)
-    this.tools.hidden = this.review || cinematic
+    this.tools.hidden = this.review || cinematic || s.phase === 'title'
+    this.title.setActive(s.phase === 'title')
+    this.title.element.inert = this.review
     const sig = [
       s.phase,
       s.stage,
@@ -324,11 +395,11 @@ export class UI {
       if (old && s.phase === 'interlude') this.previousIntent = saved || this.previousIntent
       this.signature = sig
       this.panel.className = 'story ' + s.phase
-      if (s.phase === 'title') this.panel.innerHTML = this.title()
+      if (s.phase === 'title') this.panel.replaceChildren(this.title.element)
       else if (s.phase === 'interlude') this.panel.innerHTML = this.interlude(s)
       else if (s.phase === 'victory') this.panel.innerHTML = this.victory(s)
       else if (s.phase === 'defeat')
-        this.panel.innerHTML = `<div class="defeat-shade"></div><article class="defeat-box"><div class="chapter">第${numbers[s.stage]}劫 · ${names[s.stage]}</div><h2>刀意未绝</h2><p>「捡起你的刀。为师还等着看下一招。」</p><button class="primary" data-act="retry">再战此劫 ${icon('blade')}</button></article>`
+        this.panel.innerHTML = `<div class="defeat-shade"></div><article class="defeat-box"><div class="chapter">第${numbers[s.stage]}劫 · ${names[s.stage]}</div><h2>失手</h2><p>「捡起刀。再来。」</p><button class="primary" data-act="retry">再战此劫 ${icon('blade')}</button></article>`
       else if (s.phase === 'bridgeIntro' || s.phase === 'bridgeYield')
         this.panel.innerHTML = `<div class="cinema"><div class="chapter">寒松断桥</div><h2>${s.phase === 'bridgeIntro' ? '同门拦路' : '收刀，让道'}</h2></div>`
       else if (s.phase === 'draw' || s.phase === 'ending') {
@@ -379,7 +450,9 @@ export class UI {
               ? '冥火聚形　·　出刀斩破'
               : ''
     const rescue = s.brothers && s.enemies.find((e) => e.mode === 'cover')
-    const msg = rescue ? '镇岳横刀　·　护师弟' : s.noticeTime > 0 ? s.notice : warn
+    const notice = s.notice.startsWith('断刃二式') || s.souls.some((soul) => soul.name === s.notice)
+      ? '' : notices[s.notice] ?? s.notice
+    const msg = rescue ? '沈重山上前掩护' : s.noticeTime > 0 ? notice : warn
     const sigHud = [
       s.stage,
       Math.ceil(p.hp),
@@ -410,9 +483,7 @@ export class UI {
     el('weather').textContent = s.brothers ? '寒松断桥' : weather[s.stage]
     el('remaining').textContent =
       s.stage === 3
-        ? s.bossPhase === 2
-          ? '断刃二式 · 赤金焚脉'
-          : '师徒最后一约'
+        ? '殿前试刀'
         : live.length
           ? '巡山邪祟　' + live.length
           : '封印可解'
@@ -456,7 +527,7 @@ export class UI {
     }
   }
   drawProbe(state: World, metrics: { fps: number; p95Ms: number }, input: Input) {
-    this.probe.hidden = !this.debug || this.review
+    this.probe.hidden = !this.debug || this.review || this.active?.phase === 'title' || this.cinematic
     if (!this.debug) return
     const p = state.player
     this.probe.textContent = `F3　状态探针\n${metrics.fps.toFixed(1)} FPS　P95 ${metrics.p95Ms.toFixed(1)} ms\n帧 ${state.frame}　${state.phase} / ${state.stage}\n坐标 ${p.x.toFixed(2)}, ${p.z.toFixed(2)}　${p.mode} ${p.age.toFixed(0)}f\n顿帧 ${(p.stop * 1000).toFixed(0)}ms　缓冲 ${state.buffer || '—'}\n进攻令牌 ${state.token || '—'}　师父 ${state.ai.source}\n输入 ${JSON.stringify(input)}\n镜头 ${cameraPresets.length}　种子 ${state.seed}`
