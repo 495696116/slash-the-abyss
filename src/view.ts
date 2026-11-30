@@ -1,5 +1,4 @@
 import * as T from 'three'
-import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js'
 import { AssetRegistry } from './assets'
 import { Figure } from './figures'
 import type { FigurePose } from './animator'
@@ -17,6 +16,10 @@ import { direction, type World, type Actor, type Effect, type Kind } from './typ
 
 const v = (x = 0, y = 0, z = 0) => new T.Vector3(x, y, z)
 const clamp = T.MathUtils.clamp
+const moonOffset = v(12, 21, -10)
+const shadowRight = v(moonOffset.z, 0, -moonOffset.x).normalize()
+const shadowUp = v().crossVectors(moonOffset, shadowRight).normalize()
+const moonRim = new T.Color(0xc2e3f1), dawnRim = new T.Color(0xffce91)
 const soulShapes = new Set(['wave_triple', 'meteor_cleave', 'frost_nova', 'thunder_chain', 'vortex_pull', 'phantom_clone'])
 const smooth = (n: number) => {
   const k = clamp(n, 0, 1)
@@ -52,6 +55,72 @@ export const cameraPresets = ids.map((id, i) => ({
   id,
   label: ['古道远眺', '关门弟子', '独腿宗师', '殿门', '出刀', '拔拐', '石桥', '灵宝', '落剑'][i]
 }))
+
+function buildMountainPassEnvironment(renderer: T.WebGLRenderer) {
+  const envScene = new T.Scene()
+  const dome = new T.Mesh(new T.SphereGeometry(12, 32, 16), new T.ShaderMaterial({
+    side: T.BackSide, depthWrite: false, toneMapped: false,
+    vertexShader: `varying vec3 direction;
+      void main() {
+        direction = position;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.);
+      }`,
+    fragmentShader: `varying vec3 direction;
+      void main() {
+        vec3 d = normalize(direction);
+        vec3 zenith = vec3(.045, .082, .165), horizon = vec3(.11, .17, .26);
+        vec3 snow = vec3(.035, .052, .082), silver = vec3(.55, .72, .98), amber = vec3(.42, .21, .07);
+        vec3 sky = mix(snow, horizon, smoothstep(-.48, -.02, d.y));
+        sky = mix(sky, zenith, smoothstep(.0, .82, d.y));
+        float moon = max(dot(d, normalize(vec3(.42, .66, -.88))), 0.);
+        sky = mix(sky, silver, .86 * pow(moon, 13.)) + silver * (1.05 * pow(moon, 145.));
+        float left = max(dot(d, normalize(vec3(-.85, -.32, .38))), 0.);
+        float right = max(dot(d, normalize(vec3(.9, -.29, -.2))), 0.);
+        float fire = pow(left, 21.) + .96 * pow(right, 13.);
+        sky = mix(sky, amber, fire) + amber * (.82 * pow(left, 75.) + .78 * pow(right, 60.));
+        gl_FragColor = vec4(sky, 1.);
+      }`
+  }))
+  envScene.add(dome)
+  const generator = new T.PMREMGenerator(renderer)
+  try {
+    const env = generator.fromScene(envScene, .035)
+    env.texture.name = '断刃关 · 冷月与双炉'
+    return env.texture
+  } finally {
+    dome.geometry.dispose()
+    dome.material.dispose()
+    generator.dispose()
+  }
+}
+
+function prepareLanternMaterials(...roots: T.Object3D[]) {
+  // A flagstone can see sixteen lamp uniforms, but usually only one or two
+  // spheres reach it. Skip the anisotropic BRDF when Three reports zero irradiance.
+  const lightChunk = T.ShaderChunk.lights_fragment_begin.replace(
+    /(getPointLightInfo\( pointLight,[\s\S]*?)(RE_Direct\( directLight,)/,
+    '$1if ( directLight.visible ) $2'
+  )
+  const materials = new Set<T.MeshStandardMaterial>()
+  for (const root of roots) root.traverse(node => {
+    if (!(node instanceof T.Mesh)) return
+    for (const mat of Array.isArray(node.material) ? node.material : [node.material]) {
+      if (mat instanceof T.MeshStandardMaterial) materials.add(mat)
+    }
+  })
+  for (const mat of materials) {
+    const compile = mat.onBeforeCompile
+    const key = mat.customProgramCacheKey === T.Material.prototype.customProgramCacheKey
+      ? () => compile.toString() : mat.customProgramCacheKey.bind(mat)
+    mat.onBeforeCompile = function (shader, renderer) {
+      compile.call(this, shader, renderer)
+      shader.fragmentShader = shader.fragmentShader.replace('#include <lights_fragment_begin>', lightChunk)
+    }
+    mat.customProgramCacheKey = () => key() + '|finite-lanterns'
+    mat.needsUpdate = true
+  }
+}
+
 // Presentation beats keep running through local hitstop. A replay frame can be drawn
 // repeatedly or sought directly, so its simulation timestamp remains authoritative.
 class CombatLens {
@@ -161,13 +230,20 @@ export class View {
   private rift = new Rift()
   private film = new Film()
   private moon = new T.DirectionalLight(0xa5c4f7, 1.55)
+  private rimLight = new T.DirectionalLight(moonRim, .85)
   private lanternKey = new T.PointLight(0xffa25d, 0, 5.5, 2)
   private judgmentLight = new T.PointLight(0xffbb69, 0, 11, 2)
   private figures = new Map<string, Figure>()
   private parked = new Map<string, Figure[]>()
   private staff = new T.Group()
   private staffSet = false
-  private ratio = Math.min(devicePixelRatio || 1, 1.18)
+  private ratio = Math.min(devicePixelRatio || 1, 1.68)
+  private maxRatio = this.ratio
+  private lastPresentation = 0
+  private presentedMs = 0
+  private presentedFrames = 0
+  private slowWindows = 0
+  private stableWindows = 0
   private renderedFrame = 0
   private cameraShake = v()
   private cameraPush = v()
@@ -207,23 +283,21 @@ export class View {
     r.toneMappingExposure = 0.91
     r.outputColorSpace = T.SRGBColorSpace
     r.shadowMap.enabled = true
+    // r187 implements soft, radius-controlled PCF here. PCFSoftShadowMap was retired.
     r.shadowMap.type = T.PCFShadowMap
-    const gen = new T.PMREMGenerator(r),
-      room = new RoomEnvironment(),
-      env = gen.fromScene(room, 0.05)
-    this.scene.environment = env.texture
-    this.scene.environmentIntensity = 0.22
-    room.dispose()
-    gen.dispose()
-    this.scene.fog = new T.FogExp2(0x667d98, 0.0105)
-    this.scene.add(new T.HemisphereLight(0xb0c9ec, 0x686879, 1.0))
+    this.scene.environment = buildMountainPassEnvironment(r)
+    this.scene.environmentIntensity = .78
+    this.scene.fog = new T.FogExp2(0x435a74, .0105)
+    this.scene.add(new T.HemisphereLight(0xa2b9d8, 0x48586d, .76))
     this.moon.castShadow = true
-    this.moon.shadow.mapSize.set(1024, 1024)
+    this.moon.shadow.mapSize.set(2048, 2048)
     const sh = this.moon.shadow.camera
-    Object.assign(sh, { left: -16, right: 16, top: 16, bottom: -16, near: 1, far: 72 })
-    this.moon.shadow.bias = -0.00048
-    this.moon.shadow.normalBias = 0.035
-    this.scene.add(this.moon, this.moon.target, this.lanternKey, this.judgmentLight)
+    Object.assign(sh, { left: -22, right: 22, top: 22, bottom: -22, near: .5, far: 62 })
+    sh.updateProjectionMatrix()
+    this.moon.shadow.radius = 1.6
+    this.moon.shadow.bias = -.00016
+    this.moon.shadow.normalBias = .014
+    this.scene.add(this.moon, this.moon.target, this.rimLight, this.rimLight.target, this.lanternKey, this.judgmentLight)
     const mark = document.createElement('canvas')
     mark.width = mark.height = 64
     const pen = mark.getContext('2d')!
@@ -246,9 +320,6 @@ export class View {
     this.lockMark.renderOrder = 12
     this.lockMark.visible = false
     this.scene.add(this.lockMark)
-    const edge = new T.DirectionalLight(0xf5ceab, 0.93)
-    edge.position.set(-8, 8, -35)
-    this.scene.add(edge)
     this.sky = skyAndRanges(this.scene, this.terrain.rockUniforms)
     this.scenery = new Scenery(this.scene)
     // On the farewell set the lantern hall occupies the eastern terrace. Move
@@ -296,6 +367,7 @@ export class View {
       this.parked.set(kind, [...(this.parked.get(kind) || []), figure])
     }
     this.effects.arts.prepareEchoes(this.figures.get('student'))
+    prepareLanternMaterials(this.terrain.root, this.scenery.root)
     await this.film.warmScene(this.renderer, this.scene, this.camera, this.effects.arts.root, this.scenery)
     this.ready = true
     performance.mark('zhanyuan:pass-ready')
@@ -315,12 +387,28 @@ export class View {
     this.film.size(Math.max(1, Math.floor(w * this.ratio)), Math.max(1, Math.floor(h * this.ratio)))
   }
   setCaptureResolution() {
-    this.ratio = 1
+    this.maxRatio = this.ratio = 1
     this.resize()
   }
   tune(ms: number) {
-    if (ms > 19 && this.ratio > 0.68) {
-      this.ratio = Math.max(0.68, this.ratio - 0.08)
+    // Alternating 16/33 ms frames can still report a 16 ms median on a 60 Hz panel.
+    const cost = this.presentedFrames >= 15 ? this.presentedMs / this.presentedFrames : ms
+    this.presentedMs = this.presentedFrames = 0
+    if (!this.ready || Number(document.timeline.currentTime) - this.lastPresentation > 100) return
+    // Give shader and texture warm-up longer before sacrificing a native 1080p frame.
+    const supersampled = this.canvas.width * this.canvas.height > 1920 * 1080
+    this.slowWindows = cost > (supersampled ? 17.25 : 18.3) ? this.slowWindows + 1 : 0
+    this.stableWindows = cost < 17 && this.ratio < this.maxRatio ? this.stableWindows + 1 : 0
+    if (this.slowWindows >= (supersampled ? 2 : 4) && this.ratio > .68) {
+      // CPU submission and presentation do not shrink with the number of shaded pixels.
+      const scale = clamp(Math.sqrt((15 - 4) / (cost - 4)), .72, .95)
+      const floor = this.ratio > 1 ? 1 : .68
+      this.ratio = Math.max(floor, Math.round(this.ratio * scale * 100) / 100)
+      this.slowWindows = 0
+      this.resize()
+    } else if (this.stableWindows >= 40) {
+      this.ratio = Math.min(this.maxRatio, this.ratio + .06)
+      this.stableWindows = 0
       this.resize()
     }
   }
@@ -843,6 +931,14 @@ export class View {
     if (s.frame > this.renderedFrame) this.effects.captureTakeoff(s, this.figures.get(s.player.id))
     if (s.frame < this.renderedFrame) this.figures.get(s.player.id)?.animator?.resetHero()
     this.renderedFrame = s.frame
+    const present = Number(document.timeline.currentTime), elapsed = present - this.lastPresentation
+    if (snap || elapsed > 100) {
+      this.presentedMs = this.presentedFrames = this.slowWindows = this.stableWindows = 0
+    } else if (elapsed > 0) {
+      this.presentedMs += Math.min(elapsed, 50)
+      this.presentedFrames++
+    }
+    this.lastPresentation = present
     const dt = clamp(t - this.lastTime, 1 / 120, 0.12)
     this.lastTime = t
     const title = s.phase === 'title',
@@ -935,8 +1031,19 @@ export class View {
       this.staff.position.set(x, groundY(x, z) + 1.21 + Math.sin(q * Math.PI) * 2.8, z)
       this.staff.rotation.set(q * 0.25, q * 3.8, -0.18 + q * (Math.PI * 2 - 0.12))
     }
-    this.moon.target.position.set(p.x, groundY(p.x, p.z), p.z)
-    this.moon.position.copy(this.moon.target.position).add(v(12, 21, -10))
+    const focus = this.moon.target.position.set(p.x, groundY(p.x, p.z), p.z)
+    // Keep the shadow lattice stationary as the player crosses a flagstone.
+    const texel = (this.moon.shadow.camera.right - this.moon.shadow.camera.left) / this.moon.shadow.mapSize.x
+    const sx = focus.dot(shadowRight), sy = focus.dot(shadowUp)
+    focus.addScaledVector(shadowRight, Math.round(sx / texel) * texel - sx)
+    focus.addScaledVector(shadowUp, Math.round(sy / texel) * texel - sy)
+    this.moon.position.copy(focus).add(moonOffset)
+    const rimTarget = this.rimLight.target.position.set(p.x, this.chest.y, p.z)
+    const dx = p.x - this.camera.position.x, dz = p.z - this.camera.position.z
+    const reach = 8 / Math.max(.01, Math.hypot(dx, dz))
+    this.rimLight.position.set(p.x + (dx + 1.1 * dz) * reach, rimTarget.y + 6.6, p.z + (dz - 1.1 * dx) * reach)
+    const morning = s.phase === 'victory' ? 1 : ending ? smooth((s.sceneTick - 20) / 240) : 0
+    this.rimLight.color.copy(moonRim).lerp(dawnRim, morning)
     this.rift.update(t)
     this.grass.update(t)
     this.weather.update(t, this.camera, title, s.stage === 3 && !ending)
