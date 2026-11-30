@@ -20,7 +20,17 @@
       "sword_parry": "Sword_Parry",
       "roll_dodge": "Roll_Dodge",
       "hit_react": "Hit_Reaction",
-      "dead": "Fall_Dead_from_Abdominal_Injury"
+      "dead": "Fall_Dead_from_Abdominal_Injury",
+      "sheathed_idle": "Idle",
+      "sheathed_idle_alt": "Idle_02",
+      "casual_walk": "Casual_Walk_inplace",
+      "sprint_lean": "Lean_Forward_Sprint_inplace",
+      "sprint_charge": "Standard_Forward_Charge_inplace",
+      "sprint_fast": "run_fast_2_inplace",
+      "combat_walk": "Walk_Fight_Forward_inplace",
+      "stand_dodge": "Stand_Dodge",
+      "two_hand_parry": "Two_Handed_Parry",
+      "thrust_slash": "Thrust_Slash"
     },
     "C02": {
       "combat_idle": "Combat_Stance",
@@ -43,7 +53,7 @@
     }
   },
   "mocapPacks": {
-    "C01": "/assets/v2/mocap/C01/C01-83373137a1877.glb",
+    "C01": "/assets/v2/mocap/C01/C01-v8-mocap.glb",
     "C02": "/assets/v2/mocap/C02/C02_mocap_pack.glb",
     "C03": "/assets/v2/mocap/C03/C03_mocap_pack.glb"
   },

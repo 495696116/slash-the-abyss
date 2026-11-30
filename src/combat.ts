@@ -970,13 +970,14 @@ export class Combat {
       ] as const) {
         if (!pressed || (urgent && key !== urgent && !(urgent === 'dodge' && key === 'counter'))) continue
         if (this.responsive && ordinary(key)) {
+          const swinging = ordinary(p.mode)
+          if (swinging && p.age < Math.min(p.duration - 4,
+            Math.max(strikeBeat(p).impact + 1, Math.floor(p.duration * .56)))) continue
           const replaced = ordinary(s.buffer) || queue.some(e => ordinary(e.key))
           this.clearStrikes()
           const aim = strikeAim(input, p)
-          // Honor a single directed follow-up through the swing it was clicked in.
-          // Further clicks replace it and receive the normal eighteen-tick window.
-          const directedFollowup = aim && !replaced && ordinary(p.mode)
-          const window = directedFollowup ? Math.max(18, p.duration - p.age + Math.ceil(p.stop * 60) + 12) : 18
+          // A deliberate retarget may wait for this swing to finish, including its hitstop.
+          const window = swinging && aim && !replaced ? Math.max(12, p.duration - p.age + Math.ceil(p.stop * 60)) : 12
           queue.push({ key, frame: s.frame, aim, expires: s.frame + window })
           continue
         }

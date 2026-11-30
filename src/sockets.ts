@@ -368,12 +368,79 @@ export function makeGrasp(model: T.Group, master: boolean, student = !master) {
   })
 }
 
+// A small patch of the original skinned back supplies the standoff as the belt
+// twists under the shoulder. Indices are discovered in bind space so UV seams,
+// index reordering and the extra grasp vertices do not change the fit.
+function backPlate(model: T.Group, carrier: T.Group) {
+  const body = model.getObjectByProperty('isSkinnedMesh', true) as T.SkinnedMesh | undefined
+  const steel = carrier.getObjectByName('gripPoint')?.parent
+  if (!body || !(steel instanceof T.Mesh) || !body.geometry.index) return
+  const bones = body.skeleton.bones, waist = bones.findIndex(b => b.name === 'Spine02')
+  if (waist < 0) return
+  const bind = body.skeleton.boneInverses[waist].clone().multiply(body.bindMatrix)
+  const pos = body.geometry.getAttribute('position'), joints = body.geometry.getAttribute('skinIndex')
+  const weights = body.geometry.getAttribute('skinWeight'), torso = bones.map(b => /^(Hips|Spine.*)$/.test(b.name))
+  const samples: { index: number; point: T.Vector3 }[] = [], vertices = new Map<number, T.Vector3>()
+  const p = v()
+  for (let i = 0; i < pos.count; i++) {
+    p.fromBufferAttribute(pos, i).applyMatrix4(bind)
+    if (Math.abs(p.x) > 19 || p.y < -23 || p.y > 20 || p.z > -2) continue
+    let weight = 0
+    for (let j = 0; j < 4; j++) if (torso[joints.getComponent(i, j)]) weight += weights.getComponent(i, j)
+    if (weight < .5) continue
+    const point = v()
+    samples.push({ index: i, point })
+    vertices.set(i, point)
+  }
+  const faces: [T.Vector3, T.Vector3, T.Vector3][] = [], ix = body.geometry.index
+  for (let j = 0; j < ix.count; j += 3) {
+    const a = vertices.get(ix.getX(j)), b = vertices.get(ix.getX(j + 1)), c = vertices.get(ix.getX(j + 2))
+    if (a && b && c) faces.push([a, b, c])
+  }
+  const base = .24, end = .80, pitch = .025
+  const slices: T.Vector3[][] = Array.from({ length: Math.ceil((end - base) / pitch) }, () => [])
+  const toCarrier = carrier.matrixWorld.clone().invert().multiply(steel.matrixWorld)
+  const blade = steel.geometry.getAttribute('position')
+  const bladeBounds = new T.Box3()
+  for (let i = 0; i < blade.count; i++) {
+    p.fromBufferAttribute(blade, i).applyMatrix4(toCarrier)
+    if (p.y < base || p.y > end || p.z > 0) continue
+    slices[Math.floor((p.y - base) / pitch)].push(p.clone())
+    bladeBounds.expandByPoint(p)
+  }
+  const toBlade = new T.Matrix4()
+  return (frame: T.Matrix4) => {
+    toBlade.copy(frame).invert().multiply(body.matrixWorld)
+    for (const { index, point } of samples) body.getVertexPosition(index, point).applyMatrix4(toBlade)
+    let gap = Infinity
+    for (const [a, b, c] of faces) {
+      const x0 = Math.min(a.x, b.x, c.x), x1 = Math.max(a.x, b.x, c.x)
+      const y0 = Math.min(a.y, b.y, c.y), y1 = Math.max(a.y, b.y, c.y)
+      if (x1 < bladeBounds.min.x || x0 > bladeBounds.max.x || y1 < base || y0 > end) continue
+      const abx = b.x - a.x, aby = b.y - a.y, acx = c.x - a.x, acy = c.y - a.y
+      const det = abx * acy - aby * acx
+      if (Math.abs(det) < 1e-12) continue
+      const last = Math.min(slices.length - 1, Math.floor((y1 - base) / pitch))
+      for (let k = Math.max(0, Math.floor((y0 - base) / pitch)); k <= last; k++) {
+        for (const point of slices[k]) {
+          if (point.x < x0 || point.x > x1 || point.y < y0 || point.y > y1) continue
+          const dx = point.x - a.x, dy = point.y - a.y
+          const u = (dx * acy - dy * acx) / det, v = (abx * dy - aby * dx) / det
+          if (u >= 0 && v >= 0 && u + v <= 1) gap = Math.min(gap, point.z - (a.z + u * (b.z - a.z) + v * (c.z - a.z)))
+        }
+      }
+    }
+    return gap
+  }
+}
+
 export class WeaponSocket {
   readonly handSocket = new T.Group()
   readonly spineSocket = new T.Group()
   private hand: T.Object3D
   private elbow: T.Object3D
   private spine: T.Object3D
+  private hips?: T.Object3D
   private neck: T.Object3D
   private left: T.Object3D
   private right: T.Object3D
@@ -387,6 +454,8 @@ export class WeaponSocket {
   private temp = v()
   private other = v()
   private frame = new T.Matrix4()
+  private across = v()
+  private backGap?: ReturnType<typeof backPlate>
   private carried = false
   private wristAdjusted = false
   private sampledWrist = new T.Quaternion()
@@ -403,6 +472,7 @@ export class WeaponSocket {
     this.hand = model.getObjectByName('RightHand')!
     this.elbow = model.getObjectByName('RightForeArm')!
     this.spine = model.getObjectByName('Spine')!
+    this.hips = model.getObjectByName('Hips')
     this.neck = model.getObjectByName('neck')!
     this.left = model.getObjectByName('LeftArm')!
     this.right = model.getObjectByName('RightArm')!
@@ -421,21 +491,37 @@ export class WeaponSocket {
       bone = socket.parent!
     if (carrier.parent !== socket) socket.add(carrier)
     this.model.updateWorldMatrix(true, true)
-    if (onBack) {
-      const across = this.edge
-        .copy(this.left.getWorldPosition(this.temp))
-        .sub(this.right.getWorldPosition(this.other))
-        .normalize()
-      const up = this.axis
-        .copy(this.neck.getWorldPosition(this.temp))
-        .sub(this.spine.getWorldPosition(this.other))
-        .normalize()
+    let clearance = 0
+    if (onBack && id === 'W01' && this.hips) {
+      const up = this.neck.getWorldPosition(this.fore).sub(this.hips.getWorldPosition(this.temp)).normalize()
+      const right = this.right.getWorldPosition(this.temp), rightHeight = right.y
+      const left = this.left.getWorldPosition(this.other)
+      const across = this.across.subVectors(left, right).projectOnPlane(up).normalize()
+      this.spine.getWorldPosition(this.origin)
+      const lift = left.lerp(right, .5).sub(this.origin).dot(up)
+      const raised = T.MathUtils.smoothstep(lift, -.02, .02)
+      const back = this.normal.crossVectors(up, across).normalize()
+      this.origin.addScaledVector(across, -.12).addScaledVector(up, .012).addScaledVector(back, .22)
+      // C01's rear collar stands 12.2 cm proud of the belt over a 33 cm rise in bind pose.
+      // Follow that dressed back plane; the blade departs from it by five degrees.
+      const dorsal = up.addScaledVector(back, .37).normalize()
+      const rear = this.other.crossVectors(dorsal, across).normalize()
+      const slope = T.MathUtils.degToRad(35 - 4 * raised)
+      this.axis.copy(dorsal).multiplyScalar(-Math.cos(slope)).addScaledVector(across, Math.sin(slope))
+        .addScaledVector(rear, Math.tan(T.MathUtils.degToRad(5))).normalize()
+      // The guard rolls out past the upper arm as the clavicles rise during the stride.
+      this.edge.crossVectors(this.axis, rear).normalize().applyAxisAngle(this.axis, T.MathUtils.degToRad(18 + 8 * raised))
+      if (this.axis.y < -.1 && this.origin.y < rightHeight + .013)
+        this.origin.addScaledVector(this.axis, (rightHeight + .013 - this.origin.y) / this.axis.y)
+      this.backGap ??= backPlate(this.model, carrier)
+      clearance = .060 - .002 * raised
+    } else if (onBack) {
+      const up = this.neck.getWorldPosition(this.temp).sub(this.spine.getWorldPosition(this.other)).normalize()
+      this.right.getWorldPosition(this.origin)
+      const across = this.left.getWorldPosition(this.other).sub(this.origin).normalize()
       const front = this.normal.crossVectors(across, up).normalize()
-      this.origin
-        .copy(this.right.getWorldPosition(this.temp))
-        .addScaledVector(up, 0.02)
-        .addScaledVector(front, -0.145)
-      this.axis.copy(up).multiplyScalar(-0.82).addScaledVector(across, 0.56).normalize()
+      this.origin.addScaledVector(up, .02).addScaledVector(front, -.145)
+      this.axis.copy(up).multiplyScalar(-.82).addScaledVector(across, .56).normalize()
       this.edge.crossVectors(this.axis, front).normalize()
     } else {
       const wrist = this.hand.getWorldPosition(this.temp)
@@ -489,6 +575,11 @@ export class WeaponSocket {
     this.normal.crossVectors(this.edge, this.axis).normalize()
     this.edge.crossVectors(this.axis, this.normal).normalize()
     this.frame.makeBasis(this.edge, this.axis, this.normal).setPosition(this.origin)
+    if (clearance && this.backGap) {
+      const gap = this.backGap(this.frame)
+      if (Number.isFinite(gap))
+        this.frame.setPosition(this.origin.addScaledVector(this.normal, T.MathUtils.clamp(clearance - gap, -.12, .12)))
+    }
     // Our frame is in metres. Inverting the actual parent removes its animated orientation
     // and centimetre scale before the socket is evaluated as a real child of the wrist.
     socket.matrix.copy(bone.matrixWorld).invert().multiply(this.frame)
@@ -517,6 +608,8 @@ export class WeaponSocket {
       id,
       parent: carrier.parent?.parent?.name,
       carried: this.carried,
+      onBack: carrier.parent === this.spineSocket,
+      tipHeightAboveWrist: end.y - wrist.y,
       wrist: wrist.toArray(),
       grip: origin.toArray(),
       tip: end.toArray(),
