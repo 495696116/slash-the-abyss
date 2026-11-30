@@ -6,6 +6,38 @@ import { randomStream } from './route'
 const v = (x = 0, y = 0, z = 0) => new T.Vector3(x, y, z)
 const clamp = T.MathUtils.clamp
 
+// Preserve hue through the HDR shoulder. The asymptote is 2.3 in linear light.
+export const bladeRadianceLimit = (rgb: string) => `
+  float bladePeak=max(${rgb}.r,max(${rgb}.g,${rgb}.b));
+  if(bladePeak>1.5) ${rgb}*=(1.5+.8*(1.-exp(-(bladePeak-1.5)/.8)))/bladePeak;`
+
+// Nearest contact on two finite cutting edges, including strikes near the pommel.
+export function clashPoint(attacker?: Figure, defender?: Figure) {
+  const b = defender?.gripMeasurement()
+  if (!b) return null
+  const start = v().fromArray(b.grip), edge = v().fromArray(b.tip).sub(start)
+  const a = attacker?.gripMeasurement()
+  if (!a) return start.addScaledVector(edge, .53)
+  const from = v().fromArray(a.grip), cut = v().fromArray(a.tip).sub(from)
+  const delta = from.clone().sub(start)
+  const aa = cut.lengthSq(), bb = edge.lengthSq(), ab = cut.dot(edge)
+  const da = delta.dot(cut), db = delta.dot(edge), det = aa * bb - ab * ab
+  const along = det > 1e-8 ? clamp((ab * db - bb * da) / det, 0, 1) : 0
+  const hit = clamp((db + ab * along) / Math.max(1e-8, bb), 0, 1)
+  const other = clamp((ab * hit - da) / Math.max(1e-8, aa), 0, 1)
+  return start.addScaledVector(edge, hit).lerp(from.addScaledVector(cut, other), .5)
+}
+
+function skinAnchor(mesh: T.SkinnedMesh, indices: number[], weights: number[]) {
+  const vertex = v()
+  return (out: T.Vector3) => {
+    out.set(0, 0, 0)
+    for (let i = 0; i < indices.length; i++)
+      out.addScaledVector(mesh.getVertexPosition(indices[i], vertex), weights[i])
+    return mesh.localToWorld(out)
+  }
+}
+
 // Resolve only when the simulation publishes a contact. Raycast against posed skin,
 // from the nearest point on the cutting edge through the defender's torso.
 export function skinContact(effect: Effect, figures: Map<string, Figure>) {
@@ -32,13 +64,18 @@ export function skinContact(effect: Effect, figures: Map<string, Figure>) {
     }
   })
   const hit = ray.intersectObjects(skin, false)[0]
-  if (hit) return { point: hit.point, skinned: true }
+  if (hit?.face && hit.barycoord) {
+    const { a, b, c } = hit.face
+    return { point: hit.point, skinned: true,
+      follow: skinAnchor(hit.object as T.SkinnedMesh, [a, b, c], hit.barycoord.toArray()) }
+  }
   // A bent or turning mocap torso can leave its capsule centre outside the skin.
   // Sample the actual deformed silhouette on the attacking side in that case.
   const expected = center.clone().addScaledVector(outward, 0.24),
     sample = v(),
     point = v()
   let best = Infinity
+  let nearestMesh: T.SkinnedMesh | undefined, nearestVertex = 0
   for (const mesh of skin) {
     const count = mesh.geometry.getAttribute('position').count,
       stride = Math.max(1, Math.floor(count / 360))
@@ -47,11 +84,14 @@ export function skinContact(effect: Effect, figures: Map<string, Figure>) {
       const dist = sample.distanceToSquared(expected)
       if (dist < best) {
         best = dist
+        nearestMesh = mesh
+        nearestVertex = i
         point.copy(sample)
       }
     }
   }
-  return { point: Number.isFinite(best) ? point : expected, skinned: Number.isFinite(best) }
+  return nearestMesh ? { point, skinned: true, follow: skinAnchor(nearestMesh, [nearestVertex], [1]) }
+    : { point: expected, skinned: false }
 }
 
 export function coatMaterial(mat: T.Material, flash: { value: number }, side: { value: T.Vector3 },
@@ -96,33 +136,36 @@ export function edgeEmbers() {
     transparent: true,
     depthWrite: false,
     blending: T.AdditiveBlending,
-    uniforms: { clock: { value: 0 }, tint: { value: new T.Color() }, power: { value: 0 } },
-    vertexShader: `uniform float clock,power;varying float alpha;void main(){
-    float u=fract(position.x+clock*(.72+position.z*.5));
-    vec4 world=modelMatrix*vec4((position.y-.5)*.034,.18+position.z*.76,0.,1.);
-    world.xyz+=vec3((position.x-.5)*.13*u,u*u*.47,(position.y-.5)*.12*u);
-    vec4 mv=viewMatrix*world;gl_Position=projectionMatrix*mv;gl_PointSize=clamp(17./-mv.z,1.,3.5);
+    uniforms: { clock: { value: 0 }, tint: { value: new T.Color() }, power: { value: 0 },
+      tipAnchor: { value: v(0, 1, 0) }, travel: { value: v() } },
+    vertexShader: `uniform float clock,power;uniform vec3 tipAnchor,travel;varying float alpha;void main(){
+    float u=fract(position.x+clock*(2.4+position.z*2.));
+    vec4 world=modelMatrix*vec4(tipAnchor*(.73+.27*position.y),1.);
+    world.xyz-=travel*u*(1.1+position.x);
+    world.xyz+=vec3((position.x-.5)*.16*u,u*(.17+.18*position.z)-.14*u*u,(position.y-.5)*.15*u);
+    vec4 mv=viewMatrix*world;gl_Position=projectionMatrix*mv;gl_PointSize=clamp((15.+12.*position.x)/-mv.z,1.,4.);
     alpha=(1.-u)*power;}`,
-    fragmentShader: `uniform vec3 tint;varying float alpha;void main(){gl_FragColor=vec4(tint*1.8,(1.-smoothstep(.08,.49,length(gl_PointCoord-.5)))*alpha);}`
+    fragmentShader: `uniform vec3 tint;varying float alpha;void main(){vec2 p=abs(gl_PointCoord-.5);
+    float star=1.-smoothstep(.04,.5,p.x+p.y);gl_FragColor=vec4(tint*2.1,star*alpha);}`
   })
   const points = new T.Points(geo, m)
   points.frustumCulled = false
   return points
 }
 
-export function metalBurst(effect: Effect) {
+export function metalBurst(effect: Effect, localTangent: T.Vector3) {
   const count = effect.emphasis ? 36 : 29,
     rnd = randomStream(effect.id * 739 + 19)
   const velocities: number[] = [],
     vertices: number[] = [],
     seeds: number[] = []
+  const rotate = new T.Quaternion().setFromUnitVectors(v(1, 0, 0), localTangent)
   for (let i = 0; i < count; i++) {
-    const angle = rnd() * Math.PI * 2,
-      rise = (rnd() - 0.36) * 2
-    const tangent = effect.cut === 2 ? -1 : 1
-    const velocity = v(tangent * (0.58 + Math.cos(angle) * 0.86), rise * 0.7 + 0.24, Math.sin(angle) * 0.62)
-      .normalize()
-      .multiplyScalar(3.8 + rnd() * 9.1)
+    const angle = rnd() * Math.PI * 2
+    // A narrow spray follows the measured blade tip. Shorter splinters open the cone.
+    const spread = (i % 4 === 0 ? .64 : .24) * Math.sqrt(rnd())
+    const velocity = v(1, spread * Math.cos(angle), spread * Math.sin(angle))
+      .normalize().applyQuaternion(rotate).multiplyScalar(5.4 + rnd() * 8.7)
     const seed = rnd()
     for (const [x, y] of [
       [0, 0],
@@ -148,12 +191,12 @@ export function metalBurst(effect: Effect) {
     blending: T.AdditiveBlending,
     uniforms: { clock: { value: 0 }, age: { value: 0 } },
     vertexShader: `attribute vec3 velocity;attribute float seed;uniform float age;
-    varying float lum,alpha;void main(){float t=age*.63+.019;float end=min(t,.48);float tail=max(0.,end-(.019+.066*seed));
+    varying float lum,alpha;void main(){float end=min(age*.53+.007,.46);float tail=max(0.,end-(.034+.083*seed));
     float u=mix(tail,end,position.x);vec3 pt=velocity*u*(1.-.62*u);pt.y-=4.9*u*u;
     vec4 mv=modelViewMatrix*vec4(pt,1.);vec2 d=(mat3(modelViewMatrix)*(velocity*(1.-1.24*u)-vec3(0.,9.8*u,0.))).xy;
     mv.xy+=normalize(vec2(-d.y,d.x)+vec2(.0001))*(.003+.012*seed*seed)*(1.-age)*position.y;
     gl_Position=projectionMatrix*mv;lum=position.x+.15*seed;alpha=(1.-smoothstep(.23+seed*.24,.67+seed*.28,age));}`,
-    fragmentShader: `varying float lum,alpha;void main(){gl_FragColor=vec4(mix(vec3(.94,.15,.013),vec3(1.96,1.29,.49),lum),alpha);}`
+    fragmentShader: `varying float lum,alpha;void main(){gl_FragColor=vec4(mix(vec3(.87,.19,.019),vec3(2.16,1.51,.53),min(1.,lum)),alpha);}`
   })
   const mesh = new T.Mesh(geo, m)
   mesh.frustumCulled = false
