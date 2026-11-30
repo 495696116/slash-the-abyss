@@ -1,8 +1,8 @@
 import * as T from 'three'
 import { clone as skeletonClone } from 'three/addons/utils/SkeletonUtils.js'
 import { sentinelName, type Actor, type Kind } from './types'
-import { CharacterAnimator } from './animator'
-import { HeroFooting } from './hero-motion'
+import { CharacterAnimator, type HeroBladeState } from './animator'
+import { reachBackGrip } from './hero-motion'
 import { bladeFlame, offHand } from './equipment'
 import { YieldStance } from './brothers'
 import { edgeEmbers } from './impact'
@@ -42,13 +42,29 @@ export class Figure {
   edgeMaterials: Partial<Record<Weapon, T.MeshStandardMaterial[]>> = {}
   private edgeSparks = edgeEmbers()
   private stance = new YieldStance()
-  private footing?: HeroFooting
+  private lastPoseTime?: number
+  private lastBladeLocal = new T.Matrix4()
+  private handoffMatrix = new T.Matrix4()
+  private handoffPosition = new T.Vector3()
+  private handoffRotation = new T.Quaternion()
+  private handoffScale = new T.Vector3()
+  private heroSocketPose = (state: HeroBladeState, reach: number) => {
+    if (!this.socket || !this.external) return
+    if (reach > 0) {
+      this.socket.pose(this.blade, 'W01', true)
+      reachBackGrip(this.external, this.socket.spineSocket, reach)
+    }
+    // Fit the grip to the target wrist before inertialization. Its bone-local
+    // socket then follows the final displayed wrist, including on frozen hits.
+    this.socket.pose(this.blade, 'W01', state.sheathed, undefined, true)
+  }
   private yieldLabel: T.Sprite | null = null
   private pivot = new T.Vector3()
   readonly bladeTravel = new T.Vector3()
   private previousTip = new T.Vector3()
   private tipFrame = -1
   private bladeSweep = { value: -2 }
+  private sweepTint = { value: new T.Color() }
   private prepareBladeSweep(weapon: T.Object3D) {
     weapon.traverse(mesh => {
       if (!(mesh instanceof T.Mesh) || !(mesh.material instanceof T.MeshStandardMaterial)) return
@@ -63,11 +79,12 @@ export class Figure {
         base(shader, renderer)
         shader.uniforms.edgeSpan = span
         shader.uniforms.sweep = this.bladeSweep
+        shader.uniforms.sweepTint = this.sweepTint
         shader.vertexShader = 'uniform vec2 edgeSpan; varying float bladeHeight;\n' + shader.vertexShader.replace(
           '#include <begin_vertex>', '#include <begin_vertex>\nbladeHeight=(position.y-edgeSpan.x)/edgeSpan.y;')
-        shader.fragmentShader = 'uniform float sweep; varying float bladeHeight;\n' + shader.fragmentShader.replace(
-          '#include <opaque_fragment>', `float line=1.-smoothstep(.0,.075,abs(bladeHeight-sweep));
-          outgoingLight+=vec3(.85,.64,.34)*line*edgeHeat;
+        shader.fragmentShader = 'uniform float sweep; uniform vec3 sweepTint; varying float bladeHeight;\n' + shader.fragmentShader.replace(
+          '#include <opaque_fragment>', `float line=1.-smoothstep(.0,.052,abs(bladeHeight-sweep));
+          outgoingLight+=sweepTint*line*edgeHeat;
           float peak=max(outgoingLight.r,max(outgoingLight.g,outgoingLight.b));
           outgoingLight*=min(1.,2.6/max(.001,peak));
           #include <opaque_fragment>`)
@@ -77,6 +94,7 @@ export class Figure {
     })
   }
   constructor(public kind: Kind) {
+    this.sheathed = kind === 'student'
     this.accessory = offHand(kind)
     this.root.add(this.blade, this.accessory, this.shadow)
     this.shadow.rotation.x = -Math.PI * 0.5
@@ -86,11 +104,15 @@ export class Figure {
     a: Actor,
     t: number,
     observer = false,
-    sheathed = false,
+    forceBack = false,
     leaping = false,
     frame = 0,
-    nearFoe = false
+    nearFoe = false,
+    guardHeld = false
   ) {
+    const elapsed = this.lastPoseTime === undefined ? 1 / 60 : Math.max(0, t - this.lastPoseTime)
+    this.lastPoseTime = t
+    const wasSheathed = this.sheathed
     this.root.position.set(a.x, groundY(a.x, a.z) + a.y, a.z)
     this.frost.value = Math.max(0, Math.min(1, ((a.frostUntil ?? 0) - frame) / 21))
     const impactAge = (frame - (a.struckFrame ?? -1000)) / 60
@@ -107,7 +129,6 @@ export class Figure {
     this.root.rotation.y = a.facing
     this.shadow.position.y = 0.056 - a.y
     this.root.visible = a.hp > 0 || a.age < 68 || observer || a.mode === 'yield'
-    this.sheathed = sheathed
     if (a.kind === 'sentinel' && this.nameplate?.name !== a.id) {
       if (this.nameplate) {
         this.nameplate.material.map?.dispose()
@@ -148,9 +169,7 @@ export class Figure {
             : a.follow
               ? 'slash_left'
               : 'slash_right'
-        : sheathed
-          ? 'combat_idle'
-          : a.mode === 'strike' || (a.mode === 'windup' && this.kind === 'master')
+        : a.mode === 'strike' || (a.mode === 'windup' && this.kind === 'master')
             ? this.kind === 'master'
               ? a.feint
                 ? 'overhead_crush'
@@ -158,15 +177,14 @@ export class Figure {
               : a.follow
                 ? 'double_combo'
                 : 'attack'
-            : nearFoe && this.kind === 'student' && a.mode === 'idle' && a.stride <= .01 ? 'ready_idle' : undefined
-    this.socket?.restoreCarry()
-    this.footing?.restore()
+            : undefined
+    if (this.kind !== 'student') this.socket?.restoreCarry()
     this.stance.restore()
-    this.animator?.update(a, t, observer, override)
-    if (this.kind === 'student' && this.external && a.mode === 'idle' && a.y < .02 && !leaping) {
-      this.footing ??= new HeroFooting(this.external)
-      this.footing.apply(this.root.position, groundY)
-    }
+    this.animator?.update(a, t, observer, override, {
+      forceBack, nearFoe, guardHeld, ground: groundY, socketPose: this.heroSocketPose
+    })
+    const motion = this.animator?.hero
+    const sheathed = this.sheathed = motion?.sheathed ?? (this.kind === 'student' || forceBack)
     if (a.mode === 'yield' && this.external) {
       this.stance.apply(this.external, this.root, a)
       if (!this.yieldLabel) {
@@ -224,8 +242,12 @@ export class Figure {
     }
     const attacking = ['light', 'heavy', 'counter', 'execute', 'strike', 'windup', 'rush', 'awaken'].includes(a.mode)
     const phase = a.age / Math.max(1, a.duration)
-    this.bladeSweep.value = attacking && !sheathed ? (a.combo === 2 ? 1 - phase : phase) * 1.4 - .2 : -2
+    const drawAge = motion?.drawAge ?? Infinity, flourish = motion?.resheathePhase ?? -1
+    const drawing = drawAge < .18, seating = flourish >= .12 && flourish < .24
+    this.bladeSweep.value = drawing ? -.12 + 1.3 * drawAge / .18 : seating ? 1.1 - 1.25 * (flourish - .12) / .12 :
+      attacking && !sheathed ? (a.combo === 2 ? 1 - phase : phase) * 1.4 - .2 : -2
     const glint = a.kind === 'student' && a.mode === 'heavy' ? Math.max(0, 1 - a.age / 9) : 0
+    const shimmer = drawing ? 1 - drawAge / .18 : seating ? 1 - (flourish - .12) / .12 : 0
     const power = attacking
       ? 0.62 + 0.38 * Math.sin(Math.min(1, a.age / Math.max(1, a.duration)) * Math.PI)
       : 0.06
@@ -241,29 +263,49 @@ export class Figure {
               : wid === 'W03'
                 ? 0xdb5031
                 : 0x93afb1
-    this.edgeSparks.visible = attacking && !sheathed
+    const tint = drawing ? 0xe0f4ff : seating ? 0xf4c678 : hue
+    this.sweepTint.value.setHex(drawing ? 0xe1f2ff : 0xf7d195)
+    this.edgeSparks.visible = (attacking && !sheathed) || shimmer > 0
     this.edgeSparks.material.uniforms.clock.value = t
-    this.edgeSparks.material.uniforms.power.value = power
-    this.edgeSparks.material.uniforms.tint.value.setHex(hue)
+    this.edgeSparks.material.uniforms.power.value = power + shimmer * .22
+    this.edgeSparks.material.uniforms.tint.value.setHex(tint)
     if (wid && wid !== 'W02')
       for (const m of this.edgeMaterials[wid] || []) {
-        m.emissive.setHex(hue)
-        m.emissiveIntensity = Math.min(2.6, glint * 2.3 + power * (0.22 + 0.13 * Math.sin(t * 18) ** 2))
+        m.emissive.setHex(tint)
+        m.emissiveIntensity = Math.min(2.6, glint * 2.3 + shimmer * .19 + power * (0.22 + 0.13 * Math.sin(t * 18) ** 2))
       }
     this.flame.material.uniforms.clock.value = t
     this.flame.material.uniforms.intensity.value = a.mode === 'awaken' ? 1.42 : 0.83
-    const guard = this.animator?.actions.get('ready_idle')
-    const guardWeight = guard?.isRunning() ? guard.getEffectiveWeight() : 0
+    const guardWeight = motion && !sheathed && a.mode === 'idle' ? 1 - motion.weights.run : 0
+    const blend = 1 - .5 ** (elapsed / .045)
     for (const mesh of this.graspMeshes) {
-      mesh.morphTargetInfluences![mesh.morphTargetDictionary!.graspRight] = sheathed ? 0.36 : 1
-      const relaxed = mesh.morphTargetDictionary!.relaxLeft
-      const fingers = mesh.morphTargetDictionary!.guardLeft
-      if (relaxed !== undefined) mesh.morphTargetInfluences![relaxed] = (a.mode === 'idle' ? 1 : .35) * (1 - guardWeight)
-      if (fingers !== undefined) mesh.morphTargetInfluences![fingers] = guardWeight
+      const morph = mesh.morphTargetInfluences!, slots = mesh.morphTargetDictionary!
+      morph[slots.graspRight] = T.MathUtils.lerp(morph[slots.graspRight], sheathed ? .28 : 1, blend)
+      if (slots.relaxLeft !== undefined) morph[slots.relaxLeft] = T.MathUtils.lerp(morph[slots.relaxLeft],
+        (a.mode === 'idle' ? 1 : .35) * (1 - guardWeight), blend)
+      if (slots.guardLeft !== undefined) morph[slots.guardLeft] = T.MathUtils.lerp(morph[slots.guardLeft], guardWeight, blend)
     }
-    if (wid && this.socket)
-      this.socket.pose(this.blade, wid, sheathed, a.mode === 'yield' ? this.root.position.y : undefined,
-        this.kind === 'student' && a.mode === 'idle')
+    if (motion && this.socket) {
+      if (sheathed) this.socket.pose(this.blade, 'W01', true)
+      if (!wasSheathed && sheathed && seating) {
+        const socket = this.socket.spineSocket
+        this.handoffMatrix.copy(socket.matrixWorld).invert().multiply(this.root.matrixWorld).multiply(this.lastBladeLocal)
+        this.handoffMatrix.decompose(this.handoffPosition, this.handoffRotation, this.handoffScale)
+      }
+      this.blade.position.set(0, 0, 0)
+      this.blade.quaternion.identity()
+      if (seating) {
+        const remaining = 1 - T.MathUtils.smoothstep(flourish, .12, .24)
+        this.blade.position.addScaledVector(this.handoffPosition, remaining)
+        this.blade.quaternion.slerp(this.handoffRotation, remaining)
+      }
+      if (!sheathed) {
+        this.socket.handSocket.matrixWorldNeedsUpdate = true
+        this.socket.handSocket.updateWorldMatrix(true, true)
+        this.lastBladeLocal.copy(this.root.matrixWorld).invert().multiply(this.blade.matrixWorld)
+      }
+    } else if (wid && this.socket)
+      this.socket.pose(this.blade, wid, sheathed, a.mode === 'yield' ? this.root.position.y : undefined)
     const tip = attacking && !sheathed && this.blade.getObjectByName('tipPoint')
     if (tip && frame !== this.tipFrame) {
       tip.getWorldPosition(this.pivot).sub(this.root.position)
