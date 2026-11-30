@@ -1,6 +1,6 @@
 import * as T from 'three'
 
-// All eight swords share one draw. Each face carries its finish, including the silver bevels and gold inlay.
+// Each face carries its own finish, including the silver bevels and gold inlay.
 const steel = 0,
   edge = 1,
   fuller = 2,
@@ -213,7 +213,21 @@ export function judgmentSword() {
   return geo
 }
 
-export function judgmentSwordMaterial(age: T.IUniform<number>) {
+// Preserve linear scene colours below 1, then roll off toward 2.32 without shifting hue.
+export const bladeRadiance = `
+  vec3 bladeRadiance(vec3 light) {
+    float peak=max(light.r,max(light.g,light.b));
+    float excess=max(peak-1.,0.);
+    float shoulder=1.+1.32*excess/(1.32+excess);
+    return light*(min(peak,shoulder)/max(.00001,peak));
+  }
+`
+
+export function judgmentSwordMaterial(
+  age: T.IUniform<number>,
+  tint = new T.Color(0xee922e),
+  accent = new T.Color(0xffdc89)
+) {
   const m = new T.MeshStandardMaterial({
     metalness: 0.85,
     roughness: 0.3,
@@ -224,6 +238,8 @@ export function judgmentSwordMaterial(age: T.IUniform<number>) {
   m.forceSinglePass = true
   m.onBeforeCompile = (shader) => {
     shader.uniforms.artAge = age
+    shader.uniforms.temperTint = { value: tint }
+    shader.uniforms.temperAccent = { value: accent }
     shader.vertexShader =
       'attribute float finish; varying float temper; varying vec3 bladeP;\n' +
       shader.vertexShader.replace(
@@ -231,7 +247,8 @@ export function judgmentSwordMaterial(age: T.IUniform<number>) {
         '#include <begin_vertex>\ntemper=finish;bladeP=position;'
       )
     shader.fragmentShader =
-      'uniform float artAge; varying float temper; varying vec3 bladeP;\n' +
+      bladeRadiance +
+      'uniform float artAge; uniform vec3 temperTint,temperAccent; varying float temper; varying vec3 bladeP;\n' +
       shader.fragmentShader
         .replace(
           '#include <color_fragment>',
@@ -248,7 +265,12 @@ export function judgmentSwordMaterial(age: T.IUniform<number>) {
         if(temper>5.5) pigment=vec3(.72,.33,.066);
         if(temper>6.5) pigment=vec3(.43,.64,.77);
         diffuseColor.rgb*=pigment;
-        diffuseColor.a*=(temper>6.5?.22:.94)*(1.-smoothstep(.70,1.,artAge));
+        float height=clamp((bladeP.y+1.)/1.81,0.,1.);
+        float etch=.5+.5*sin(bladeP.y*103.+bladeP.x*71.+2.4*sin(bladeP.z*81.+bladeP.y*37.));
+        float front=1.25*smoothstep(.70,1.,artAge)-.12;
+        float remain=smoothstep(front-.045,front+.035,height+.11*(etch-.5));
+        float ember=remain*(1.-smoothstep(.015,.095,height+.11*(etch-.5)-front));
+        diffuseColor.a*=(temper>6.5?.44:.985)*remain;
         if(diffuseColor.a<.015) discard;`
         )
         .replace(
@@ -265,9 +287,17 @@ export function judgmentSwordMaterial(age: T.IUniform<number>) {
         .replace(
           '#include <emissivemap_fragment>',
           `#include <emissivemap_fragment>
-        if(temper>6.5) totalEmissiveRadiance+=vec3(.18,.34,.46);
-        else if(temper>5.5) totalEmissiveRadiance+=vec3(1.04,.51,.105)*(.76+.24*cos(bladeP.y*17.-artAge*7.));
-        else if(temper<1.5) totalEmissiveRadiance+=vec3(.016,.028,.035)*(.6+.25*fold);`
+        float current=pow(.5+.5*cos(bladeP.y*19.-artAge*25.+fold*.65),4.);
+        float spine=exp(-abs(bladeP.x)*56.)*step(bladeP.y,.40);
+        totalEmissiveRadiance+=temperAccent*(.14+.86*current)*spine+ember*(temperTint*2.+vec3(.21,.13,.03));
+        if(temper>6.5) totalEmissiveRadiance+=vec3(.63,.91,1.09)*(.74+.26*current);
+        else if(temper>5.5) totalEmissiveRadiance+=mix(temperTint*1.60,temperAccent*2.8,current);
+        else if(temper>2.5 && temper<4.5) totalEmissiveRadiance+=temperTint*(.16+.28*current)*(.48+.52*patina);
+        else if(temper<1.5) totalEmissiveRadiance+=vec3(.060,.116,.152)*(.60+.35*fold);`
+        )
+        .replace(
+          '#include <opaque_fragment>',
+          'outgoingLight=bladeRadiance(outgoingLight);\n#include <opaque_fragment>'
         )
   }
   return m
