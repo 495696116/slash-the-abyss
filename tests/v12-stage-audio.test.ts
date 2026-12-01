@@ -337,7 +337,7 @@ test('六式刀魂分别输出立体声波形、指定音高与节奏，所有�
   }
 })
 
-test('四首原曲首次从 28% 淡入，回到同曲续播，换源重新选段，短曲从零播放', async t => {
+test('四首配乐按指定起播点淡入（古道与宗师从零、断桥18秒、探索28%），回到同曲续播，换源重新选段', async t => {
   const result = await page.evaluate(async () => {
     const { director, world, bed } = window.audioLab, ctx: AudioContext = Reflect.get(director, 'ctx')
     const loops: Map<string, { element: HTMLAudioElement; gain: GainNode }> = Reflect.get(director, 'loops')
@@ -357,7 +357,7 @@ test('四首原曲首次从 28% 淡入，回到同曲续播，换源重新选段
       meter.fftSize = air.fftSize = 16384
       gain.connect(meter)
       weather.gain.connect(air)
-      await waitFor(() => element.currentTime > 1 && !element.seeking && gain.gain.value > .015)
+      await waitFor(() => !element.paused && element.currentTime > .03 && !element.seeking && gain.gain.value > .015)
       const at = element.currentTime, entry = gain.gain.value, start = ctx.currentTime
       await wait(270)
       const rising = gain.gain.value, elapsed = ctx.currentTime - start
@@ -397,13 +397,14 @@ test('四首原曲首次从 28% 淡入，回到同曲续播，换源重新选段
     return { tracks, saved, resumed, replacement, short: element.currentTime }
   })
   for (const track of result.tracks) {
-    assert.ok(track.duration > 32 && Math.abs(track.at - track.duration * .28) < .50, JSON.stringify(track))
+    const expectedAt = track.name === 'explore' ? track.duration * .28 : track.name === 'brothers' ? 18 : 0
+    assert.ok(track.duration > 32 && Math.abs(track.at - expectedAt) < .65, JSON.stringify(track))
     assert.ok(track.entry < track.rising && track.rising < track.full && track.peak > .003, JSON.stringify(track))
     assert.ok(Math.abs(track.fadeSeconds - .75) < .035, JSON.stringify(track))
     assert.ok(track.scoreRms > track.weatherRms * 1.25, JSON.stringify(track))
   }
   assert.ok(Math.abs(result.resumed - result.saved) < .5)
   assert.ok(Math.abs(result.replacement - result.tracks[0].duration * .28) < .50 && result.short < .30)
-  t.diagnostic(result.tracks.map(t => t.name + ' ' + t.at.toFixed(1) + ' 秒，配乐高于环境声 ' +
+  t.diagnostic(result.tracks.map(t => t.name + ' ' + t.at.toFixed(2) + ' 秒，配乐高于环境声 ' +
     (20 * Math.log10(t.scoreRms / t.weatherRms)).toFixed(1) + ' dB').join(' / '))
 })

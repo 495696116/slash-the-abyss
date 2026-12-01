@@ -16,6 +16,12 @@ const scoreLevel = confirmationGain * 1.05
 const impactLevel = .56
 // The first fight's theme opens more quietly than the bridge and master cues.
 const weatherLevel = (musicMode: string) => musicMode === 'combat' ? .40 : .90
+function entryTime(id: string, duration: number) {
+  if (!Number.isFinite(duration) || duration <= 32) return 0
+  if (id === 'brothers') return Math.min(18, duration - 1)
+  if (id === 'explore') return duration * .28
+  return 0
+}
 function weatherOf(s: World): Weather {
   if (s.phase === 'ending' || s.phase === 'victory') return 'dawn'
   return s.stage === 1 ? 'pines' : s.stage === 2 ? 'bridge' : 'storm'
@@ -609,6 +615,12 @@ export class AudioDirector {
       const element = new Audio()
       element.loop = true
       element.preload = 'auto'
+      if (id === 'brothers') {
+        element.addEventListener('timeupdate', () => {
+          if (!element.paused && Number.isFinite(element.duration) && element.duration > 32 && element.currentTime < 17.5)
+            element.currentTime = 18
+        })
+      }
       const gain = this.ctx!.createGain()
       gain.gain.value = 0
       this.ctx!.createMediaElementSource(element).connect(gain).connect(this.music!)
@@ -637,8 +649,8 @@ export class AudioDirector {
     l.targetUrl = href
     const startPlayback = () => {
       if (this.cinemaOn || this.musicMode !== id || l.targetUrl !== href) return
-      if (Number.isFinite(element.duration) && element.duration > 32 && element.currentTime < .05)
-        element.currentTime = element.duration * .28
+      const entry = entryTime(id, element.duration)
+      if (entry > 0 && element.currentTime < .05) element.currentTime = entry
       if (element.paused) {
         const now = this.ctx!.currentTime
         gain.gain.cancelScheduledValues(now)

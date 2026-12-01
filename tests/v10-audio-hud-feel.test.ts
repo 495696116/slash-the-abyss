@@ -222,7 +222,7 @@ test('处决印、气血与观招手札在桌面、横持和竖持战斗中各�
         s.noticeTime = 75
         ui.draw(s)
         const panels = Array.from(document.querySelectorAll<HTMLElement>(
-          '.hud .bar, .execute-seal, .nameplate, #enemyname, #name-elder, #name-swift, .stage-id, .ai-status, .watcher-whisper, #notice, .voice-caption.on'
+          '.hud .bar, .execute-seal, .nameplate, #enemyname, #name-elder, #name-swift, .stage-id, .rec-chip, .ai-status, .watcher-whisper, #notice, .voice-caption.on'
         )).filter(el => el.checkVisibility())
         const problems: string[] = []
         for (const [index, el] of panels.entries()) {

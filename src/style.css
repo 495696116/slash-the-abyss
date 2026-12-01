@@ -844,8 +844,43 @@ kbd {
   box-shadow: 0 0 5px hsl(var(--tint) 48% 54% / .35);
 }
 .soul-colors i + i { --tint: var(--soul-secondary); width: 8px; height: 8px; }
-.forge-writing > .primary {
+.forge-writing .primary {
   min-width: 185px;
+  flex: none;
+}
+.forge-cta-row {
+  display: flex;
+  align-items: stretch;
+  gap: 10px;
+}
+.ai-effect-banner {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 2px;
+  padding: 5px 11px;
+  border: 1px solid #dab77766;
+  border-inline-start: 3px solid #e7bf73;
+  background: linear-gradient(100deg, #261f15de, #141d26d4);
+}
+.ai-effect-banner strong {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  color: #f6d899;
+  font: 600 12px/1.3 var(--song);
+  letter-spacing: .05em;
+}
+.ai-effect-banner strong i {
+  font-style: normal;
+  color: #ffd985;
+}
+.ai-effect-banner span {
+  color: #e3d8c2;
+  font: 500 11px/1.34 var(--song);
+  overflow-wrap: anywhere;
 }
 .farewell {
   font-size: 20px;
@@ -1453,7 +1488,58 @@ dialog::backdrop {
   }
 }
 
-.watcher { position: relative; align-self: center; }
+.watcher { position: relative; align-self: center; display: flex; align-items: center; gap: 7px; }
+.watcher-records {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.rec-chip {
+  display: inline-block;
+  white-space: nowrap;
+  padding: 4px 9px;
+  border-block-end: 1px solid #c9ab7475;
+  border-inline-start: 2px solid #dfbe7e8c;
+  background: linear-gradient(105deg, #10191ed9, #182224e6 72%, #131b1eb0);
+  clip-path: polygon(4px 0, 100% 0, 100% calc(100% - 3px), calc(100% - 3px) 100%, 0 100%, 0 4px);
+  color: #ded3be;
+  font: 500 clamp(11px, .84vw, 13px)/1.45 var(--song);
+  letter-spacing: .03em;
+  font-variant-numeric: tabular-nums;
+}
+.rec-chip small {
+  color: #e2be7d;
+  font: 600 11px/1.3 var(--song);
+  padding-inline-end: 6px;
+  margin-inline-end: 6px;
+  border-inline-end: 1px solid #c8aa7147;
+}
+.rec-chip b {
+  color: #f9e6be;
+  font-weight: 600;
+}
+.rec-chip.is-busy b {
+  color: #cfe6a1;
+}
+#interface:not(:has(.interlude)) .watcher-records .rec-mind,
+#interface:has(.brother-hud:not([hidden])) .watcher-records {
+  display: none;
+}
+@media (max-width: 1360px) {
+  #interface:not(:has(.interlude)) .watcher-records {
+    display: none;
+  }
+}
+@media (max-width: 1120px) {
+  #interface:has(.interlude) .watcher-records .rec-mind {
+    display: none;
+  }
+}
+@media (max-width: 860px) {
+  .watcher-records {
+    display: none;
+  }
+}
 .ai-status {
   display: flex;
   align-items: center;
@@ -1878,32 +1964,51 @@ body:has(.pavo-film:not([hidden])) #interface {
   .brother-hud { width: min(70vw, 430px); }
 }
 @media (max-width: 600px) and (orientation: portrait) {
-  .scroll.forge { padding: 13px; }
-  .forge h2 { margin: 3px 0 7px; font-size: 29px; }
-  .forge .teacher p { font-size: 14px; line-height: 1.6; }
-  .forge-reading + .forge-writing { margin-top: 9px; }
-  .forge label { margin: 0 0 4px; }
+  .story.interlude { padding: 34px 3vw 8px; }
+  .scroll.forge { padding: 9px 11px; }
+  .forge h2 { margin: 1px 0 4px; font-size: 24px; line-height: 1.25; }
+  .forge .teacher p { font-size: 13px; line-height: 1.45; }
+  .forge .brother-notes { padding: 5px 0; gap: 10px; }
+  .forge .brother-notes h3 { margin-bottom: 3px; }
+  .forge .brother-notes p { font-size: 12.5px; line-height: 1.38; }
+  .forge .npc-record { margin: 6px 0 0; padding: 4px 0; line-height: 1.3; }
+  .forge-reading + .forge-writing { margin-top: 6px; }
+  .forge label { margin: 0 0 3px; }
   .forge label small { display: inline-block; font-size: 11px; }
-  .preset-list { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; }
-  .preset-list button { padding: 4px 1px; }
-  .soul-mint { margin: 9px 0; padding: 8px; }
-  .soul-spectrum { grid-template-columns: repeat(3, minmax(0, 1fr)); row-gap: 5px; }
+  .forge .ink input { padding-block: 6px; }
+  .preset-list { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 3px; margin: 5px 0; }
+  .preset-list button { padding: 3px 1px; }
+  .soul-mint { margin: 6px 0; padding: 6px 8px; }
+  .soul-spectrum { grid-template-columns: repeat(3, minmax(0, 1fr)); row-gap: 4px; margin-top: 4px; padding-top: 4px; }
   .soul-spectrum > div:nth-child(4) { border: 0; padding: 0; }
+  .forge .primary { min-height: 36px; padding-block: 6px; }
   .techniques { gap: clamp(6px, 3vw, 15px); }
 }
 @media (max-height: 680px) and (orientation: portrait) {
-  .story.interlude { padding: 6px 2.5vw; }
-  .scroll.forge { padding: 6px 12px; }
-  .forge h2 { margin: 1px 0 5px; line-height: 1.35; }
-  .forge-reading + .forge-writing, .soul-mint { margin-block-start: 5px; }
-  .forge .brother-notes { padding: 5px 0; gap: 10px; }
-  .forge .brother-notes h3 { margin-bottom: 3px; }
-  .forge .brother-notes p { font-size: 13px; line-height: 1.35; }
-  .forge .npc-record { margin-top: 6px; padding-block: 4px; line-height: 1.3; }
-  .forge .ink input { padding-block: 6px; }
-  .forge .preset-list button { padding-block: 3px; }
-  .forge .soul-mint { margin-block-end: 5px; }
-  .forge .primary { min-height: 35px; padding-block: 6px; }
+  .story.interlude { padding: 4px 2.5vw; }
+  .scroll.forge { padding: 5px 9px; }
+  .forge .chapter { font-size: 10px; margin-bottom: 0; }
+  .forge h2 { margin: 0 0 3px; font-size: 19px; line-height: 1.2; }
+  .forge .teacher p { font-size: 11.5px; line-height: 1.28; }
+  .forge-reading + .forge-writing, .soul-mint { margin-block-start: 4px; }
+  .forge .brother-notes { padding: 3px 0; gap: 8px; }
+  .forge .brother-notes h3 { margin-bottom: 2px; font-size: 11px; }
+  .forge .brother-notes p { font-size: 11px; line-height: 1.25; }
+  .forge .npc-record { margin-top: 3px; padding-block: 2px; font-size: 10px; line-height: 1.2; }
+  .forge label { margin: 0 0 2px; font-size: 11.5px; }
+  .forge .ink input, .forge .ink button { padding-block: 3px; min-height: 26px; }
+  .forge .preset-list { margin: 3px 0; gap: 2px; }
+  .forge .preset-list button { padding-block: 1px; min-height: 21px; font-size: 10px; }
+  .forge .soul-mint { margin-block-end: 3px; padding: 4px 6px; }
+  .forge .soul-mint .inscription { margin-top: 1px; font-size: 10.5px; line-height: 1.2; }
+  .forge .soul-spectrum { margin-top: 2px; padding-top: 2px; row-gap: 2px; }
+  .forge .soul-spectrum dd { font-size: 10.5px; }
+  .forge .primary { min-height: 28px; padding-block: 3px; font-size: 13px; }
+  .ai-audit-drawer { margin-block-start: 3px; padding: 3px 5px 4px; }
+  .audit-grid { margin-top: 2px; gap: 3px; }
+  .audit-grid > div { padding: 3px 4px; }
+  .audit-grid dt { font-size: 9.5px; line-height: 1.2; }
+  .audit-grid dd { font-size: 8.5px; line-height: 1.18; margin-top: 1px; }
 }
 @media (max-height: 760px) and (orientation: landscape) {
   .scroll.forge.long-notes {
@@ -1943,37 +2048,109 @@ body:has(.pavo-film:not([hidden])) #interface {
 .ai-audit-drawer {
   grid-column: 1 / -1;
   margin-block-start: 10px;
-  border-block-start: 1px solid #b49c713b;
+  padding: 9px 11px 10px;
+  border: 1px solid #dab8777a;
+  border-block-start: 2px solid #e9c276;
+  background: linear-gradient(165deg, #1b242af2, #101922f7);
+  box-shadow: 0 8px 24px #04080d70, inset 0 1px 0 #fbe2b426;
   min-width: 0;
-  color: #d0c5ae;
+  color: #dfd4be;
 }
 .ai-audit-drawer summary {
   cursor: pointer;
-  width: fit-content;
-  padding-block: 5px 0;
-  color: #dfc494;
-  font: 500 11px/1.45 var(--song);
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding: 0;
+  color: #f6dfa9;
+  font: 600 13px/1.35 var(--song);
+}
+.ai-audit-drawer summary::-webkit-details-marker { display: none; }
+.audit-head-main {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  white-space: nowrap;
+}
+.audit-head-main::before {
+  content: '▾';
+  color: #ecc273;
+  font-size: 12px;
+}
+.ai-audit-drawer:not([open]) .audit-head-main::before {
+  content: '▸';
+}
+.audit-dot {
+  color: #badb8a;
+  font: normal 8px/1 var(--sans);
+  text-shadow: 0 0 6px #98c768;
+}
+.audit-head-main strong {
+  color: #fae4b4;
+  font-size: 13.5px;
+  letter-spacing: .05em;
+}
+.audit-head-main small {
+  color: #cbb894;
+  font: 500 11px/1.3 var(--song);
+}
+.audit-model-tag {
+  flex: none;
+  padding: 2px 8px;
+  border: 1px solid #dfb9748c;
+  background: #2e2416d9;
+  color: #ffe4ae;
+  font: 600 11px/1.35 var(--song);
+  letter-spacing: .04em;
 }
 .ai-audit-drawer:not([open]) > dl { display: none; }
 .audit-grid {
   display: grid;
-  grid-template-columns: 1.08fr .92fr 1fr;
+  grid-template-columns: 1.12fr .9fr .98fr;
   gap: 7px;
   margin: 8px 0 0;
 }
 .audit-grid > div {
   min-width: 0;
-  padding: 8px;
-  border: 1px solid #b49c713b;
-  background: #111c25db;
+  padding: 7px 9px;
+  border: 1px solid #caa9704d;
+  border-block-start: 1px solid #e2c08378;
+  background: #0d161fed;
 }
-.audit-grid dt { color: #ead2a4; font: 600 12px/1.4 var(--song); }
-.audit-grid dd { margin: 4px 0 0; font-size: 11px; line-height: 1.45; overflow-wrap: anywhere; }
-@media (min-width: 1050px) and (orientation: landscape) {
-  .story.interlude:has(.ai-audit-drawer[open]) { padding-block: 28px 12px; }
-  .forge:has(.ai-audit-drawer[open]) .npc-record { margin-block-start: 7px; padding-block: 5px; }
-  .forge:has(.ai-audit-drawer[open]) .soul-mint { margin-block: 9px; }
-  .forge:has(.ai-audit-drawer[open]) .ai-audit-drawer { margin-block-start: 6px; }
+.audit-grid dt { color: #f4d79d; font: 600 12px/1.35 var(--song); letter-spacing: .04em; }
+.audit-grid dd { margin: 3px 0 0; color: #e8dfd0; font-size: 11px; line-height: 1.42; overflow-wrap: anywhere; }
+@media (max-height: 940px) and (min-height: 821px) and (orientation: landscape) {
+  .story.interlude:has(.ai-audit-drawer[open]) { padding-block: 44px 12px; }
+  .forge:has(.ai-audit-drawer[open]) .forge-reading + .forge-writing { margin-top: 9px; }
+  .forge:has(.ai-audit-drawer[open]) .npc-record { margin-block: 8px 0; padding-block: 6px; }
+  .forge:has(.ai-audit-drawer[open]) .soul-mint { margin-block: 8px; }
+  .forge:has(.ai-audit-drawer[open]) .ai-audit-drawer { margin-block-start: 8px; }
+}
+@media (max-height: 820px) and (orientation: landscape) {
+  .story.interlude { padding: 42px 3.6vw 10px; }
+  .interlude .side-veil { background: linear-gradient(90deg, transparent, #101922ec 16%, #101821f4 92%); }
+  .scroll.forge, .scroll.forge.long-notes {
+    display: grid;
+    grid-template-columns: .94fr 1.06fr;
+    gap: 6px 2.2vw;
+    width: min(88vw, 1020px);
+  }
+  .forge-reading + .forge-writing { margin: 0; }
+  .forge h2 { font-size: clamp(24px, 2.6vw, 34px); margin: 1px 0 4px; line-height: 1.3; }
+  .forge .teacher p { font-size: clamp(12.5px, 1.06vw, 15.5px); line-height: 1.48; }
+  .forge .brother-notes { padding: 4px 0; gap: 10px; }
+  .forge .brother-notes h3 { margin-bottom: 2px; }
+  .forge .brother-notes p { font-size: clamp(12px, 1vw, 14px); line-height: 1.42; }
+  .forge .npc-record { margin: 6px 0 0; padding: 5px 0; line-height: 1.32; }
+  .forge .soul-mint, .forge .preset-list { margin-block: 5px; }
+  .ai-audit-drawer { margin-block-start: 2px; padding: 7px 10px 8px; }
+  .audit-grid { margin-top: 5px; }
+  .audit-grid > div { padding: 5px 8px; }
+  .audit-grid dd { font-size: 10.5px; line-height: 1.34; margin-top: 2px; }
 }
 
 .story.victory {
@@ -2042,13 +2219,58 @@ body:has(.pavo-film:not([hidden])) #interface {
   .victory .finish-actions > button { min-height: 35px; padding-block: 6px; }
   .hall-of-passes li { padding-block: 2px; }
 }
-@media (max-width: 470px) and (orientation: portrait) {
-  .audit-grid { grid-template-columns: 1fr; gap: 4px; }
+@media (max-width: 560px), (max-height: 540px) {
+  .ai-effect-banner, .audit-head-main small { display: none; }
 }
-@media (max-height: 620px) {
-  .ai-audit-drawer { margin-block-start: 5px; }
-  .scroll.forge:has(.ai-audit-drawer) { row-gap: 4px; }
-  .ai-audit-drawer summary { padding-block: 3px 0; }
+@media (max-width: 470px) and (orientation: portrait) {
+  .ai-audit-drawer { margin-block-start: 5px; padding: 5px 6px 6px; }
+  .audit-head-main strong { font-size: 11.5px; }
+  .audit-model-tag { font-size: 9.5px; padding: 1px 5px; }
+  .audit-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; margin-top: 4px; }
+  .audit-grid > div { padding: 4px 5px; }
+  .audit-grid dt { font-size: 10px; line-height: 1.3; }
+  .audit-grid dd { font-size: 9px; line-height: 1.35; margin-top: 2px; }
+}
+@media (max-height: 620px) and (orientation: landscape) {
+  .story.interlude { padding: 34px 2.8vw 4px; }
+  .scroll.forge, .scroll.forge.long-notes { row-gap: 3px; padding: 8px 12px; width: min(94vw, 1040px); }
+  .ai-audit-drawer { margin-block-start: 2px; padding: 4px 8px 5px; }
+  .ai-audit-drawer summary { font-size: 11.5px; }
+  .audit-head-main strong { font-size: 12px; }
+  .audit-model-tag { font-size: 10px; padding: 1px 6px; }
+  .audit-grid { margin-top: 3px; gap: 5px; }
+  .audit-grid > div { padding: 3px 6px; }
+  .audit-grid dt { font-size: 10.5px; }
+  .audit-grid dd { font-size: 9.5px; line-height: 1.22; margin-top: 1px; }
+}
+@media (max-height: 440px) and (orientation: landscape) {
+  .story.interlude { padding: 4px 2.2vw 2px; }
+  .interlude ~ .tools, #interface:has(.interlude) .tools { top: 5px; right: 10px; }
+  .scroll.forge, .scroll.forge.long-notes { padding: 4px 10px; gap: 1px 12px; }
+  .forge .chapter { font-size: 9.5px; margin-bottom: 0; }
+  .forge h2 { font-size: 18px; margin: 0 0 1px; line-height: 1.2; }
+  .forge .teacher { gap: 7px; }
+  .forge .teacher p, .forge .brother-notes p { font-size: 11px; line-height: 1.22; }
+  .forge .npc-record { margin: 2px 0 0; padding: 2px 0; font-size: 10px; line-height: 1.18; }
+  .forge label { margin: 0 0 2px; font-size: 11.5px; line-height: 1.2; }
+  .forge .ink input, .forge .ink button { padding-block: 2px; min-height: 24px; font-size: 11.5px; }
+  .forge .preset-list { margin-block: 2px; gap: 2px; }
+  .forge .preset-list button { padding-block: 1px; min-height: 20px; font-size: 10px; }
+  .forge .soul-mint { margin-block: 2px; padding: 3px 6px; }
+  .forge .soul-mint header { gap: 5px; }
+  .forge .soul-mint .inscription { margin: 1px 0 0; font-size: 10px; line-height: 1.2; }
+  .forge .soul-spectrum { margin-top: 2px; padding-top: 2px; }
+  .forge .soul-spectrum dt { font-size: 9px; }
+  .forge .soul-spectrum dd { font-size: 10px; line-height: 1.15; }
+  .forge .primary { min-height: 26px; padding-block: 2px; font-size: 12px; }
+  .ai-audit-drawer { padding: 2px 6px 3px; margin-block-start: 1px; }
+  .ai-audit-drawer summary { font-size: 10.5px; line-height: 1.2; }
+  .audit-head-main strong { font-size: 11px; }
+  .audit-model-tag { font-size: 9px; padding: 0 5px; }
+  .audit-grid { margin-top: 2px; gap: 4px; }
+  .audit-grid > div { padding: 2px 5px; }
+  .audit-grid dt { font-size: 9px; line-height: 1.15; }
+  .audit-grid dd { font-size: 8.5px; line-height: 1.12; margin-top: 1px; }
 }
 @media (max-height: 520px) and (orientation: landscape) {
   .story.victory { padding: 20px 3.5vw 8px; }

@@ -191,13 +191,18 @@ function auditDrawer(s: World, input: JudgeInput | undefined, open: boolean) {
   const inBounds = soul && checked !== soul && checked &&
     (['shape', 'trigger', 'hue', 'secondaryHue', 'radius', 'pull', 'knockback'] as const)
       .every(key => checked[key] === soul[key])
+  const onlineModel = ([verdict, s.ai, soul, ...s.souls] as ({ provider?: string; model?: string } | null | undefined)[])
+    .find(x => x?.provider === 'modelscope-qwen')?.model
+  const online = verdict?.provider === 'modelscope-qwen' || s.ai.provider === 'modelscope-qwen' ||
+    soul?.provider === 'modelscope-qwen' || s.souls.some(item => item.provider === 'modelscope-qwen')
+  const guardLabel = foes[law.primaryEnemy] ? `${foes[law.primaryEnemy]} (${law.primaryEnemy})` : law.primaryEnemy
   return `<details class="ai-audit-drawer"${open ? ' open' : ''}>
-    <summary>查验本劫 AI 推演原卷（模型回包 · 遥测输入 · 规则层校验）</summary>
+    <summary><span class="audit-head-main"><i class="audit-dot" aria-hidden="true">●</i><strong>查验本劫 AI 推演原卷</strong><small>回包 · 遥测 · 规则校验</small></span><span class="audit-model-tag">${online ? `ModelScope · ${esc(modelBadge(onlineModel))} 在线真推演` : '确定性语义引擎护航'}</span></summary>
     <dl class="audit-grid">
       <div><dt>推理通道</dt><dd>评刀 · ${esc(auditChannel(verdict))}</dd><dd>铸魂 · ${esc(auditChannel(soul))}</dd></div>
       <div><dt>本劫输入遥测</dt><dd>${esc(telemetry)}</dd>${mind ? `<dd>入卷心境 · 执念 ${esc(mind.concern)} / 认可 ${esc(mind.approval)}</dd>` : ''}</div>
       <div><dt>规则层落盘裁决</dt>${verdict ? `<dd>雾障收紧 ${law.arenaShrinkLightning ? '启' : '止'} · 反震 ${law.thornsCounterAura ? '启' : '止'}</dd>
-      <dd>${esc(law.primaryEnemy)} · 截击 ${esc(boss.dashInterceptSide)}</dd>` : '<dd>裁决待录</dd>'}
+      <dd>${esc(guardLabel)} · 截击 ${esc(boss.dashInterceptSide)}</dd>` : '<dd>裁决待录</dd>'}
       <dd>${soul ? (inBounds ? '刀魂六维边界校验通过' : '刀魂六维边界校验异常') : '刀魂待铸'}</dd></div>
     </dl></details>`
 }
@@ -315,8 +320,13 @@ export class UI {
   private phaseBanner = document.createElement('div')
   private tools = document.createElement('div')
   private watcher: HTMLElement
+  private watcherRecords: HTMLElement
   private watcherLabel: HTMLElement
   private whisper: HTMLElement
+  private seenAudits = new Set<object>()
+  private lastOracleMs = 0
+  private lastRecordsHtml = ''
+  private auditStage = 0
   private previousWatch: WatchStats | null = null
   private previousReport = ''
   private previousReportTime = 0
@@ -374,10 +384,11 @@ export class UI {
     this.phaseBanner.hidden = true
     this.tools.hidden = true
     layer.append(this.tools, this.hud, this.panel, this.phaseBanner, this.probe, this.dialog)
-    this.tools.innerHTML = `<div class="watcher" hidden><span class="ai-status" role="status" title="记录闪避方位、弹反、绕背与贪刀，由魔搭 Qwen 大模型跨劫推演心境与变阵。"><i aria-hidden="true">●</i> <span class="watcher-label"></span></span>
+    this.tools.innerHTML = `<div class="watcher" hidden><div class="watcher-records" aria-label="实时观招与推演记录"></div><span class="ai-status" role="status" title="记录闪避方位、弹反、绕背与贪刀，由魔搭 Qwen 大模型跨劫推演心境与变阵。"><i aria-hidden="true">●</i> <span class="watcher-label"></span></span>
       <aside class="watcher-whisper" role="status" hidden><small>宗师观招 · </small><span></span></aside></div>
       <button data-act="mute" class="icon-btn"></button><button data-act="help" class="icon-btn" aria-label="招式谱与暂停" title="招式谱与暂停 (Esc)">${icon('help')}</button>`
     this.watcher = this.tools.querySelector('.watcher')!
+    this.watcherRecords = this.watcher.querySelector('.watcher-records')!
     this.watcherLabel = this.watcher.querySelector('.watcher-label')!
     this.whisper = this.watcher.querySelector('.watcher-whisper')!
     this.soundIcon()
@@ -516,6 +527,11 @@ export class UI {
     this.previousIntent = ''
     this.judgeInput = undefined
     this.crafting = false
+    this.seenAudits.clear()
+    this.lastOracleMs = 0
+    this.lastRecordsHtml = ''
+    this.auditStage = 0
+    this.watcherRecords.innerHTML = ''
     this.previousWatch = null
     this.lastWhisperAt = -Infinity
     this.whisper.hidden = true
@@ -545,13 +561,16 @@ export class UI {
       v?.mind.memory.slice(-2).some(line => line.length > 55)
     const recorded = this.judgeInput
     const input = recorded?.world === s && recorded.stage === s.stage ? recorded.input : undefined
+    const nextEffect = s.stage === 1
+      ? `${s.ai.law.arenaShrinkLightning ? '断桥雾障收紧' : '断桥留宽道'} · ${foes[s.ai.law.primaryEnemy] || '重盾卫'}镇守`
+      : `殿前师父${({ left: '截你左路', right: '截你右路', center: '正面截击' }[s.ai.boss.dashInterceptSide as 'left' | 'right' | 'center'] || '听刃变招')}`
     return `<div class="side-veil"></div><article class="scroll forge ${kin ? 'kin-forge' : ''} ${longNotes ? 'long-notes' : ''}"><div class="forge-reading"><div class="chapter"><i></i> 第${numbers[s.stage]}境 · ${kin ? '寒松断桥' : '山腰古道'}</div><h2>${kin ? '同门嘱刀' : '师父评刀'}<small>破邪铸魂</small></h2>
     ${kin ? `<div class="brother-notes"><section><h3>大师兄 · 沈重山</h3><p>${spoken(v?.brothers?.elder, '把刀递过来。我看看你的手。')}</p></section><section><h3>二师兄 · 陆惊鸿</h3><p>${spoken(v?.brothers?.swift, '过桥小心。')}</p></section></div>` : `<div class="teacher"><span class="seal-small">师</span><p>${spoken(v?.dialogue, '把刀递给我。')}</p></div>`}
     ${v ? npcRecord(s) : ''}</div><div class="forge-writing">
     <label for="intent">将你的破邪执念写入刀中<small>（${engraving}）</small></label><div class="ink"><input id="intent" maxlength="160" autocomplete="off" placeholder="弹反时降下连锁雷霆" value="${esc(this.previousIntent || soul?.intent || '')}"><button data-act="forge" ${this.crafting ? 'disabled' : ''}>${this.crafting ? '铸造中' : '铸造'}</button></div>
     <div class="preset-list">${presets.map(({ name, cue }, i) => `<button data-act="preset" data-index="${i}" aria-label="${name}，${cue}" title="${cue}" ${this.crafting ? 'disabled' : ''}>${name}</button>`).join('')}</div>
     ${soul ? soulMint(soul, slot) : ''}
-    <button class="primary" data-act="continue" ${!s.pendingSoul || !v || this.crafting ? 'disabled' : ''}>${s.stage === 1 ? '赴断桥之约' : '赴断刃之约'} ${icon('arrow')}</button></div>
+    <div class="forge-cta-row"><button class="primary" data-act="continue" ${!s.pendingSoul || !v || this.crafting ? 'disabled' : ''}>${s.stage === 1 ? '赴断桥之约' : '赴断刃之约'} ${icon('arrow')}</button><div class="ai-effect-banner" role="note"><strong><i aria-hidden="true">✦</i> AI 推演已改写战局</strong><span>${esc(nextEffect)}${soul ? ` · ${slot} 键「${esc(soul.name)}」已就绪` : ''}</span></div></div></div>
     ${auditDrawer(s, input, auditOpen)}</article>`
   }
   private victory(s: World) {
@@ -605,6 +624,35 @@ export class UI {
       s.pendingSoul?.provider === 'modelscope-qwen' || s.souls.some(soul => soul.provider === 'modelscope-qwen')
     const label = online ? `${modelBadge(onlineModel)} · 宗师观招已连线` : '守关宗师 · 实时观招推演中'
     if (this.watcherLabel.textContent !== label) this.watcherLabel.textContent = label
+    for (const item of [s.lastVerdict, s.pendingSoul, ...s.souls] as ({ _audit?: OracleAudit } | null | undefined)[]) {
+      if (item && typeof item === 'object' && item._audit && !this.seenAudits.has(item)) {
+        this.seenAudits.add(item)
+        if (Number.isFinite(item._audit.latencyMs)) this.lastOracleMs = item._audit.latencyMs
+      }
+    }
+    const baseCalls = Math.max(this.seenAudits.size, (s.lastVerdict ? 1 : 0) + (s.pendingSoul ? 1 : 0) + s.souls.length)
+    const recordedStats = s.phase === 'interlude' && this.judgeInput?.world === s && this.judgeInput.stage === s.stage
+      ? this.judgeInput.input.stats
+      : s.stats
+    const tactic = s.stage === 1
+      ? (s.ai.law.arenaShrinkLightning ? '雾障收紧' : '留宽道') + (s.ai.law.thornsCounterAura ? '·反震' : '')
+      : ({ left: '截左路', right: '截右路', center: '正面截击' }[s.ai.boss.dashInterceptSide as 'left' | 'right' | 'center'] || '听刃变阵')
+    const msText = this.lastOracleMs > 0 ? (this.lastOracleMs < 1 ? ' · <1 ms' : ` · ${Math.round(this.lastOracleMs)} ms`) : ''
+    const inferChip = this.crafting
+      ? '<span class="rec-chip rec-infer is-busy"><small>推演记录</small><b>刀魂实时编译中…</b></span>'
+      : baseCalls > 0
+        ? `<span class="rec-chip rec-infer"><small>推演记录</small>已调 <b>${baseCalls}</b> 次${msText}</span>`
+        : `<span class="rec-chip rec-infer"><small>推演记录</small>第${numbers[s.stage]}境实时采集中</span>`
+    const recordsHtml = s.phase === 'interlude'
+      ? `<span class="rec-chip rec-telemetry"><small>本劫录招</small>左闪 <b>${recordedStats.dodgeLeft}</b> / 右闪 <b>${recordedStats.dodgeRight}</b> · 弹反 <b>${recordedStats.parrySuccessCount}</b> · 贪刀 <b>${recordedStats.greedyHitTaken}</b></span>` +
+        `<span class="rec-chip rec-mind"><small>心境变阵</small>执念 <b>${esc(s.ai.mind.concern)}</b> / 认可 <b>${esc(s.ai.mind.approval)}</b> · <b>${esc(tactic)}</b></span>` +
+        inferChip
+      : `<span class="rec-chip rec-telemetry"><small>实时录招</small>闪 <b>${s.stats.dodgeLeft + s.stats.dodgeRight}</b> · 弹反 <b>${s.stats.parrySuccessCount}</b> · 贪刀 <b>${s.stats.greedyHitTaken}</b></span>` +
+        `<span class="rec-chip rec-mind"><small>心境</small>执念 <b>${esc(s.ai.mind.concern)}</b> / 认可 <b>${esc(s.ai.mind.approval)}</b></span>`
+    if (this.lastRecordsHtml !== recordsHtml) {
+      this.lastRecordsHtml = recordsHtml
+      this.watcherRecords.innerHTML = recordsHtml
+    }
     if (!combatActive) {
       if (this.previousWatch) {
         this.previousWatch = null
@@ -705,9 +753,11 @@ export class UI {
       const activeInput = document.activeElement?.id === 'intent',
         old = this.panel.querySelector<HTMLInputElement>('#intent'),
         saved = old?.value,
-        auditOpen = !!this.signature && !!this.panel.querySelector('.ai-audit-drawer[open]'),
+        existingDrawer = this.signature && this.auditStage === s.stage ? this.panel.querySelector('.ai-audit-drawer') : null,
+        auditOpen = existingDrawer ? existingDrawer.hasAttribute('open') : true,
         scrollTop = this.panel.scrollTop,
         auditFocused = document.activeElement?.matches('.ai-audit-drawer summary')
+      this.auditStage = s.phase === 'interlude' ? s.stage : 0
       if (old && s.phase === 'interlude') this.previousIntent = saved || this.previousIntent
       this.signature = sig
       this.panel.className = 'story ' + s.phase

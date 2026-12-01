@@ -34,6 +34,14 @@ export class SceneAudio {
       this.bed = new Audio(music)
       this.bed.volume = musicLevel
       this.bed.loop = true
+      if (slot === 'brothers') {
+        const cue18 = () => {
+          if (this.bed && Number.isFinite(this.bed.duration) && this.bed.duration > 32 && this.bed.currentTime < 17.5)
+            this.bed.currentTime = 18
+        }
+        this.bed.addEventListener('loadedmetadata', cue18, { signal: this.events.signal })
+        this.bed.addEventListener('timeupdate', cue18, { signal: this.events.signal })
+      }
     }
     const blade = slot === 'draw' && (cast.audio.sfx.blade_draw || cast.audio.sfx.heavy_slash_whoosh)
     if (blade) {

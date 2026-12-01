@@ -245,7 +245,7 @@ test('victory displays the seal, inscribes once, refreshes Top 5, and uses plain
   } finally { await offline.close() }
 })
 
-test('interlude drawer stays closed by default and shows the request inputs and applied rule boundaries', async () => {
+test('interlude drawer opens by default, highlights live AI telemetry records, and stays overflow-free', async () => {
   const page = await gamePage()
   try {
     await page.evaluate(() => {
@@ -256,14 +256,15 @@ test('interlude drawer stays closed by default and shows the request inputs and 
     })
     const drawer = page.locator('.ai-audit-drawer')
     const summary = drawer.locator('summary')
-    assert.equal(await drawer.getAttribute('open'), null)
+    assert.equal(await drawer.getAttribute('open'), '')
     await page.getByRole('button', { name: '铸造', exact: true }).waitFor()
-    for (const [width, height] of [[1280, 720], [667, 375], [360, 640]]) {
+    assert.match(await page.locator('.watcher-records').innerText(), /本劫录招.*左闪 4 \/ 右闪 1 · 弹反 3 · 贪刀 2/)
+    assert.match(await page.locator('.ai-effect-banner').innerText(), /AI 推演已改写战局/)
+    for (const [width, height] of [[1440, 900], [1280, 720], [667, 375], [360, 640]]) {
       await page.setViewportSize({ width, height })
       assert.ok(await noOverflow(page, '.story.interlude'), width + '×' + height)
     }
     await page.setViewportSize({ width: 1280, height: 720 })
-    await summary.click()
     await page.locator('#intent').fill('九天玄冰锁敌喉')
     await page.getByRole('button', { name: '铸造', exact: true }).click()
     const grid = drawer.locator('.audit-grid')
@@ -274,9 +275,13 @@ test('interlude drawer stays closed by default and shows the request inputs and 
     assert.match(proof, /左闪 4 \/ 右闪 1 · 弹反成功 3 · 贪刀受击 2/)
     assert.match(proof, /入卷心境 · 执念 85 \/ 认可 12/)
     assert.match(proof, /雾障收紧 止 · 反震 启/)
-    assert.match(proof, /storm_brute · 截击 left/)
+    assert.match(proof, /雷暴霸体狂魔 \(storm_brute\) · 截击 left/)
     await page.locator('#intent').fill('退回规则')
     await page.locator('#intent').press('Enter')
     await grid.getByText(/铸魂 · 本地确定性语义引擎兜底 · (?:<1|\d+)\s*ms/).waitFor()
+    await summary.click()
+    assert.equal(await drawer.getAttribute('open'), null)
+    await summary.click()
+    assert.equal(await drawer.getAttribute('open'), '')
   } finally { await page.close() }
 })
