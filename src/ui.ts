@@ -1,4 +1,4 @@
-import { catalog, type AssetMap } from './library'
+import { catalog, loadImageSafe, setTitleGate, type AssetMap } from './library'
 import { dialogue } from './beats'
 import { TitleScreen } from './title-screen'
 import { fullstack } from './deployment'
@@ -355,14 +355,11 @@ export class UI {
   constructor(private hooks: Hooks) {
     const layer = document.getElementById('interface')!
     this.title = new TitleScreen(hooks.listen)
+    setTitleGate(this.title.ready)
     const iconsReady = catalog.then((lib) => {
       this.art = lib.ui
       const icons = Object.entries(this.art).filter(([id]) => id.startsWith('icon_'))
-      return Promise.all(icons.map(([, url]) => {
-        const img = new Image()
-        img.src = url
-        return img.decode()
-      }))
+      return Promise.all(icons.map(([, url]) => loadImageSafe(url).catch(() => {})))
     })
     void Promise.all([this.title.ready, iconsReady])
       .then(() => {
@@ -370,8 +367,9 @@ export class UI {
         this.title.loadingState(this.progress, this.canStart, this.loadError)
       })
       .catch(() => {
-        this.loadError = '山门资源读取失败'
-        this.title.loadingState(this.progress, false, this.loadError)
+        // Even if cover art fails after 3 retries, keep menu usable instead of bricking entry
+        this.artReady = true
+        this.title.loadingState(this.progress, this.canStart, this.loadError)
       })
     this.tools.className = 'tools'
     this.panel.className = 'story'

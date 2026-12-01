@@ -51,6 +51,38 @@ const json = (res, code, data) => {
   res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' })
   res.end(JSON.stringify(data))
 }
+async function sendStatic(req, res, file, contentType, cacheControl) {
+  const s = await stat(file).catch(() => null)
+  if (!s?.isFile()) return false
+  const etag = `W/"${s.size.toString(16)}-${Math.trunc(s.mtimeMs).toString(16)}"`
+  const headers = {
+    'Content-Type': contentType,
+    'Cache-Control': cacheControl,
+    ETag: etag,
+    Vary: 'Accept-Encoding'
+  }
+  if (req.headers['if-none-match'] === etag) {
+    res.writeHead(304, headers)
+    res.end()
+    return true
+  }
+  const wantsGzip = /\bgzip\b/.test(req.headers['accept-encoding'] || '') && !req.headers.range
+  const gzStat = wantsGzip ? await stat(file + '.gz').catch(() => null) : null
+  const target = gzStat?.isFile() ? file + '.gz' : file
+  const size = gzStat?.isFile() ? gzStat.size : s.size
+  if (gzStat?.isFile()) headers['Content-Encoding'] = 'gzip'
+  headers['Content-Length'] = size
+  res.writeHead(200, headers)
+  if (req.method === 'HEAD') {
+    res.end()
+    return true
+  }
+  const stream = createReadStream(target)
+  res.on('close', () => stream.destroy())
+  stream.on('error', () => res.destroy())
+  stream.pipe(res)
+  return true
+}
 const bases = [path.join(root, 'public/assets/models'), path.join(dist, 'assets/models')]
 async function modelPath(id) {
   const options = await Promise.all(
@@ -87,7 +119,7 @@ const server = http.createServer(async (req, res) => {
         const headers = {
           'Content-Type': mime[path.extname(file)],
           'Accept-Ranges': 'bytes',
-          'Cache-Control': 'no-cache'
+          'Cache-Control': dev ? 'no-cache' : 'public, max-age=86400'
         }
         let start = 0,
           end = s.size - 1,
@@ -120,11 +152,11 @@ const server = http.createServer(async (req, res) => {
       return json(res, 200, found.filter(Boolean))
     }
     const model = /^\/assets\/models\/(C0[1-3](?:-walk|-run)?|C0[4-6]|W0[1-6]|P0[78])\.glb$/.exec(url)
-    if (model && req.method === 'GET') {
+    if (model && ['GET', 'HEAD'].includes(req.method)) {
       const file = await modelPath(model[1])
       if (!file) return json(res, 404, {})
-      res.writeHead(200, { 'Content-Type': mime['.glb'] })
-      return res.end(await readFile(file))
+      await sendStatic(req, res, file, mime['.glb'], 'public, max-age=86400')
+      return
     }
     const oracle = {
       '/api/master-judge': 'master-judge',
@@ -178,12 +210,13 @@ const server = http.createServer(async (req, res) => {
     }
     if (vite) return vite.middlewares(req, res)
     if (!['GET', 'HEAD'].includes(req.method)) return json(res, 405, {})
+    if (url.endsWith('.gz')) return json(res, 404, {})
     const file = path.resolve(dist, '.' + (url === '/' ? '/index.html' : url))
     if (!file.startsWith(dist + path.sep)) return json(res, 404, {})
-    const data = await readFile(file).catch(() => null)
-    if (!data) return json(res, 404, {})
-    res.writeHead(200, { 'Content-Type': mime[path.extname(file)] || 'application/octet-stream' })
-    res.end(req.method === 'HEAD' ? undefined : data)
+    const immutable = /^\/assets\/[^/]+-[A-Za-z0-9_-]{6,}\.(?:js|css)$/.test(url)
+    const cache = immutable ? 'public, max-age=31536000, immutable' : 'public, max-age=86400'
+    if (!(await sendStatic(req, res, file, mime[path.extname(file)] || 'application/octet-stream', cache)))
+      return json(res, 404, {})
   } catch {
     if (!res.headersSent) json(res, 400, { error: 'Invalid request' })
     else res.end()

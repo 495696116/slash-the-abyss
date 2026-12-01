@@ -5,7 +5,7 @@ import type { FigurePose } from './animator'
 import { strikes } from './beats'
 import { Film } from './film'
 import { Effects } from './effects'
-import { catalog } from './library'
+import { assetLoadRatio, catalog, waitForTitleGate } from './library'
 import { centerX, groundY, placements, archColumns, inBridge, roadWidth } from './route'
 import { Scenery } from './scenery'
 import { Terrain, FrostGrass, skyAndRanges, terrainY } from './terrain'
@@ -348,6 +348,7 @@ export class View {
     })
   }
   private async load() {
+    await waitForTitleGate()
     const lib = await catalog
     const group = async (p: Promise<unknown>) => {
       await p
@@ -373,9 +374,10 @@ export class View {
     performance.mark('zhanyuan:pass-ready')
   }
   progress() {
-    return this.ready
-      ? 1
-      : Math.min(0.97, (this.loaded + this.registry.loaded / Math.max(1, this.registry.total)) * 0.235)
+    if (this.ready) return 1
+    const fine = assetLoadRatio()
+    const coarse = (this.loaded + this.registry.loaded / Math.max(1, this.registry.total)) * 0.235
+    return Math.min(0.97, Math.max(fine * 0.94, coarse))
   }
   resize() {
     const w = this.canvas.clientWidth || innerWidth,

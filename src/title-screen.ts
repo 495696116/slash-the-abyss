@@ -1,4 +1,5 @@
 import { presentationReady, refreshPresentation, type Presentation } from './cutscenes'
+import { loadImageSafe } from './library'
 
 const still = '/assets/cutscenes/00-title-still.webp'
 const wordmark = '/assets/v2/ui/title-zhanyuan-gold.webp'
@@ -69,7 +70,7 @@ export class TitleScreen {
     this.loading = this.element.querySelector('.title-loading')!
     this.rail = this.loading.querySelector('progress')!
     this.label = this.loading.querySelector('span')!
-    this.ready = Promise.all([...this.element.querySelectorAll('img')].map((img) => img.decode()))
+    this.ready = Promise.all([...this.element.querySelectorAll('img')].map((img) => loadImageSafe(img)))
     for (const button of this.buttons) {
       for (const event of ['pointerenter', 'focus']) button.addEventListener(event, () => this.select(button))
     }
